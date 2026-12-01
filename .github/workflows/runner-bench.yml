@@ -1,0 +1,81 @@
+# Temporary benchmark: same CI work on Blacksmith vs GitHub-hosted runners.
+# Runs only on the bench/runner-speed branch. No task cache, so every job does the full work.
+name: Runner bench
+
+on:
+  push:
+    branches:
+      - bench/runner-speed
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.runner }} #${{ matrix.rep }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - blacksmith-4vcpu-ubuntu-2404
+          - blacksmith-8vcpu-ubuntu-2404
+          - ubuntu-24.04
+          - blacksmith-12vcpu-macos-26
+          - macos-15-xlarge
+        rep: [1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+
+      - name: Cache Electron download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
+
+      - name: Ensure Electron runtime is installed
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Bench typecheck
+        continue-on-error: true
+        run: vpr typecheck
+
+      - name: Bench lint
+        continue-on-error: true
+        run: vp check
+
+      - name: Install Chromium
+        continue-on-error: true
+        run: |
+          node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+          if [ "$RUNNER_OS" = Linux ]; then
+            browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+            if ldd "$browser" | grep '=> not found'; then
+              sudo node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+            fi
+          fi
+
+      - name: Bench server tests shard 1
+        continue-on-error: true
+        run: vp run test:cached -- --shard 1/8 --concurrency 4 apps/server
+
+      - name: Bench server tests shard 2
+        continue-on-error: true
+        run: vp run test:cached -- --shard 2/8 --concurrency 4 apps/server
+
+      - name: Bench web tests
+        continue-on-error: true
+        run: vp run --filter @t3tools/web test
