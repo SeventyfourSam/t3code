@@ -273,25 +273,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
     (current) => current.shouldRunOpportunisticWork,
   );
 
-  yield* Effect.forever(
-    Effect.sleep("15 seconds").pipe(
-      Effect.andThen(
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-          yield* Ref.update(leasesRef, (leases) => {
-            const next = new Map(leases);
-            for (const [key, lease] of next) {
-              if (!isLeaseActive(lease, now)) {
-                next.delete(key);
-              }
-            }
-            return next;
-          });
-        }),
-      ),
-    ),
-  ).pipe(Effect.forkScoped);
-
   return BackgroundPolicy.of({
     reportClientActivity,
     removeRpcClient,

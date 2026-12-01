@@ -95,6 +95,7 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useTranslatedText } from "./ThreadTranslation";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -494,6 +495,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
   const userMessage = resolveUserMessagePresentation(row.message);
+  const translation = useTranslatedText(
+    userMessage.attribution === null && !ctx.turnItemSource ? ctx.threadRef : null,
+    { messageId: row.message.id },
+    userMessage.text,
+    true,
+  );
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
@@ -507,7 +514,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const canOpenSender =
     senderRef !== null &&
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
+  const resolvedContext = resolveUserMessageContext({ ...row.message, text: translation.text });
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
   const revertTurnCount = row.revertTurnCount;
   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
@@ -595,7 +602,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     resolvedContext.text,
     (reference) => reference.label,
   );
-  const promptLink = promptLinkFor(plainText);
+  const promptLink = translation.isClaude ? null : promptLinkFor(plainText);
   const foldSummary =
     plainText
       .split(/\r?\n/)
@@ -842,7 +849,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
 
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
-  const floatActions = row.groupedWithNext === true && !coarsePointer;
+  const floatActions = row.groupedWithNext === true && !coarsePointer && !translation.action;
   const messageActions = (
     <div
       className={cn(
@@ -887,6 +894,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             variant="ghost"
           />
         )}
+        {translation.action}
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}

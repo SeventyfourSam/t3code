@@ -24,6 +24,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 
 import * as ServerConfig from "../config.ts";
+import { desktopDaemon } from "../custom/desktopDaemon.ts";
 import { writeAllToFileDescriptor } from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 
 const decodeEvent = Schema.decodeUnknownEffect(DesktopBrowserEvent);
@@ -64,9 +65,10 @@ export class DesktopBrowserChannel extends Context.Service<
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const inputFd = config.desktopBrowserFd;
+  const daemon = desktopDaemon(config);
   const controlFd = config.desktopBrowserControlFd;
   const changes = yield* PubSub.unbounded<{ key: DesktopTabKey; attached: boolean }>();
-  const attachedTabs = new Set<string>();
+  const attachedTabs = new Map<string, DesktopTabKey>();
   // Missing reports protect desktop tabs until the renderer explicitly marks them hidden.
   const shownTabs = new Map<string, boolean>();
   const shownReports = yield* PubSub.unbounded<string>();
@@ -105,16 +107,41 @@ const make = Effect.gen(function* () {
   const command = (message: DesktopBrowserCommandType) =>
     writeLock.withPermits(1)(
       encodeCommand(message).pipe(
-        Effect.flatMap((line) => writeAllToFileDescriptor(controlFd, Buffer.from(`${line}\n`))),
+        Effect.flatMap((line) => {
+          const payload = Buffer.from(`${line}\n`);
+          return daemon
+            ? Effect.sync(() => daemon.write(controlFd, payload))
+            : writeAllToFileDescriptor(controlFd, payload);
+        }),
         Effect.catchCause((cause) =>
           Effect.logWarning("desktop browser command failed", { cause }),
         ),
       ),
     );
 
+  if (daemon) {
+    yield* Stream.fromEventListener(daemon.events, "detach").pipe(
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          const tabs = [...attachedTabs.values()];
+          attachedTabs.clear();
+          shownTabs.clear();
+          loadFailures.clear();
+          for (const queue of inbound.values()) yield* Queue.shutdown(queue);
+          for (const key of tabs) yield* PubSub.publish(changes, { key, attached: false });
+        }),
+      ),
+      Effect.forkScoped,
+    );
+  }
+
   // Use cancellable socket reads; filesystem pipe reads keep Node alive after scope shutdown.
   const readable = yield* Effect.acquireRelease(
-    Effect.sync(() => new NodeNet.Socket({ fd: inputFd, readable: true, writable: false })),
+    Effect.sync(
+      () =>
+        daemon?.input(inputFd) ??
+        new NodeNet.Socket({ fd: inputFd, readable: true, writable: false }),
+    ),
     (stream) => Effect.sync(() => stream.destroy()),
   );
   yield* NodeStream.fromReadable<Uint8Array, Error>({
@@ -135,7 +162,7 @@ const make = Effect.gen(function* () {
           return queue ? Queue.offer(queue, event.message).pipe(Effect.asVoid) : Effect.void;
         }
         case "attached":
-          attachedTabs.add(id);
+          attachedTabs.set(id, key);
           return PubSub.publish(changes, { key, attached: true });
         case "loadFailed":
           loadFailures.set(id, {
@@ -233,7 +260,9 @@ const make = Effect.gen(function* () {
   const isShown = (key: DesktopTabKey) => shownTabs.get(keyOf(key)) ?? true;
 
   return DesktopBrowserChannel.of({
-    available: true,
+    get available() {
+      return !daemon || daemon.isAttached();
+    },
     awaitAttached: Effect.fn("DesktopBrowserChannel.awaitAttached")(function (key, timeout) {
       return Effect.scoped(
         Effect.gen(function* () {

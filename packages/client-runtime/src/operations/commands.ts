@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
+  isClaudeTranslationInstance,
   type ThreadLinkedPullRequest,
   CommandId,
   CheckpointId,
@@ -191,6 +192,7 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly manualComposer?: true;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -355,22 +357,31 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
   resend: boolean,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const attempt = dispatch(command).pipe(
-    Effect.timeoutOrElse({
-      duration: MESSAGE_DISPATCH_TIMEOUT,
-      orElse: () =>
-        Effect.fail(
-          new EnvironmentRpcUnavailableError({
-            environmentId: supervisor.target.environmentId,
-            ...translatableMessage(
-              msg("{host} did not confirm the message within 60 seconds.", {
-                host: supervisor.target.label,
+  const mayWaitForTranslation =
+    command.manualComposer &&
+    (command.modelSelection === undefined ||
+      isClaudeTranslationInstance(
+        (yield* getInitialServerConfig()).settings.providerInstances,
+        command.modelSelection.instanceId,
+      ));
+  const attempt = mayWaitForTranslation
+    ? dispatch(command)
+    : dispatch(command).pipe(
+        Effect.timeoutOrElse({
+          duration: MESSAGE_DISPATCH_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new EnvironmentRpcUnavailableError({
+                environmentId: supervisor.target.environmentId,
+                ...translatableMessage(
+                  msg("{host} did not confirm the message within 60 seconds.", {
+                    host: supervisor.target.label,
+                  }),
+                ),
               }),
             ),
-          }),
-        ),
-    }),
-  );
+        }),
+      );
   return yield* resend ? resendAfterSocketLoss(attempt) : attempt;
 });
 
@@ -794,6 +805,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     attachments,
   );
   const resend = input.resendAfterSocketLoss ?? true;
+  const manualComposer = input.manualComposer ? { manualComposer: true as const } : {};
   const bootstrap = input.bootstrap?.createThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
   if (bootstrap !== undefined || prepareWorktree !== undefined) {
@@ -827,6 +839,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId,
+      ...manualComposer,
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
@@ -853,6 +866,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       {
         type: "message.dispatch",
         commandId,
+        ...manualComposer,
         createdBy: "user",
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
@@ -890,6 +904,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     {
       type: "message.dispatch",
       commandId,
+      ...manualComposer,
       createdBy: "user",
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
@@ -1222,6 +1237,7 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
       : yield* persistAttachments(input.threadId, input.edit.messageId, input.edit.attachments);
   return yield* dispatch({
     type: "queued-run.edit",
+    manualComposer: true,
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     runId: input.runId,

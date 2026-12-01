@@ -1077,6 +1077,12 @@ export const layer: Layer.Layer<
         } else {
           yield* eventSink.writeWithEffects(finalization);
         }
+        yield* providerEventIngestor
+          .refreshTurnQuota(input.run.providerInstanceId, input.terminal)
+          .pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(scope, { startImmediately: true }),
+          );
         yield* turnAnalytics.runSettled({
           runId: input.run.id,
           status: input.terminal.status,

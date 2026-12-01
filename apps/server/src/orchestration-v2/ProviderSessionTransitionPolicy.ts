@@ -1,5 +1,7 @@
 import type {
   ModelSelection,
+  OrchestrationV2ProviderCapabilities,
+  ProviderInstanceId,
   ProviderDriverKind,
   ProviderInteractionMode,
   RuntimeMode,
@@ -8,6 +10,21 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 import type { ProviderContinuationIdentity } from "@t3tools/provider-core/server/driver";
 import type { ProviderSelectionTransitionPlan } from "@t3tools/provider-core/server/selectionTransition";
+
+export const CROSS_PROVIDER_HANDOFF_REJECTION =
+  "Claude Code cannot receive conversation history from another provider. Start a new Claude Code thread to continue.";
+
+export function blocksCrossProviderHandoff(
+  capabilities: OrchestrationV2ProviderCapabilities,
+  target: ProviderInstanceId,
+  source: ProviderInstanceId | null | undefined,
+) {
+  return (
+    capabilities.context.acceptsCrossProviderHandoff === false &&
+    source != null &&
+    source !== target
+  );
+}
 
 export type ProviderSessionTransition =
   | { readonly type: "reuse" }

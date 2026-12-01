@@ -2102,7 +2102,10 @@ code {
 
 /* File links and context chips own their color and focus ring. */
 .chat-markdown a:not(.chat-markdown-file-link, :has([data-slot="context-chip-label"])) {
-  color: var(--info-foreground);
+  color: light-dark(
+    color-mix(in srgb, var(--thread-provider-color, var(--info-foreground)) 72%, black),
+    color-mix(in srgb, var(--thread-provider-color, var(--info-foreground)) 78%, white)
+  );
 }
 
 .chat-markdown
@@ -2127,6 +2130,14 @@ code {
   border-inline-start: 2px solid color-mix(in srgb, currentcolor 35%, transparent);
   padding-inline-start: 0.8rem;
   color: inherit;
+}
+
+.chat-markdown blockquote {
+  border-inline-start-color: color-mix(
+    in srgb,
+    var(--thread-provider-color, currentcolor) 55%,
+    transparent
+  );
 }
 
 .composer-tiptap blockquote {
@@ -2193,14 +2204,22 @@ code {
   border-radius: 0.25rem;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  background: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--thread-provider-color, var(--contrast-foreground)) 12%,
+    transparent
+  );
   padding: 0.1em 0.35em;
   color: var(--contrast-foreground);
   font-size: 0.85em;
 }
 
 .chat-markdown.user-message-markdown :not(pre) > code {
-  background: color-mix(in srgb, var(--contrast-message-foreground) 10%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--thread-provider-color, var(--contrast-message-foreground)) 12%,
+    transparent
+  );
   color: var(--contrast-message-foreground);
 }
 

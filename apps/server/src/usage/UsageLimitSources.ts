@@ -1,5 +1,5 @@
 import {
-  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
+  type ProviderInstanceId,
   HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
@@ -11,11 +11,10 @@ import {
   type UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
-import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { hubRoutes } from "@t3tools/shared/usageLimits";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
@@ -27,10 +26,10 @@ import * as Stream from "effect/Stream";
 import * as HttpClientError from "effect/http/HttpClientError";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
+import { ServerLifecycleEvents } from "../serverLifecycleEvents.ts";
 import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
@@ -68,6 +67,10 @@ export class UsageLimitSources extends Context.Service<
     readonly current: Effect.Effect<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly streamChanges: Stream.Stream<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly refresh: Effect.Effect<void>;
+    readonly refreshForInstance: (target: {
+      instanceId: ProviderInstanceId;
+      endpoint?: string | undefined;
+    }) => Effect.Effect<void>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
@@ -133,13 +136,13 @@ export const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
-  const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
     const resolved = yield* resolveSettingsSecrets(secrets, UsageLimitSourceConfig, config);
     return settingsSecretLiteral(resolved.managementKey);
   });
+  const readConfigs = new Map<string, UsageLimitSourceConfig>();
   const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
   const changes = yield* Effect.acquireRelease(
     PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>(),
@@ -216,21 +219,51 @@ export const make = Effect.gen(function* () {
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.
   const refreshLock = yield* Semaphore.make(1);
-  const refresh = Effect.gen(function* () {
-    const settings = yield* settingsService.getSettings.pipe(
-      Effect.orElseSucceed((): ServerSettings | null => null),
-    );
-    const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
-      ([, config]) => config.enabled,
-    );
-    const snapshots = yield* Effect.forEach(
-      entries,
-      ([id, config]) => readSource(id as UsageLimitSourceId, config),
-      { concurrency: 4 },
-    );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
-  }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+  const refreshSelected = Effect.fn("UsageLimitSources.refreshSelected")(
+    function* (target?: { instanceId: ProviderInstanceId; endpoint?: string | undefined }) {
+      const settings = yield* settingsService.getSettings.pipe(
+        Effect.orElseSucceed((): ServerSettings | null => null),
+      );
+      const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
+        ([, config]) => config.enabled,
+      );
+      const previous = (yield* Ref.get(stateRef)).filter((source) =>
+        Equal.equals(readConfigs.get(source.id), settings?.usageLimitSources[source.id]),
+      );
+      const selected = entries.filter(([id, config]) => {
+        if (!target) return true;
+        if (config.kind === "cliproxy")
+          return (
+            !!target.endpoint &&
+            URL.parse(config.url)?.origin === URL.parse(target.endpoint)?.origin
+          );
+        const cached = previous.find((source) => source.id === id);
+        return (
+          !cached?.quotaAccounts ||
+          cached.quotaAccounts.some((account) => account.providerInstanceId === target.instanceId)
+        );
+      });
+      const snapshots = yield* Effect.forEach(
+        selected,
+        ([id, config]) => readSource(id as UsageLimitSourceId, config),
+        { concurrency: 4 },
+      );
+      for (const [id, config] of selected) readConfigs.set(id, config);
+      const updated = keepLastGoodReadings(previous, snapshots);
+      yield* publish(
+        entries.flatMap(
+          ([id]) =>
+            updated.find((source) => source.id === id) ??
+            previous.find((source) => source.id === id) ??
+            [],
+        ),
+      );
+    },
+    refreshLock.withPermits(1),
+    Effect.ignoreCause({ log: true }),
+  );
 
+  const refresh = refreshSelected();
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
   const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
     input: UsageLimitSourceConsumeResetCreditInput,
@@ -256,43 +289,37 @@ export const make = Effect.gen(function* () {
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     const snapshot = yield* readSource(input.sourceId, config);
     const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    readConfigs.set(input.sourceId, config);
+    yield* publish([...previous.filter((source) => source.id !== input.sourceId), snapshot]);
     return result;
   }, refreshLock.withPermits(1));
 
   yield* settingsService.streamChanges.pipe(
     Stream.map((settings) => settings.usageLimitSources),
     Stream.changes,
-    Stream.runForEach(() => refresh),
+    Stream.runForEach((configs) =>
+      refreshLock.withPermits(1)(
+        Ref.get(stateRef).pipe(
+          Effect.flatMap((previous) =>
+            publish(
+              previous.filter(
+                (source) =>
+                  configs[source.id]?.enabled &&
+                  Equal.equals(configs[source.id], readConfigs.get(source.id)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
     Effect.forkScoped,
   );
-
-  const interval = settingsService.getSettings.pipe(
-    Effect.map(
-      (settings) => resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
-    ),
-    Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
-  );
-  yield* Effect.forever(
-    interval.pipe(
-      Effect.flatMap((wait) => Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds")),
-      Effect.andThen(interval),
-      Effect.flatMap((current) =>
-        Duration.isPositive(current)
-          ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
-          : Effect.succeed(false),
-      ),
-      Effect.flatMap((shouldRun) => (shouldRun ? refresh : Effect.void)),
-      Effect.ignoreCause({ log: true }),
-    ),
-  ).pipe(Effect.forkScoped);
-
-  yield* refresh.pipe(Effect.forkScoped);
 
   return {
     current: Ref.get(stateRef),
     consumeResetCredit,
     refresh,
+    refreshForInstance: refreshSelected,
     get streamChanges() {
       return Stream.unwrap(
         Effect.gen(function* () {
@@ -310,6 +337,30 @@ export const make = Effect.gen(function* () {
 export const layer = Layer.effect(UsageLimitSources, make).pipe(
   Layer.provide(SecretResolverLayer.layer),
 );
+
+export const layerStartupRefresh = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const lifecycle = yield* ServerLifecycleEvents;
+    const sources = yield* UsageLimitSources;
+    yield* lifecycle.awaitReady.pipe(Effect.andThen(sources.refresh), Effect.forkScoped);
+  }),
+);
+
+export const refreshInstanceQuota = Effect.fn("UsageLimitSources.refreshInstanceQuota")(function* (
+  instance: ProviderInstance,
+  refreshSources?: UsageLimitSources["Service"]["refreshForInstance"],
+) {
+  if (!instance.enabled) return;
+  const current = yield* instance.snapshot.getSnapshot;
+  yield* Effect.all(
+    [
+      instance.snapshot.refreshUsage ?? Effect.void,
+      refreshSources?.({ instanceId: instance.instanceId, endpoint: current.auth.endpoint }) ??
+        Effect.void,
+    ],
+    { concurrency: "unbounded", discard: true },
+  );
+});
 
 /** A hub returns a usage limit only when every account it routes the model to is spent. */
 export function hubPoolResetAt(
@@ -337,10 +388,12 @@ export function hubPoolResetAt(
 }
 
 export class UsageLimitResetFallback extends Context.Reference<{
+  readonly refreshForInstance?: UsageLimitSources["Service"]["refreshForInstance"];
   readonly resetAt: (
     driver: ProviderDriverKind,
     endpoint: string,
     model: string | null,
+    refreshInstanceId?: ProviderInstanceId,
   ) => Effect.Effect<string | null>;
 }>("t3/usage/UsageLimitResetFallback", {
   defaultValue: () => ({ resetAt: () => Effect.succeed(null) }),
@@ -351,21 +404,26 @@ export const layerResetFallback = Layer.effect(
   Effect.gen(function* () {
     const sources = yield* UsageLimitSources;
     return {
-      resetAt: Effect.fn("UsageLimitResetFallback.resetAt")(function* (driver, endpoint, model) {
-        // Only the hub at the instance's endpoint serves its turns.
-        const atEndpoint = Effect.map(sources.current, (current) =>
-          current.filter((source) => source.origin === endpoint),
-        );
-        if ((yield* atEndpoint).length === 0) return null;
-        // The pool usually ran out after the last poll, so the cached accounts still show room.
-        yield* sources.refresh.pipe(Effect.timeout("5 seconds"), Effect.ignore);
-        return hubPoolResetAt(
-          yield* atEndpoint,
-          driver,
-          model,
-          DateTime.toEpochMillis(yield* DateTime.now),
-        );
-      }),
+      refreshForInstance: sources.refreshForInstance,
+      resetAt: Effect.fn("UsageLimitResetFallback.resetAt")(
+        function* (driver, endpoint, model, refreshInstanceId) {
+          // Only the hub at the instance's endpoint serves its turns.
+          const atEndpoint = Effect.map(sources.current, (current) =>
+            current.filter((source) => source.origin === endpoint),
+          );
+          if (refreshInstanceId) {
+            yield* sources
+              .refreshForInstance({ instanceId: refreshInstanceId, endpoint })
+              .pipe(Effect.timeout("5 seconds"), Effect.ignore);
+          }
+          return hubPoolResetAt(
+            yield* atEndpoint,
+            driver,
+            model,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          );
+        },
+      ),
     };
   }),
 );

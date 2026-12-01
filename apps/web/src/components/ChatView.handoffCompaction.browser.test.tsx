@@ -3,14 +3,20 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
+  NodeId,
+  RunAttemptId,
+  WS_METHODS,
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import stylesheet from "~/index.css?inline";
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
@@ -21,6 +27,7 @@ import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
+  answerRpc,
   dispatchedCommands,
   emitThreadEvent,
   installFakeEnvironment,
@@ -77,6 +84,110 @@ function coldClaudeThread(threadId = "thread-claude") {
   };
   return { ...thread, providerThreads: [providerThread] };
 }
+
+it("fits the five live composer metrics below the prompt on a phone-width viewport", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(360, 780);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const thread = coldClaudeThread("composer-metrics");
+  const quotaReads = vi.fn((_input: { readonly usageOnly?: boolean }) =>
+    Effect.succeed({ providers: [] }),
+  );
+  const providerThread = thread.providerThreads[0]!;
+  const at = providerThread.updatedAt;
+  using _environment = installFakeEnvironment(
+    [
+      {
+        ...thread,
+        providerTurns: [
+          {
+            id: ProviderTurnId.make("meter-turn"),
+            providerThreadId: providerThread.id,
+            nodeId: NodeId.make("meter-node"),
+            runAttemptId: RunAttemptId.make("meter-attempt"),
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: at,
+            completedAt: DateTime.add(at, { seconds: 4 }),
+            tokenUsage: {
+              usedTokens: 8300,
+              maxTokens: 10000,
+              inputTokens: 8000,
+              cachedInputTokens: 7840,
+              outputTokensPerSecond: 192,
+              updatedAt: DateTime.formatIso(at),
+            },
+          },
+        ],
+      },
+    ],
+    {
+      providers: [
+        {
+          ...CLAUDE_PROVIDER,
+          usageLimits: {
+            checkedAt: DateTime.formatIso(at),
+            windows: [
+              {
+                id: "five_hour",
+                label: "Session",
+                kind: "session",
+                windowDurationMins: 300,
+                usedPercent: 30,
+              },
+              {
+                id: "seven_day",
+                label: "Weekly",
+                kind: "weekly",
+                windowDurationMins: 10080,
+                usedPercent: 80,
+              },
+            ],
+          },
+        },
+      ],
+    },
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _reads = answerRpc(
+    WS_METHODS.serverRefreshProviders,
+    (input: { readonly usageOnly?: boolean }) =>
+      input.usageOnly ? quotaReads(input) : Effect.succeed({ providers: [] }),
+  );
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  // AppRoot supplies its own router.
+  const container = document.createElement("div");
+  container.id = "root";
+  container.style.height = "100dvh";
+  await using _app = await render(<AppRoot router={router} />, { container, router: false });
+  await expect.element(page.getByText("192 tok/s", { exact: false })).toBeInTheDocument();
+  const strip = document.querySelector<HTMLElement>("[data-composer-metrics]")!;
+  for (const value of ["83%", "98%", "5h 70%", "7d 20%"])
+    expect(strip.textContent).toContain(value);
+  expect(quotaReads).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: /Five-hour quota remaining/ }).click();
+  await expect
+    .poll(() => quotaReads.mock.calls)
+    .toEqual([[expect.objectContaining({ instanceId: CLAUDE, usageOnly: true })]]);
+  expect(strip.clientWidth).toBeGreaterThan(0);
+  expect(strip.scrollWidth).toBeLessThanOrEqual(strip.clientWidth);
+  expect(strip.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    document.querySelector("form[data-chat-composer-form]")!.getBoundingClientRect().bottom,
+  );
+});
 
 it("sends a Codex follow-up on a cold Claude thread without compacting first", async () => {
   const thread = coldClaudeThread();

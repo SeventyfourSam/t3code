@@ -66,6 +66,36 @@ describe("UsageLimitsPooled ChatGPT usage card", () => {
   });
 });
 
+it("shows all four Antigravity quota windows in Usage", async () => {
+  const provider: ServerProvider = {
+    ...managedChatGpt("agy-work", "Antigravity"),
+    driver: ProviderDriverKind.make("antigravity"),
+    usageLimits: {
+      checkedAt,
+      windows: [
+        { id: "gemini-5h", kind: "session", label: "Gemini · 5h", usedPercent: 17 },
+        { id: "gemini-weekly", kind: "weekly", label: "Gemini · 7d", usedPercent: 19 },
+        { id: "3p-5h", kind: "session", label: "Claude/GPT · 5h", usedPercent: 20 },
+        { id: "3p-weekly", kind: "weekly", label: "Claude/GPT · 7d", usedPercent: 23 },
+      ],
+    },
+  };
+  const presentations = new Map([
+    [
+      EnvironmentId.make("desk"),
+      {
+        entry: { target: { label: "Desk" } },
+        serverConfig: { providers: [provider] },
+      },
+    ],
+  ]);
+  await using screen = await render(
+    <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+  );
+  for (const window of provider.usageLimits!.windows)
+    await expect.element(screen.getByText(window.label, { exact: true }).first()).toBeVisible();
+});
+
 describe("UsageLimitsPooled next refill", () => {
   it("skips elapsed resets while waiting for refreshed account data", async () => {
     function account(instanceId: string, usedPercent: number, resetsAt: string): ServerProvider {

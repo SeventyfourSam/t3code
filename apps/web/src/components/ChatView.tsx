@@ -1,5 +1,6 @@
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { providerTextColor } from "@t3tools/client-runtime/custom/provider-text-color";
 import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -306,6 +307,7 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { ThreadTranslationControls } from "./chat/ThreadTranslation";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
@@ -363,6 +365,7 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { ComposerMetrics } from "./chat/ComposerMetrics";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { resolveThreadSyncPhase } from "../threadSync";
@@ -3564,6 +3567,10 @@ export default function ChatView(props: ChatViewProps) {
         style={
           {
             "--chat-header-height": embedded ? "0px" : "var(--workspace-topbar-height)",
+            "--thread-provider-color": providerTextColor(
+              conversationProviderStatus?.driver ?? selectedProvider,
+              conversationProviderStatus?.accentColor,
+            ),
           } as CSSProperties
         }
         inert={rightPanelMaximized}
@@ -3827,6 +3834,9 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {activeThreadRef ? (
+                      <ThreadTranslationControls target={activeThreadRef} />
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -3860,6 +3870,18 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                metrics={
+                                  <ComposerMetrics
+                                    environmentId={environmentId}
+                                    projection={serverProjection}
+                                    instanceId={activeProviderInstanceId}
+                                    model={activeUsageModel}
+                                    providers={providerStatuses}
+                                    sources={
+                                      serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES
+                                    }
+                                  />
+                                }
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

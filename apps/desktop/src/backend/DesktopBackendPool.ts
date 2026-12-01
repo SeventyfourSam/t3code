@@ -5,6 +5,7 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import { daemonStartOnly } from "../custom/daemon.ts";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Exit from "effect/Exit";
@@ -265,8 +266,10 @@ export const layer = Layer.effect(
       // Absorb window errors so readiness can reset restartAttempt.
       onReady: (httpBaseUrl, pid) =>
         FiberHandle.run(updateMarkerWait, releaseUpdateMarker(httpBaseUrl, pid)).pipe(
-          Effect.andThen(reloadStaleMain),
-          Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
+          Effect.andThen(daemonStartOnly() ? Effect.void : reloadStaleMain),
+          Effect.andThen(
+            daemonStartOnly() ? Effect.void : desktopWindow.handleBackendReady(httpBaseUrl),
+          ),
           // Only once the main window exists, so the recovery window never closes into nothing.
           Effect.andThen(SubscriptionRef.set(primaryBackendStartup, { _tag: "Ready" })),
           Effect.catch((error) =>
@@ -278,6 +281,7 @@ export const layer = Layer.effect(
       onStartupFailure: (failure) =>
         SubscriptionRef.set(primaryBackendStartup, { _tag: "Failing", ...failure }),
       onMigrationProgress: (progress) => Ref.set(databaseMigrationProgress, progress),
+      onDaemonStop: () => electronApp.quit,
       onShutdown: () =>
         FiberHandle.clear(updateMarkerWait).pipe(
           Effect.andThen(desktopWindow.handleBackendNotReady),

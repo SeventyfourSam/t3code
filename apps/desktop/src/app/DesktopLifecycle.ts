@@ -227,6 +227,11 @@ export const make = DesktopLifecycle.of({
       yield* Effect.yieldNow;
       yield* Ref.set(state.quitting, true);
       yield* requestDesktopShutdownAndWait();
+      if (usesSharedDaemon(environment)) {
+        yield* Effect.promise(async () =>
+          stopSharedDaemon(await daemonSecret(environment.baseDir)),
+        );
+      }
       if (environment.isDevelopment) {
         yield* electronApp.exit(75);
         return;
@@ -352,3 +357,4 @@ export const make = DesktopLifecycle.of({
 });
 
 export const layer = Layer.succeed(DesktopLifecycle, make);
+import { daemonSecret, stopSharedDaemon, usesSharedDaemon } from "../custom/daemon.ts";

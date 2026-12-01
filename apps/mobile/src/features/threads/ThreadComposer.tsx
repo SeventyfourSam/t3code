@@ -16,6 +16,7 @@ import {
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
+  type ScopedThreadRef,
   type ServerConfig as T3ServerConfig,
   type UsageLimitsReport,
 } from "@t3tools/contracts";
@@ -29,6 +30,7 @@ import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { Keyboard, Platform, View } from "react-native";
+import { ComposerMetrics } from "./ComposerMetrics";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -144,6 +146,7 @@ export interface ThreadComposerProps {
   readonly connectionState: RemoteClientConnectionState;
   readonly environmentLabel: string | null;
   readonly selectedThread: EnvironmentThreadShell;
+  readonly metricsThreadRef: ScopedThreadRef | null;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly hasCompactableConversation: boolean;
   /** Set while the next send compacts the thread first. */
@@ -1042,8 +1045,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
-                  {modelControl}
                 </Animated.View>
+                <ComposerMetrics
+                  compactWidth={
+                    compactEditor.isExpanded ? undefined : Math.min(180, compactRowWidth * 0.23)
+                  }
+                  environmentId={props.environmentId}
+                  threadRef={props.metricsThreadRef}
+                  selection={currentModelSelection}
+                  config={props.serverConfig}
+                />
+                {modelControl}
                 <ComposerDictationStartAction
                   size={usesLargeControls ? "large" : "regular"}
                   state={voiceInput.state}

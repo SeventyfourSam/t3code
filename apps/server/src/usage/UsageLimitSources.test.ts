@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
   SecretProviderId,
+  ProviderInstanceId,
   ServerConfigStreamEvent,
   UsageLimitSourceId,
   type ServerProviderUsageWindow,
@@ -193,6 +194,9 @@ it.effect("reads a management key from its secret provider", () => {
   });
   return Effect.gen(function* () {
     const sources = yield* UsageLimitSources.make;
+    expect(yield* sources.current).toEqual([]);
+    expect(authorizations).toEqual([]);
+    yield* sources.refresh;
     const snapshots = yield* sources.streamChanges.pipe(
       Stream.filter((next) => next.length > 0),
       Stream.runHead,
@@ -501,14 +505,19 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     });
     const lookup = UsageLimitSources.UsageLimitResetFallback.pipe(
       Effect.flatMap((fallback) =>
-        fallback.resetAt(ProviderDriverKind.make("claudeAgent"), "http://hub.test", null),
+        fallback.resetAt(
+          ProviderDriverKind.make("claudeAgent"),
+          "http://hub.test",
+          null,
+          ProviderInstanceId.make("claudeAgent"),
+        ),
       ),
       Effect.provide(
         UsageLimitSources.layerResetFallback.pipe(
           Layer.provide(
             Layer.mock(UsageLimitSources.UsageLimitSources)({
               current: Effect.sync(() => current),
-              refresh: Effect.suspend(() => refresh),
+              refreshForInstance: () => Effect.suspend(() => refresh),
             }),
           ),
         ),

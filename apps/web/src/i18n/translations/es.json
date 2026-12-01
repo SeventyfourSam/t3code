@@ -13013,5 +13013,18 @@
       "v": "v"
     },
     " más en Elementos vinculados"
-  ]
+  ],
+  "e5289c1d233bdf9f": "Traducir la conversación automáticamente",
+  "14dcb154bb508a28": "Show original",
+  "8e492627734969d4": "Show translation",
+  "f56840928f1e7326": "Reintentar traducción",
+  "ef8d2ee635fc91dc": "Reintentando la traducción…",
+  "780eadfc38da6b6b": "Traduciendo antes de enviar…",
+  "709b9f657f48c031": "Cancelar envío",
+  "8ce6717c23410d6a": "Ventana de contexto utilizada",
+  "e9335c042b3836f6": "Tasa de aciertos de la caché de entrada",
+  "406c8ecb497ed4dc": "Promedio de tokens de salida por segundo en el último turno completado",
+  "764733a6113927bc": "Cuota restante de cinco horas",
+  "d072c094ed23cb48": "Cuota semanal restante",
+  "ad98d28e95c07620": "Tokens de salida por segundo en la última respuesta transmitida"
 }

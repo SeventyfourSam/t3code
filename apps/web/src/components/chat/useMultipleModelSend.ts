@@ -173,6 +173,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 environmentId,
                 input: {
                   threadId: targetThreadId,
+                  manualComposer: true,
                   message: {
                     messageId: newMessageId(),
                     role: "user",

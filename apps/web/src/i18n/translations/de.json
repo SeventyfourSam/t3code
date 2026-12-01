@@ -13018,5 +13018,18 @@
       "v": "v"
     },
     " weitere unter Verknüpfte Elemente"
-  ]
+  ],
+  "e5289c1d233bdf9f": "Unterhaltung automatisch übersetzen",
+  "14dcb154bb508a28": "Show original",
+  "8e492627734969d4": "Show translation",
+  "f56840928f1e7326": "Übersetzung erneut versuchen",
+  "ef8d2ee635fc91dc": "Übersetzung wird erneut versucht…",
+  "780eadfc38da6b6b": "Wird vor dem Senden übersetzt…",
+  "709b9f657f48c031": "Senden abbrechen",
+  "8ce6717c23410d6a": "Genutztes Kontextfenster",
+  "e9335c042b3836f6": "Cache-Trefferquote der Eingabe",
+  "406c8ecb497ed4dc": "Durchschnittliche Ausgabetokens pro Sekunde im letzten abgeschlossenen Durchlauf",
+  "764733a6113927bc": "Verbleibendes Fünf-Stunden-Kontingent",
+  "d072c094ed23cb48": "Verbleibendes Wochenkontingent",
+  "ad98d28e95c07620": "Ausgabetokens pro Sekunde für die letzte gestreamte Antwort"
 }

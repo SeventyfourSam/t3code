@@ -300,29 +300,27 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
         threadId: threadEvent.threadId,
       };
       for (const failureClass of ["validation_error", "usage_limit"] as const) {
-        const stored = yield* ingestor.ingestNormalized({
-          ...input,
-          event: {
-            type: "turn.terminal",
+        const terminal = {
+          type: "turn.terminal",
+          driver: instance.driverKind,
+          providerThreadId: idAllocator.derive.providerThread({
             driver: instance.driverKind,
-            providerThreadId: idAllocator.derive.providerThread({
-              driver: instance.driverKind,
-              nativeThreadId: "limited",
-            }),
-            providerTurnId: idAllocator.derive.providerTurn({
-              driver: instance.driverKind,
-              nativeTurnId: failureClass,
-            }),
-            runOrdinal: 1,
-            failureItemOrdinal: 1,
-            status: "failed",
-            failure: makeProviderFailure({
-              class: failureClass,
-              message: "Provider rejected turn.",
-            }),
-            threadDisposition: "reusable",
-          },
-        });
+            nativeThreadId: "limited",
+          }),
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: instance.driverKind,
+            nativeTurnId: failureClass,
+          }),
+          runOrdinal: 1,
+          failureItemOrdinal: 1,
+          status: "failed",
+          failure: makeProviderFailure({
+            class: failureClass,
+            message: "Provider rejected turn.",
+          }),
+          threadDisposition: "reusable",
+        } as const;
+        const stored = yield* ingestor.ingestNormalized({ ...input, event: terminal });
         assert.equal(stored.length, 1);
         if (failureClass === "validation_error") assert.deepEqual(lookups, []);
         else {
@@ -335,6 +333,26 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
           );
         }
       }
+      assert.deepEqual(lookups, [instance.instanceId]);
+      const completed = {
+        type: "turn.terminal",
+        driver: instance.driverKind,
+        providerThreadId: idAllocator.derive.providerThread({
+          driver: instance.driverKind,
+          nativeThreadId: "limited",
+        }),
+        providerTurnId: idAllocator.derive.providerTurn({
+          driver: instance.driverKind,
+          nativeTurnId: "ok",
+        }),
+        runOrdinal: 2,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      } as const;
+      yield* ingestor.refreshTurnQuota(instance.instanceId, { ...completed, quotaReported: true });
+      assert.deepEqual(lookups, [instance.instanceId]);
+      yield* ingestor.refreshTurnQuota(instance.instanceId, completed);
       assert.deepEqual(lookups, [instance.instanceId, instance.instanceId]);
       assert.deepEqual(hubLookups, [["cursor", "http://hub.test:8317", "gpt-5.4"]]);
       yield* Deferred.await(refreshed);

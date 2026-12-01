@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./custom/daemon-channel": "./src/custom/daemonChannel.ts",
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

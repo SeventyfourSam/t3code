@@ -27,6 +27,16 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("shows the translation preference only when the active thread supports it", () => {
+    expect(buildThreadActionMenuItems(baseState).some((item) => item.id === "auto-translate")).toBe(
+      false,
+    );
+    for (const enabled of [true, false]) {
+      const menu = buildThreadActionMenuItems({ ...baseState, translationEnabled: enabled });
+      expect(menu.find((item) => item.id === "auto-translate")?.checked).toBe(enabled);
+    }
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

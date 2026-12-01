@@ -298,6 +298,7 @@ export const CodexDriver: ProviderDriver<
           (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
         ),
       checkProvider,
+      supportsUsageRefresh: true,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>
@@ -389,7 +390,10 @@ export const CodexDriver: ProviderDriver<
             ResetCreditCoordinator.refreshAfterRedemption({
               outcome,
               getSnapshot: snapshot.getSnapshot,
-              refresh: snapshot.refresh,
+              refresh: (snapshot.refreshUsage ?? Effect.void).pipe(
+                Effect.andThen(snapshot.getSnapshot),
+                Effect.orDie,
+              ),
             }).pipe(
               Effect.filterOrFail(
                 (confirmed) => confirmed,

@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import { pairedUntilRevoked, plainPairingSubject, sessionDeadline } from "../custom/pairing.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -732,11 +733,9 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ cause }))),
       );
       const issuedAt = yield* DateTime.now;
-      const expiresAt = DateTime.add(issuedAt, {
-        milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
-      });
+      const expiresAt = sessionDeadline(issuedAt, input?.ttl ?? DEFAULT_SESSION_TTL);
       const sessionExpiresAt = input?.renewalWindow
-        ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
+        ? sessionDeadline(issuedAt, input.renewalWindow)
         : expiresAt;
       const claims: SessionClaims = {
         v: 1,
@@ -884,7 +883,10 @@ const make = Effect.gen(function* () {
       }
       // A peer link's session renews while it is used and its token is never
       // reissued, so the session row holds its deadline, not the token.
-      const rowHoldsDeadline = claims.plk === 1;
+      const rowHoldsDeadline =
+        claims.plk === 1 ||
+        (claims.sub === plainPairingSubject &&
+          (claims.method === "browser-session-cookie" || claims.method === "bearer-access-token"));
       if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
@@ -1010,7 +1012,7 @@ const make = Effect.gen(function* () {
       const extended = yield* authSessions
         .extend({
           sessionId: claims.sid,
-          expiresAt: DateTime.add(now, { milliseconds: Duration.toMillis(input.renewalWindow) }),
+          expiresAt: sessionDeadline(now, input.renewalWindow),
           now,
         })
         .pipe(
@@ -1304,6 +1306,10 @@ const make = Effect.gen(function* () {
           // Renewal moves a session's expiry in place, so the snapshot can be stale.
           const currentRow = rows.at(-1);
           if (currentRow !== undefined && Option.isSome(currentRow)) current = currentRow.value;
+          if (current.expiresAt.epochMilliseconds === pairedUntilRevoked.epochMilliseconds) {
+            yield* nextRemoval;
+            continue;
+          }
           const now = yield* DateTime.now;
           const remaining = current.expiresAt.epochMilliseconds - now.epochMilliseconds;
           if (remaining > 0) {

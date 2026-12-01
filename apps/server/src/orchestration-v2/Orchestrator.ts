@@ -207,6 +207,10 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
+import {
+  blocksCrossProviderHandoff,
+  CROSS_PROVIDER_HANDOFF_REJECTION,
+} from "./ProviderSessionTransitionPolicy.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -2837,6 +2841,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     }
                   : projection,
                 targetModelSelection: queuedRun.modelSelection,
+                freshContext,
               })
               .pipe(
                 Effect.mapError(
@@ -2970,6 +2975,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId,
           providerInstanceId: queuedRun.providerInstanceId,
           capabilities: targetCapabilities,
+          crossProvider: true,
           strategy: needsFullContext ? "full_thread_summary" : "delta_context",
         });
       }
@@ -6869,6 +6875,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: input.command.threadId,
           providerInstanceId: input.modelSelection.instanceId,
           capabilities: targetCapabilities,
+          crossProvider: providerInstanceChanged,
           strategy: "full_thread_summary",
         }),
       );
@@ -8187,6 +8194,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedCapabilities =
         selectedProviderSession?.capabilities ??
         (yield* queuedAdapter.getCapabilities().pipe(mapDispatchError(command)));
+      if (
+        !freshContext &&
+        queueProviderThread.driver !== queuedAdapter.driver &&
+        blocksCrossProviderHandoff(
+          selectedProviderSession
+            ? yield* queuedAdapter.getCapabilities().pipe(mapDispatchError(command))
+            : queuedCapabilities,
+          modelSelection.instanceId,
+          queueProviderThread.providerInstanceId,
+        )
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: CROSS_PROVIDER_HANDOFF_REJECTION,
+        });
+      }
       yield* mapDispatchError(command)(
         commandPolicy.ensureQueuedMessages({
           commandId: command.commandId,
@@ -8575,23 +8599,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
     // Account overlays share native history. Selection commands may already
     // have updated the app thread, so classify against the native thread's owner.
-    const providerSwitchPlan = isProviderSwitch
-      ? yield* providerSwitchService
-          .plan({
-            projection: {
-              ...projection,
-              thread: {
-                ...projection.thread,
-                modelSelection: {
-                  ...projection.thread.modelSelection,
-                  instanceId: activeProviderThread.providerInstanceId,
+    const providerSwitchPlan =
+      isProviderSwitch ||
+      (projection.thread.historyOrigin === "v1_import" &&
+        projection.thread.modelSelection.instanceId !== modelSelection.instanceId)
+        ? yield* providerSwitchService
+            .plan({
+              projection: {
+                ...projection,
+                thread: {
+                  ...projection.thread,
+                  modelSelection: {
+                    ...projection.thread.modelSelection,
+                    instanceId:
+                      activeProviderThread?.providerInstanceId ??
+                      projection.thread.modelSelection.instanceId,
+                  },
                 },
               },
-            },
-            targetModelSelection: modelSelection,
-          })
-          .pipe(mapDispatchError(command))
-      : null;
+              targetModelSelection: modelSelection,
+              freshContext,
+            })
+            .pipe(mapDispatchError(command))
+        : null;
     const canResumeAcrossInstances =
       !freshContext &&
       isProviderSwitch &&
@@ -9338,6 +9368,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           providerInstanceId: modelSelection.instanceId,
           capabilities,
+          crossProvider: true,
           strategy: providerSwitchNeedsFullContext ? "full_thread_summary" : "delta_context",
         }),
       );
@@ -9469,6 +9500,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           providerInstanceId: modelSelection.instanceId,
           capabilities,
+          crossProvider:
+            pendingMergeBackTransfer.sourceProviderInstanceId !== modelSelection.instanceId,
           strategy: "fork_delta_context",
         }),
       );
@@ -16282,12 +16315,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.guestMessageId === undefined
             ? undefined
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
+        const original = readVerifiedGuestSource(command);
+        if (original !== undefined && original !== guestSend?.guest.text) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The guest message changed during translation.",
+          });
+        }
         const dispatched =
           guestSend === undefined
             ? withoutGuestAttribution(command)
             : {
                 ...command,
-                text: guestSend.text,
+                text:
+                  original === undefined
+                    ? guestSend.text
+                    : guestSend.text.slice(0, guestSend.text.length - original.length) +
+                      command.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
@@ -17724,3 +17769,4 @@ export const layer: Layer.Layer<
   // Layers memoize by reference, so this is the tracker ThreadLaunchService holds workspaces in.
   Layer.provide(Layer.merge(ThreadCommandExecutor.layer, WorktreeSetupTracker.layer)),
 );
+import { readVerifiedGuestSource } from "../translation/guest.ts";

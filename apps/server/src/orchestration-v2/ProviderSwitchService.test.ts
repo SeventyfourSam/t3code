@@ -6,11 +6,13 @@ import {
   ProviderThreadId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -66,7 +68,16 @@ function deadSessionRecord(
 }
 
 function layerTest(
-  metadata: Readonly<Record<string, { continuationKey: string }>>,
+  metadata: Readonly<
+    Record<
+      string,
+      {
+        continuationKey: string;
+        driver?: ProviderDriverKind;
+        capabilities?: OrchestrationV2ProviderCapabilities;
+      }
+    >
+  >,
   planSelectionTransition: ProviderAdapter.ProviderAdapterV2["Service"]["planSelectionTransition"] = () =>
     Effect.succeed({ type: "restart_session" }),
 ) {
@@ -74,8 +85,9 @@ function layerTest(
     instanceId: ProviderInstanceId,
   ): ProviderAdapter.ProviderAdapterV2["Service"] => ({
     instanceId,
-    driver,
-    getCapabilities: () => Effect.succeed(capabilitiesWithoutModelSwitch),
+    driver: metadata[instanceId]?.driver ?? driver,
+    getCapabilities: () =>
+      Effect.succeed(metadata[instanceId]?.capabilities ?? capabilitiesWithoutModelSwitch),
     planSelectionTransition,
     openSession: () => Effect.die("ProviderSwitchService tests do not open sessions."),
   });
@@ -94,10 +106,10 @@ function layerTest(
             new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
           )
         : Effect.succeed({
-            driver,
+            driver: value.driver ?? driver,
             continuationKey: value.continuationKey,
             enabled: true,
-            capabilities: capabilitiesWithoutModelSwitch,
+            capabilities: value.capabilities ?? capabilitiesWithoutModelSwitch,
           });
     },
   });
@@ -193,6 +205,45 @@ function deadNativeThreadProjection(
     ],
   } as OrchestrationV2ThreadProjection;
 }
+
+it.effect(
+  "rejects foreign history for custom Claude instances and accepts a fresh conversation",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+      const targetModelSelection = {
+        instanceId: ProviderInstanceId.make("work-assistant"),
+        model: "test-model",
+      };
+      const history = deadNativeThreadProjection("stopped");
+      const draft = { ...projection(), providerSessions: [] };
+      const imported = {
+        ...draft,
+        thread: { ...draft.thread, historyOrigin: "v1_import" as const },
+      };
+      for (const source of [history, imported]) {
+        const rejected = yield* service
+          .plan({ projection: source, targetModelSelection })
+          .pipe(Effect.flip);
+        assert.include(String(rejected.cause), "Claude Code cannot receive conversation history");
+      }
+      for (const input of [{ projection: history, freshContext: true }, { projection: draft }]) {
+        const accepted = yield* service.plan({ ...input, targetModelSelection });
+        assert.equal(accepted.transition.type, "create_with_handoff");
+      }
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          [currentInstanceId]: { continuationKey: "codex:primary" },
+          "work-assistant": {
+            continuationKey: "claude:work",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            capabilities: ClaudeProviderCapabilitiesV2,
+          },
+        }),
+      ),
+    ),
+);
 
 it.effect("falls back to the native provider thread when every recorded session is dead", () =>
   Effect.gen(function* () {

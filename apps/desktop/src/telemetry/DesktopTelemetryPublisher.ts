@@ -214,12 +214,12 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
             powerMonitor.getSystemIdleTime,
             powerMonitor.getSystemIdleState(IDLE_THRESHOLD_SECONDS),
             powerMonitor.isOnBatteryPower,
-            electronApp.getAppMetrics,
+            demand ? electronApp.getAppMetrics : Effect.succeed([]),
           ],
           { concurrency: "unbounded" },
         );
         // One Electron sampler preserves the shared CPU measurement interval.
-        yield* rendererHistory.recordMetrics(metrics);
+        if (demand) yield* rendererHistory.recordMetrics(metrics);
         const polledLocked =
           systemIdleState === "unknown"
             ? currentPower.locked
@@ -310,11 +310,15 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
         Ref.get(diagnosticsDemandSources).pipe(Effect.map((sources) => sources.size > 0)),
         Ref.get(hostPowerIntervals),
       ]);
-      // @effect-diagnostics-next-line raceFirstWithSleepToTimeout:off - races a trigger queue against the interval; both arms are real outcomes, not a timeout
-      const allowSuspendRecovery = yield* Effect.raceFirst(
-        Queue.take(sampleTriggers).pipe(Effect.as(false)),
-        Effect.sleep(sampleInterval(currentPower, demand, intervals)).pipe(Effect.as(true)),
-      );
+      const trigger = Queue.take(sampleTriggers).pipe(Effect.as(false));
+      const allowSuspendRecovery = yield* demand
+        ? trigger.pipe(
+            Effect.timeoutOrElse({
+              duration: sampleInterval(currentPower, demand, intervals),
+              orElse: () => Effect.succeed(true),
+            }),
+          )
+        : trigger;
       yield* sampleOnce(allowSuspendRecovery);
     }
   }).pipe(Effect.forkScoped);

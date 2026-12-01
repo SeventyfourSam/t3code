@@ -31,6 +31,7 @@ import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import { plainPairingSubject } from "../custom/pairing.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -91,10 +92,8 @@ const MCP_CLIENT_SESSION_TTL = Duration.days(30);
 const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 
 // A device pairing with its DPoP key renews the session itself, so the token can be short and
-// the device stays signed in while used. One idle for the whole window pairs again.
+// a device can remain paired while offline.
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
-const RENEWABLE_SESSION_WINDOW = Duration.days(30);
-const PAIRING_LINK_SUBJECT = "one-time-token";
 
 export interface McpClientSession {
   readonly sessionId: AuthSessionId;
@@ -1021,6 +1020,7 @@ export const make = Effect.gen(function* () {
         .issue({
           method: "browser-session-cookie",
           subject: grant.subject,
+          ...(grant.subject === plainPairingSubject ? { ttl: Duration.infinity } : {}),
           scopes: grant.scopes,
           ...(previousSession?.method === "browser-session-cookie"
             ? { replaceSessionId: previousSession.sessionId }
@@ -1127,7 +1127,7 @@ export const make = Effect.gen(function* () {
       .renew(accessToken, {
         proofKeyThumbprint,
         ttl: RENEWABLE_ACCESS_TOKEN_TTL,
-        renewalWindow: RENEWABLE_SESSION_WINDOW,
+        renewalWindow: Duration.infinity,
         consumeProof,
       })
       .pipe(
@@ -1171,7 +1171,7 @@ export const make = Effect.gen(function* () {
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
+                grant.subject === plainPairingSubject;
               const issue = sessions
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
@@ -1183,7 +1183,10 @@ export const make = Effect.gen(function* () {
                         ttl: renewable ? RENEWABLE_ACCESS_TOKEN_TTL : Duration.hours(1),
                       }
                     : {}),
-                  ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
+                  ...(renewable ? { renewalWindow: Duration.infinity } : {}),
+                  ...(!input?.proofKeyThumbprint && grant.subject === plainPairingSubject
+                    ? { ttl: Duration.infinity }
+                    : {}),
                   replaceActiveForSubjectAndMethod: grant.method === "desktop-bootstrap",
                   client: {
                     ...requestMetadata,

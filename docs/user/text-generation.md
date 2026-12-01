@@ -14,6 +14,25 @@ Open **Settings → Providers → Text generators → Add generator** (stored pe
 
 Click **Test** beside a model picker to verify the key works, or **Show models** to refresh the catalog. Disabling or removing a generator falls back to the environment's default text generation model.
 
+## Conversation translation
+
+Add a `translation` entry to the environment's server `settings.json`. Set the full Anthropic Messages endpoint and the model it accepts. Set `apiKeyEnv` to the name of an environment variable on that server if the endpoint requires a key.
+
+```json
+{
+  "translation": {
+    "endpoint": "https://translate.example.com/v1/messages",
+    "model": "your-translation-model",
+    "apiKeyEnv": "T3_TRANSLATION_API_KEY",
+    "maxTokens": 8192
+  }
+}
+```
+
+In a Claude Code session, each prompt you type waits for the server to translate it into English. This applies to desktop, web, and mobile sends. If the translation endpoint is missing, configuring it lets waiting prompts proceed. Use **Cancel send** to discard a pending prompt.
+
+Claude’s completed replies and thinking updates can be read in Simplified Chinese. **Auto-translate conversation** in the thread menu (thread settings on mobile) controls this reading preference. Failed translations retry one second after each failure. The server keeps pending messages, translations, and terminology in `translations.sqlite3` in its state directory and resumes pending work after a restart.
+
 ## Limitations
 
 - **Review guides** always require a coding agent (Codex or Claude), not a text generator—choose one under **Settings → Source control & issues → Review guide model**.

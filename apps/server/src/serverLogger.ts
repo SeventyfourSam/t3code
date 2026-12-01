@@ -49,6 +49,15 @@ function prettyCauseFields(value: unknown): unknown {
   return changed ? Object.create(prototype, descriptors) : value;
 }
 
+export const localLogger = Layer.unwrap(
+  Effect.map(ServerConfig.ServerConfig, (config) =>
+    Layer.mergeAll(
+      Logger.layer([consolePretty()], { mergeWithExisting: false }),
+      Layer.succeed(References.MinimumLogLevel, config.logLevel),
+    ),
+  ),
+);
+
 export const layer = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const hostName = yield* HostProcess.Hostname;

@@ -1072,6 +1072,7 @@ export const WINDOWS_SERVER_EXTRA_RESOURCES = [
     to: ".",
     filter: [WINDOWS_SERVER_ASAR_RESOURCE, `${WINDOWS_SERVER_ASAR_RESOURCE}.unpacked/**/*`],
   },
+  { from: "apps/desktop/prod-resources/t3-daemon-tray.exe", to: "t3-daemon-tray.exe" },
 ] as const;
 export const WSL_RUNTIME_ARCHIVE_NAME = "wsl-runtime.tar.gz";
 export const WSL_RUNTIME_ARCHIVE_HASH_NAME = `${WSL_RUNTIME_ARCHIVE_NAME}.sha256`;
@@ -2759,7 +2760,9 @@ export function resolveDesktopUpdateChannel(version: string): "latest" | "nightl
 }
 
 export function isDesktopPreviewVersion(version: string): boolean {
-  return /-pr\./.test(version) || /-preview\.\d{8}\.\d+$/.test(version);
+  return (
+    /-pr\./.test(version) || /-preview\.\d{8}\.\d+$/.test(version) || /-custom\.\d+$/.test(version)
+  );
 }
 
 export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
@@ -3840,6 +3843,28 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
   yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+  if (options.platform === "win") {
+    const compiler =
+      (yield* HostProcess.Platform) === "win32"
+        ? path.join(
+            (yield* HostProcess.Environment).SystemRoot ?? "C:\\Windows",
+            "Microsoft.NET/Framework64/v4.0.30319/csc.exe",
+          )
+        : "mcs";
+    yield* runCommand(
+      ChildProcess.make(compiler, [
+        "-nologo",
+        "-target:winexe",
+        "-optimize+",
+        "-codepage:65001",
+        "-r:System.Windows.Forms.dll",
+        "-r:System.Drawing.dll",
+        "-out:" + path.join(stageResourcesDir, "t3-daemon-tray.exe"),
+        path.join(repoRoot, "native/windows-daemon-tray/Tray.cs"),
+      ]),
+      { label: "Build Windows daemon tray", verbose: options.verbose },
+    );
+  }
   if (options.platform === "linux") {
     const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
     yield* fs.makeDirectory(extensionDir, { recursive: true });

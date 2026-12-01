@@ -1,0 +1,164 @@
+import type {
+  ProviderInstanceId,
+  ServerProvider,
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshots,
+} from "@t3tools/contracts";
+import { matchesAntigravityQuota, remainingPercent } from "@t3tools/shared/usageLimits";
+import { msg } from "gt-i18n";
+import {
+  deriveLatestContextWindowSnapshot,
+  latestProviderTurnTokenUsage,
+} from "./contextWindow.ts";
+import type { ThreadStructure } from "./models.ts";
+import { resolveThreadDetailsLimits, resolveThreadHttpQuotas } from "./threadLimits.ts";
+
+export const composerMetricLabels = {
+  context: msg("Context window used"),
+  cache: msg("Input cache hit rate"),
+  speed: msg("Average output tokens per second for the last completed turn"),
+  fiveHour: msg("Five-hour quota remaining"),
+  weekly: msg("Weekly quota remaining"),
+};
+
+export const streamedSpeedLabel = msg("Output tokens per second for the last streamed response");
+
+export type ComposerMetric = keyof typeof composerMetricLabels;
+export const composerMetricOrder = ["context", "cache", "speed", "fiveHour", "weekly"] as const;
+
+export function composerTurnMetrics(
+  projection: ThreadStructure | null | undefined,
+  instanceId: ProviderInstanceId | null,
+  model: string | null,
+) {
+  const empty = { context: null, cache: null, speed: null, streamed: false };
+  if (!projection || !instanceId) return empty;
+  const thread = projection.providerThreads.find(
+    (item) => item.id === projection.thread.activeProviderThreadId,
+  );
+  if (
+    !thread ||
+    thread.providerInstanceId !== instanceId ||
+    projection.thread.modelSelection.instanceId !== instanceId
+  )
+    return empty;
+  if (model !== null && projection.thread.modelSelection.model !== model) return empty;
+  const turns = projection.providerTurns.filter((turn) => turn.providerThreadId === thread.id);
+  const latestTurn = turns.at(-1);
+  function selectedTurn(turn: typeof latestTurn) {
+    if (!turn) return false;
+    const attempt = projection?.attempts.find((item) => item.id === turn.runAttemptId);
+    const run = attempt && projection?.runs.find((item) => item.id === attempt.runId);
+    if (run)
+      return run.status !== "rolled_back" && (model === null || run.modelSelection.model === model);
+    return !model || !turn.model || turn.model === model;
+  }
+  if (latestTurn && !selectedTurn(latestTurn)) return empty;
+  const live = latestProviderTurnTokenUsage(turns, projection, thread);
+  const reportingTurn = live && turns.findLast((turn) => turn.tokenUsage === live);
+  if (reportingTurn && !selectedTurn(reportingTurn)) return empty;
+  const context = deriveLatestContextWindowSnapshot(projection.visibleTurnItems, live, thread);
+  const turn = turns.findLast(
+    (item) => item.status === "completed" && !item.turnTokenUsage?.localCommand,
+  );
+  const streamRate = live?.outputTokensPerSecond;
+  const usage = selectedTurn(turn) ? turn?.turnTokenUsage : undefined;
+  const duration =
+    turn?.startedAt && turn.completedAt
+      ? turn.completedAt.epochMilliseconds - turn.startedAt.epochMilliseconds
+      : 0;
+  const input = context?.lastInputTokens ?? context?.inputTokens ?? usage?.inputTokens;
+  const cached =
+    context?.lastInputTokens != null
+      ? context.lastCachedInputTokens
+      : context?.inputTokens != null
+        ? context.cachedInputTokens
+        : usage?.cachedInputTokens;
+  return {
+    context: context?.usedPercentage ?? null,
+    cache:
+      input != null && input > 0 && cached != null && cached <= input
+        ? (100 * cached) / input
+        : null,
+    streamed: streamRate != null,
+    speed:
+      streamRate ??
+      (usage?.outputTokens != null && usage.usageStatus === "complete" && duration > 0
+        ? (1000 * usage.outputTokens) / duration
+        : null),
+  };
+}
+
+function matchesQuota(window: ServerProviderUsageWindow, model: string | null, now: number) {
+  if (window.resetsAt && Date.parse(window.resetsAt) <= now) return false;
+  if (window.modelIds && (!model || !window.modelIds.includes(model))) return false;
+  if (window.providerIds && (!model || !window.providerIds.includes(model.split("/")[0]!)))
+    return false;
+  if (window.id.startsWith("seven_day_")) {
+    return (
+      !!model &&
+      model
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .includes(window.id.slice("seven_day_".length))
+    );
+  }
+  return true;
+}
+
+export function composerQuotaMetrics(
+  instanceId: ProviderInstanceId | null,
+  model: string | null,
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+) {
+  const resolved = resolveThreadDetailsLimits(instanceId, model, providers, sources, now);
+  const isAntigravity =
+    providers.find((provider) => provider.instanceId === instanceId)?.driver === "antigravity";
+  const windows =
+    resolved?.kind === "instance" && !resolved.limits.unavailable ? resolved.limits.windows : [];
+  const http = resolveThreadHttpQuotas(instanceId, sources);
+  const result: { fiveHour: number | null; weekly: number | null } = {
+    fiveHour: null,
+    weekly: null,
+  };
+  function include(window: ServerProviderUsageWindow, remaining: number) {
+    if (!matchesQuota(window, model, now)) return;
+    if (isAntigravity && !matchesAntigravityQuota(window.id, model)) return;
+    if (
+      window.windowDurationMins === 300 ||
+      (window.windowDurationMins == null && window.id === "five_hour")
+    ) {
+      result.fiveHour = Math.min(result.fiveHour ?? 100, remaining);
+    } else if (
+      window.windowDurationMins === 10080 ||
+      (window.windowDurationMins == null && window.kind === "weekly")
+    ) {
+      result.weekly = Math.min(result.weekly ?? 100, remaining);
+    }
+  }
+  for (const window of windows) include(window, remainingPercent(window));
+  for (const { window } of http) include(window, remainingPercent(window));
+  if (resolved?.kind === "pool") {
+    for (const pool of resolved.windows) {
+      const first = pool.members[0];
+      if (first && pool.members.every(({ window }) => matchesQuota(window, model, now))) {
+        include(first.window, pool.remainingPercent);
+      }
+    }
+  }
+  return result;
+}
+
+export function formatComposerMetric(metric: ComposerMetric, value: number | null) {
+  const number =
+    value === null
+      ? "–"
+      : metric === "speed" && value < 10
+        ? value.toFixed(1)
+        : Math.round(value).toString();
+  if (metric === "speed") return number + " tok/s";
+  const prefix = metric === "fiveHour" ? "5h " : metric === "weekly" ? "7d " : "";
+  return prefix + number + (value === null ? "" : "%");
+}

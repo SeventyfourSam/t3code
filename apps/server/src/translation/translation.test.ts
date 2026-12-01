@@ -1,0 +1,287 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Reopens a disposable SQLite file to exercise recovery.
+import * as NodeFS from "node:fs";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+import { TranslationStore } from "./TranslationStore.ts";
+import {
+  maskTranslationSource,
+  needsReadTranslation,
+  readTranslationEvents,
+  restoreTranslation,
+} from "./translate.ts";
+
+const submit = (db: TranslationStore, id: string, at: number, translate = true) =>
+  db.enqueue({
+    thread: "thread",
+    id,
+    at,
+    request: "{}",
+    source: `中文 ${id}`,
+    command: id,
+    translate,
+  });
+
+describe("translation queue", () => {
+  it("keeps pre-upgrade jobs and mixed-provider memory out of Claude history", () => {
+    using dir = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "t3-translation-"));
+    const file = NodePath.join(dir.path, "translations.sqlite3");
+    const before = new TranslationStore(file);
+    for (let at = 1; at <= 24; at++)
+      before.observe({
+        thread: "thread",
+        id: String(at),
+        at,
+        original: "Old provider",
+        role: "assistant",
+        translate: false,
+      });
+    before.checkpoint("thread");
+    const prompt = submit(before, "old-prompt", 30);
+    before.close();
+    const old = new NodeSqlite.DatabaseSync(file);
+    old.exec("ALTER TABLE translation_jobs DROP COLUMN claude_scope");
+    old.close();
+    const db = new TranslationStore(file);
+    try {
+      expect(db.context(prompt, 8)).toEqual([]);
+      expect(db.memoryBefore(prompt, true)).toBeUndefined();
+      expect(db.entries("thread", ["1"])).toEqual([]);
+      expect(db.next(false)).toBeUndefined();
+      expect(db.next(true)?.id).toBe("old-prompt");
+      db.observe({
+        thread: "thread",
+        id: "1",
+        at: 1,
+        original: "Verified Claude response",
+        role: "assistant",
+        translate: true,
+      });
+      expect(db.next(false)?.id).toBe("1");
+      expect(db.context(prompt, 8).map((row) => row.original)).toEqual([
+        "Verified Claude response",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps a failing send ahead of later messages and cancels a response that arrives late", () => {
+    const db = new TranslationStore(":memory:");
+    try {
+      const first = submit(db, "first", 100);
+      submit(db, "second", 200, false);
+      expect(db.next(true)?.id).toBe("first");
+      expect(db.setWorking(first)).toBe(true);
+      expect(db.next(true)).toBeUndefined();
+      expect(db.finish(first, null, 400)).toBe(true);
+      const retry = db.next(true)!;
+      expect(retry).toMatchObject({ id: "first", status: "retrying", retry_at: 1400, attempts: 1 });
+      expect(db.setWorking(retry)).toBe(true);
+      expect(db.cancel("thread", "first")).toBe(true);
+      expect(db.finish(retry, "late response", 1401)).toBe(false);
+      expect(db.next(true)?.id).toBe("second");
+      expect(db.byCommand("first")?.status).toBe("cancelled");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("automatically retries a previously failed Claude reply across restarts until a translation succeeds", () => {
+    using directory = NodeFS.mkdtempDisposableSync(
+      NodePath.join(NodeOS.tmpdir(), "t3-translation-"),
+    );
+    const file = NodePath.join(directory.path, "translations.sqlite3");
+    const initial = new TranslationStore(file);
+    initial.observe({
+      thread: "thread",
+      id: "reply",
+      role: "assistant",
+      at: 100,
+      original: "Result",
+      translate: true,
+    });
+    initial.close();
+    const legacy = new NodeSqlite.DatabaseSync(file);
+    legacy.exec("UPDATE translation_jobs SET status='failed', attempts=4");
+    legacy.close();
+    const db = new TranslationStore(file);
+    try {
+      let job = db.next(false)!;
+      expect(job.status).toBe("retrying");
+      for (const now of [200, 1200, 2200]) {
+        expect(db.setWorking(job)).toBe(true);
+        expect(db.finish(job, null, now)).toBe(true);
+        db.setEnabled("thread", false);
+        expect(db.next(false)).toBeUndefined();
+        db.setEnabled("thread", true);
+        job = db.next(false)!;
+        expect(job.retry_at).toBe(now + 1000);
+      }
+      expect(db.setWorking(job)).toBe(true);
+      expect(db.finish(job, "结果", job.retry_at)).toBe(true);
+      expect(db.next(false)).toBeUndefined();
+      expect(db.get("thread", "reply")).toMatchObject({
+        text: "结果",
+        attempts: 7,
+        status: "ready",
+        retry_at: 0,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("replays the same admitted command across restart and keeps the translation for history", () => {
+    using directory = NodeFS.mkdtempDisposableSync(
+      NodePath.join(NodeOS.tmpdir(), "t3-translation-"),
+    );
+    const file = NodePath.join(directory.path, "translations.sqlite3");
+    const first = new TranslationStore(file);
+    const queued = submit(first, "prompt", 100);
+    expect(first.setWorking(queued)).toBe(true);
+    first.close();
+
+    const second = new TranslationStore(file);
+    const recovered = second.next(true)!;
+    expect(recovered).toMatchObject({ id: "prompt", status: "queued" });
+    expect(second.setWorking(recovered)).toBe(true);
+    expect(second.finish(recovered, "English prompt", 200)).toBe(true);
+    const ready = second.next(true)!;
+    expect(second.takeForDelivery(ready)).toBe(true);
+    expect(second.cancel("thread", "prompt")).toBe(false);
+    second.close();
+
+    const third = new TranslationStore(file);
+    try {
+      const replay = third.next(true)!;
+      expect(replay).toMatchObject({ text: "English prompt", command: "prompt" });
+      expect(third.takeForDelivery(replay)).toBe(true);
+      third.settleDelivery(replay, true);
+      expect(third.next(true)).toBeUndefined();
+      expect(third.entries("thread", ["prompt"])).toEqual([
+        expect.objectContaining({
+          status: "ready",
+          delivery: "sent",
+          original: "中文 prompt",
+          text: "English prompt",
+        }),
+      ]);
+    } finally {
+      third.close();
+    }
+  });
+
+  it("uses only earlier context in the same thread and checkpoints every 24 messages", () => {
+    const db = new TranslationStore(":memory:");
+    try {
+      for (let i = 1; i <= 24; i += 1) {
+        db.observe({
+          thread: "thread",
+          id: `assistant-${i}`,
+          at: i * 10,
+          original: `Assistant message ${i}`,
+          role: "assistant",
+          translate: false,
+        });
+      }
+      db.observe({
+        thread: "other",
+        id: "other-assistant",
+        at: 15,
+        original: "Other thread",
+        role: "assistant",
+        translate: false,
+      });
+      const pending = submit(db, "pending", 115);
+      db.checkpoint("thread");
+      const memory = db.next(false)!;
+      expect(memory.role).toBe("memory");
+      expect(db.context(memory, 24)).toHaveLength(24);
+      expect(db.context(pending, 8).map(({ original }) => original)).toEqual(
+        Array.from({ length: 8 }, (_, index) => `Assistant message ${index + 4}`),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("shows the translated edit on the original message without changing its delivery receipt", () => {
+    const db = new TranslationStore(":memory:");
+    try {
+      const original = submit(db, "message", 100, false);
+      expect(db.takeForDelivery(original)).toBe(true);
+      db.settleDelivery(original, true);
+      const edit = db.enqueue({
+        thread: "thread",
+        id: "edit",
+        at: 200,
+        command: "edit-command",
+        source: "修改后的中文",
+        request: '{"targetId":"message"}',
+        translate: true,
+      });
+      expect(db.setWorking(edit)).toBe(true);
+      expect(db.finish(edit, "Edited English", 250)).toBe(true);
+      expect(db.entries("thread", ["message"])[0]?.original).toBe("中文 message");
+      const ready = db.next(true)!;
+      expect(db.takeForDelivery(ready)).toBe(true);
+      db.settleDelivery(ready, true);
+      expect(db.entries("thread", ["message"])).toEqual([
+        expect.objectContaining({
+          id: "message",
+          original: "修改后的中文",
+          text: "Edited English",
+        }),
+      ]);
+      expect(db.byCommand("message")?.text).toBe("中文 message");
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("translation endpoint", () => {
+  it("preserves code and link destinations and rejects missing protected text", () => {
+    const source = maskTranslationSource(
+      "修复 `src/index.ts`，[说明](https://example.test)\n\n```sh\npm --fix\n```",
+    );
+    expect(needsReadTranslation("已完成 `src/index.ts`")).toBe(false);
+    expect(() => restoreTranslation(source, source.masked, "user")).toThrow("into English");
+    expect(
+      restoreTranslation(source, source.masked.replace("修复", "Fix").replace("说明", "details")),
+    ).toBe("Fix `src/index.ts`，[details](https://example.test)\n\n```sh\npm --fix\n```");
+    expect(() => restoreTranslation(source, "Fix the entry point")).toThrow("protected");
+    const command = maskTranslationSource("/goal 修复测试");
+    expect(restoreTranslation(command, command.masked.replace("修复测试", "Fix the tests"))).toBe(
+      "/goal Fix the tests",
+    );
+    expect(() => restoreTranslation(command, "prefix " + command.masked)).toThrow("slash command");
+  });
+
+  it("recognizes a complete event stream and discards a truncated response", async () => {
+    const response = (stopReason: string, done: boolean) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          const events = [
+            { type: "content_block_delta", delta: { type: "text_delta", text: '{"text":"中文"}' } },
+            { type: "message_delta", delta: { stop_reason: stopReason } },
+            ...(done ? [{ type: "message_stop" }] : []),
+          ]
+            .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+            .join("");
+          const bytes = encoder.encode(events);
+          controller.enqueue(bytes.subarray(0, 90));
+          controller.enqueue(bytes.subarray(90));
+          controller.close();
+        },
+      });
+    await expect(readTranslationEvents(response("end_turn", true))).resolves.toBe(
+      '{"text":"中文"}',
+    );
+    await expect(readTranslationEvents(response("max_tokens", true))).rejects.toThrow("complete");
+    await expect(readTranslationEvents(response("end_turn", false))).rejects.toThrow("complete");
+  });
+});

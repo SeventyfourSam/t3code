@@ -26,7 +26,7 @@ export async function refreshEnvironmentLimits(
       runAtomCommand(
         registry,
         serverEnvironment.refreshProviders,
-        { environmentId, input: {} },
+        { environmentId, input: { usageOnly: true } },
         { reportFailure: false },
       ),
     options.automatic,
@@ -35,14 +35,6 @@ export async function refreshEnvironmentLimits(
   registry.set(limitsRefreshFailedAtom(environmentId), result._tag === "Failure");
 }
 
-// Mounting starts an automatic refresh, which refreshUsageLimits throttles to
-// one every few minutes per environment.
-const limitsAutoRefreshAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => {
-    void refreshEnvironmentLimits(get.registry, environmentId, { automatic: true });
-  }).pipe(Atom.withLabel(`mobile:limits-auto-refresh:${environmentId}`)),
-);
-
 export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): string {
   return [...environmentIds].sort().join(",");
 }
@@ -50,15 +42,6 @@ export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): stri
 function splitEnvironmentIds(key: string): EnvironmentId[] {
   return key === "" ? [] : key.split(",").map((id) => EnvironmentId.make(id));
 }
-
-/** Keyed by a sorted, comma-joined id list so equal selections share one atom. */
-export const limitsAutoRefreshSetAtom = Atom.family((environmentIds: string) =>
-  Atom.make((get) => {
-    for (const environmentId of splitEnvironmentIds(environmentIds)) {
-      get(limitsAutoRefreshAtom(environmentId));
-    }
-  }),
-);
 
 export const limitsRefreshFailuresAtom = Atom.family((environmentIds: string) =>
   Atom.make((get) =>

@@ -5700,5 +5700,20 @@
   "99451a5d2d40440f": "Retirée par {by}.",
   "3ee30a50b70fffab": "Retirée par {by} : {reason}",
   "201490988858b511": "retirée par {by}",
-  "46d614fa7b4bf1e5": "Exécutions de workflow"
+  "46d614fa7b4bf1e5": "Exécutions de workflow",
+  "e5289c1d233bdf9f": "Traduire automatiquement la conversation",
+  "6d82f679d9ea9bb9": "Désactiver la traduction",
+  "8294195338758d01": "Activer la traduction",
+  "14dcb154bb508a28": "Afficher l’original",
+  "8e492627734969d4": "Afficher la traduction",
+  "817d4166e8642055": "Réessayer la traduction",
+  "25b800d5fcb46188": "Nouvelle tentative de traduction…",
+  "186d5fa2e86ffa11": "Traduction avant l’envoi…",
+  "630087fcb0ba1ea6": "Annuler l’envoi",
+  "8ce6717c23410d6a": "Fenêtre de contexte utilisée",
+  "e9335c042b3836f6": "Taux de lecture du cache en entrée",
+  "406c8ecb497ed4dc": "Jetons de sortie par seconde en moyenne au dernier tour terminé",
+  "764733a6113927bc": "Quota restant sur cinq heures",
+  "d072c094ed23cb48": "Quota hebdomadaire restant",
+  "ad98d28e95c07620": "Jetons de sortie par seconde pour la dernière réponse en flux"
 }

@@ -13027,5 +13027,18 @@
       "v": "v"
     },
     " more in Linked items"
-  ]
+  ],
+  "e5289c1d233bdf9f": "Auto-translate conversation",
+  "14dcb154bb508a28": "Show original",
+  "8e492627734969d4": "Show translation",
+  "f56840928f1e7326": "Retry translation",
+  "ef8d2ee635fc91dc": "Retrying translation…",
+  "780eadfc38da6b6b": "Translating before sending…",
+  "709b9f657f48c031": "Cancel send",
+  "8ce6717c23410d6a": "Context window used",
+  "e9335c042b3836f6": "Input cache hit rate",
+  "406c8ecb497ed4dc": "Average output tokens per second for the last completed turn",
+  "764733a6113927bc": "Five-hour quota remaining",
+  "d072c094ed23cb48": "Weekly quota remaining",
+  "ad98d28e95c07620": "Output tokens per second for the last streamed response"
 }

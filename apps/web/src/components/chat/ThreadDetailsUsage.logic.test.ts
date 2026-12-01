@@ -1,3 +1,4 @@
+import { composerQuotaMetrics } from "@t3tools/client-runtime/state/composer-metrics";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -174,5 +175,24 @@ describe("resolveThreadHttpQuotas", () => {
       resolveThreadHttpQuotas(instanceId, [source]).map((quota) => quota.accountLabel),
     ).toEqual(["Work plan"]);
     expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
+  });
+});
+
+it("shows live quota windows for the selected instance and model, including a real zero", () => {
+  const provider = claudeInstance({
+    checkedAt,
+    windows: [
+      { ...limitsAt(0).windows[0]!, resetsAt: checkedAt },
+      { id: "seven_day", label: "Weekly", kind: "weekly", usedPercent: 21 },
+      { id: "seven_day_sonnet", label: "Sonnet", kind: "weekly", usedPercent: 100 },
+    ],
+  });
+  const quota = (id: ProviderInstanceId, model: string) =>
+    composerQuotaMetrics(id, model, [provider], [], now);
+  expect(quota(instanceId, "claude-opus-4-6")).toEqual({ fiveHour: null, weekly: 79 });
+  expect(quota(instanceId, "claude-sonnet-4-6")).toEqual({ fiveHour: null, weekly: 0 });
+  expect(quota(ProviderInstanceId.make("agy"), "claude-opus-4-6")).toEqual({
+    fiveHour: null,
+    weekly: null,
   });
 });

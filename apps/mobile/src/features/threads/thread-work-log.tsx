@@ -101,6 +101,7 @@ import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText"
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { ThreadMarkdownImage } from "./ThreadMarkdownImage";
+import { TranslatedThreadText } from "./ThreadTranslation";
 import Animated, {
   FadeIn,
   FadeOut,
@@ -538,6 +539,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       <WorkLogBlock continues={props.continuesWorkLog}>
         <ThreadReasoningGroup
           activities={props.activities}
+          environmentId={props.environmentId}
           edgeFadeColor={props.edgeFadeColor}
           renderReasoning={props.renderReasoning}
         />
@@ -566,6 +568,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
 
 function ThreadReasoningGroup(props: {
   readonly activities: ReadonlyArray<ThreadFeedActivity>;
+  readonly environmentId: EnvironmentId;
   readonly edgeFadeColor: string;
   readonly renderReasoning: (text: string) => ReactNode;
 }) {
@@ -598,9 +601,25 @@ function ThreadReasoningGroup(props: {
           contentHeight.set(height);
         }}
       >
-        {props.activities.map((row) => (
-          <View key={row.id}>{props.renderReasoning(row.workEntry.detail ?? "")}</View>
-        ))}
+        {props.activities.map(({ projectedItem: { item } }) =>
+          item.type === "reasoning" ? (
+            <TranslatedThreadText
+              key={item.id}
+              environmentId={props.environmentId}
+              threadId={item.threadId}
+              itemId={item.id}
+              original={item.text}
+              streaming={item.streaming}
+            >
+              {(text, _showingTranslation, action) => (
+                <>
+                  {props.renderReasoning(text)}
+                  {action}
+                </>
+              )}
+            </TranslatedThreadText>
+          ) : null,
+        )}
       </Animated.ScrollView>
       <Animated.View
         pointerEvents="none"
@@ -1313,7 +1332,21 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             contentContainerStyle={{ paddingRight: 8 }}
           >
             {reasoning ? (
-              props.renderReasoning(reasoning.text)
+              <TranslatedThreadText
+                key={reasoning.id}
+                environmentId={props.environmentId}
+                threadId={reasoning.threadId}
+                itemId={reasoning.id}
+                original={reasoning.text}
+                streaming={reasoning.streaming}
+              >
+                {(text, _showingTranslation, action) => (
+                  <>
+                    {props.renderReasoning(text)}
+                    {action}
+                  </>
+                )}
+              </TranslatedThreadText>
             ) : call ? (
               [
                 call.command ? (

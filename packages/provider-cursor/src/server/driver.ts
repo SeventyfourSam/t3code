@@ -20,7 +20,10 @@ import { makeCursorAdapterV2, type CursorAdapterV2DriverEnv } from "./adapter.ts
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { buildInitialCursorProviderSnapshot, checkCursorProviderStatus } from "./status.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  makeManagedServerProvider,
+  ReadSubscriptionQuota,
+} from "@t3tools/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -237,10 +240,16 @@ export const CursorDriver: ProviderDriver<
                 snapshot.auth.status === "authenticated"
               ),
             (snapshot) =>
-              readCursorUsageLimits(effectiveConfig, {
-                ...processEnv,
-                CURSOR_API_KEY: apiKey,
-              }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits }))),
+              ReadSubscriptionQuota.pipe(
+                Effect.flatMap((quota) =>
+                  quota
+                    ? readCursorUsageLimits(effectiveConfig, {
+                        ...processEnv,
+                        CURSOR_API_KEY: apiKey,
+                      }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits })))
+                    : Effect.succeed(snapshot),
+                ),
+              ),
           ),
         ),
       ),
@@ -281,6 +290,7 @@ export const CursorDriver: ProviderDriver<
       initialSnapshot: (settings) =>
         buildInitialCursorProviderSnapshot(settings.provider).pipe(Effect.map(stampSnapshot)),
       checkProvider,
+      supportsUsageRefresh: true,
     }).pipe(
       Effect.mapError(
         (cause) =>

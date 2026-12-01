@@ -458,9 +458,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const paired = yield* pair(key.thumbprint);
         expect(paired.expires_in).toBe(60 * 60);
         const { sessionId } = yield* sessions.verify(paired.access_token);
-        const pairedAt = (yield* DateTime.now).epochMilliseconds;
-        // Listed for the whole renewal window, so an idle device can still be revoked.
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
+        const pairedDeadline = Date.parse("9999-12-31T23:59:59.999Z");
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedDeadline);
 
         yield* TestClock.adjust("20 days");
         const replay = new EnvironmentAuth.ServerAuthInvalidCredentialError({
@@ -470,7 +469,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           .renewAccessToken(paired.access_token, key.thumbprint, Effect.fail(replay))
           .pipe(Effect.flip);
         expect(rejected).toBe(replay);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedDeadline);
 
         const renewed = yield* serverAuth.renewAccessToken(
           paired.access_token,
@@ -480,7 +479,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(renewed.scope).toBe("orchestration:read");
         const verified = yield* sessions.verify(renewed.access_token);
         expect(verified.sessionId).toBe(sessionId);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 50 * 24 * 60 * 60 * 1000);
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedDeadline);
 
         const refused = (token: string, thumbprint: string) =>
           serverAuth
@@ -521,12 +520,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           "ServerAuthInvalidCredentialError",
         );
 
-        // Idle past the window, the device pairs again.
         const idle = yield* pair(key.thumbprint);
-        yield* TestClock.adjust("31 days");
-        expect(yield* refused(idle.access_token, key.thumbprint)).toBe(
-          "ServerAuthInvalidCredentialError",
+        yield* TestClock.adjust("400 days");
+        const resumed = yield* serverAuth.renewAccessToken(
+          idle.access_token,
+          key.thumbprint,
+          Effect.void,
         );
+        expect(resumed.expires_in).toBe(60 * 60);
+        expect((yield* sessions.verify(bearer.access_token)).subject).toBe("one-time-token");
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 

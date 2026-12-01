@@ -405,6 +405,18 @@ export const mergeProviderSnapshot = (
   return {
     ...(savedAccount?.status === "ready" ? nextWithoutMessage : nextProvider),
     ...savedAccount,
+    ...(nextProvider.usageLimits === undefined &&
+    previousProvider.usageLimits &&
+    nextProvider.enabled &&
+    (savedAccount ||
+      (nextProvider.auth.status === "authenticated" &&
+        (nextProvider.auth.email || nextProvider.auth.workspaceId) &&
+        nextProvider.auth.email?.toLowerCase() === previousProvider.auth.email?.toLowerCase() &&
+        nextProvider.auth.workspaceId === previousProvider.auth.workspaceId &&
+        nextProvider.auth.type === previousProvider.auth.type &&
+        nextProvider.auth.endpoint === previousProvider.auth.endpoint))
+      ? { usageLimits: previousProvider.usageLimits }
+      : {}),
     models,
     ...(retainsReadyCatalog(
       previousProvider,

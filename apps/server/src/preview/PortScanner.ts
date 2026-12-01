@@ -19,8 +19,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
+import * as RcRef from "effect/RcRef";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import { FetchHttpClient, HttpClient } from "effect/http";
@@ -123,7 +123,6 @@ interface ScannerState {
       readonly processIds: ReadonlySet<number>;
     }
   >;
-  readonly retainCount: number;
 }
 
 interface TerminalProcessOwner {
@@ -577,7 +576,6 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   const stateRef = yield* Ref.make<ScannerState>({
     listeners: new Map(),
     terminalProcesses: new Map(),
-    retainCount: 0,
   });
   const webProbeCacheRef = yield* Ref.make<ReadonlyMap<string, WebProbeCacheEntry>>(new Map());
   const scanSemaphore = yield* Semaphore.make(1);
@@ -1051,44 +1049,29 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     ),
   );
 
-  const pollIfRetained = Ref.get(stateRef).pipe(
-    Effect.flatMap((state) => (state.retainCount > 0 ? pollTick() : Effect.void)),
-  );
-  const scheduledPoll = backgroundPolicy.shouldRunOpportunisticWork.pipe(
-    Effect.flatMap((foreground) => (foreground ? pollIfRetained : Effect.void)),
-  );
-  yield* Effect.forkScoped(scheduledPoll.pipe(Effect.repeat(Schedule.spaced(POLL_INTERVAL))));
-
-  const acquireRetention = Effect.fn("PortDiscovery.retain")(function* () {
-    const wasIdle = yield* Ref.modify(stateRef, (state) => [
-      state.retainCount === 0,
-      { ...state, retainCount: state.retainCount + 1 },
-    ]);
-    if (wasIdle) {
+  const polling = yield* RcRef.make({
+    acquire: Effect.gen(function* () {
+      yield* Effect.addFinalizer(() =>
+        scanSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            yield* Ref.set(socketOwnersRef, new Map());
+            yield* Ref.set(socketOwnerMissesRef, new Map());
+            const threads = yield* Ref.getAndSet(agentThreadsRef, new Map());
+            if ([...threads.values()].some((threadId) => threadId !== null))
+              agentScanPending = true;
+          }),
+        ),
+      );
       yield* pollTick();
-    }
+      yield* Effect.sleep(POLL_INTERVAL).pipe(
+        Effect.andThen(backgroundPolicy.shouldRunOpportunisticWork),
+        Effect.flatMap((foreground) => (foreground ? pollTick() : Effect.void)),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+    }),
   });
-
-  const releaseRetention = Effect.gen(function* () {
-    const idle = yield* Ref.modify(stateRef, (state) => {
-      const retainCount = Math.max(0, state.retainCount - 1);
-      return [retainCount === 0, { ...state, retainCount }];
-    });
-    if (!idle) return;
-    yield* scanSemaphore.withPermits(1)(
-      Effect.gen(function* () {
-        yield* Ref.set(socketOwnersRef, new Map());
-        yield* Ref.set(socketOwnerMissesRef, new Map());
-        const threads = yield* Ref.getAndSet(agentThreadsRef, new Map());
-        if ([...threads.values()].some((threadId) => threadId !== null)) agentScanPending = true;
-      }),
-    );
-  });
-
-  const retain: PortDiscovery["Service"]["retain"] = Effect.acquireRelease(
-    acquireRetention(),
-    () => releaseRetention,
-  );
+  const retain: PortDiscovery["Service"]["retain"] = RcRef.get(polling);
 
   const subscribe: PortDiscovery["Service"]["subscribe"] = Effect.fn("PortDiscovery.subscribe")(
     (input, listener) =>
@@ -1320,7 +1303,10 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
 
   const stopServer: PortDiscovery["Service"]["stopServer"] = (input) =>
     // Subscribers see the server leave now rather than on the next poll.
-    signalUntilStopped(input).pipe(Effect.andThen(pollIfRetained));
+    signalUntilStopped(input).pipe(
+      Effect.andThen(Ref.get(stateRef)),
+      Effect.flatMap((state) => (state.listeners.size ? pollTick() : Effect.void)),
+    );
 
   return PortDiscovery.of({
     scan: scanOnce,

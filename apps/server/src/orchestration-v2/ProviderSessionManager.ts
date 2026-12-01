@@ -2966,6 +2966,7 @@ export const layerWithOptions = (
             event: {
               type: "turn.terminal",
               driver: event.driver,
+              ...(event.quotaReported ? { quotaReported: true as const } : {}),
               providerThreadId: event.providerThreadId,
               providerTurnId: event.providerTurnId,
               runOrdinal: event.runOrdinal,

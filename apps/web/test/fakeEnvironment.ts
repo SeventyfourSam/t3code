@@ -111,6 +111,7 @@ const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
 const makeServerConfig = (
   providers: ReadonlyArray<unknown>,
   supportsIssues = false,
+  translation?: ServerConfig["settings"]["translation"],
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -130,7 +131,7 @@ const makeServerConfig = (
       otlpTracesEnabled: false,
       otlpMetricsEnabled: false,
     },
-    settings: {},
+    settings: translation ? { translation } : {},
     threadSnapshotPagination: true,
     threadResumeCompletionMarker: true,
     shellResumeCompletionMarker: true,
@@ -242,6 +243,7 @@ export interface FakeThread {
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
+  readonly providerTurns?: OrchestrationV2ThreadProjection["providerTurns"];
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
@@ -405,7 +407,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     subagents: [],
     providerSessions: [],
     providerThreads: [...(thread.providerThreads ?? [])],
-    providerTurns: [],
+    providerTurns: thread.providerTurns ?? [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
     messages: [],
     plans: [],
@@ -614,6 +616,7 @@ export function installFakeEnvironment(
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
+    readonly translation?: ServerConfig["settings"]["translation"];
   },
 ): Disposable {
   threads = fixtures;
@@ -621,6 +624,7 @@ export function installFakeEnvironment(
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+      options?.translation,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

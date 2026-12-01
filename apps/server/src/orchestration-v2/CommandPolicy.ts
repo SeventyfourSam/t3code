@@ -17,6 +17,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { CROSS_PROVIDER_HANDOFF_REJECTION } from "./ProviderSessionTransitionPolicy.ts";
+
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
 
@@ -283,6 +285,7 @@ export interface CommandPolicyV2Shape {
   ) => Effect.Effect<void, CommandPolicyV2Error>;
   readonly ensureContextHandoff: (
     input: CapabilityCheckInput & {
+      readonly crossProvider: boolean;
       readonly strategy: "fork_delta_context" | "delta_context" | "full_thread_summary";
     },
   ) => Effect.Effect<void, CommandPolicyV2Error>;
@@ -397,7 +400,12 @@ const ensureRollback: CommandPolicyV2Shape["ensureRollback"] = (input) => {
   return Effect.void;
 };
 
-const ensureContextHandoff: CommandPolicyV2Shape["ensureContextHandoff"] = (input) => {
+const ensureContextHandoff: CommandPolicyV2Shape["ensureContextHandoff"] = Effect.fn(
+  "CommandPolicy.ensureContextHandoff",
+)((input): Effect.Effect<void, CommandPolicyV2Error> => {
+  if (input.crossProvider && input.capabilities.context.acceptsCrossProviderHandoff === false) {
+    return Effect.fail(unsupported(input, "context_handoff", CROSS_PROVIDER_HANDOFF_REJECTION));
+  }
   if (!input.capabilities.context.canConsumeHandoffSummaries) {
     return Effect.fail(
       unsupported(input, "context_handoff", "providerInstanceId cannot consume handoff summaries"),
@@ -433,7 +441,7 @@ const ensureContextHandoff: CommandPolicyV2Shape["ensureContextHandoff"] = (inpu
     );
   }
   return Effect.void;
-};
+});
 
 const decideForkExecution: CommandPolicyV2Shape["decideForkExecution"] = (input) => {
   // Unsuccessful runs may lack native cursors; fork bounded transcripts to exclude later turns.
@@ -456,6 +464,7 @@ const decideForkExecution: CommandPolicyV2Shape["decideForkExecution"] = (input)
     threadId: input.threadId,
     providerInstanceId: input.providerInstanceId,
     capabilities: input.capabilities,
+    crossProvider: !input.sameProvider,
     strategy: "full_thread_summary",
   }).pipe(Effect.as("portable_context"));
 };

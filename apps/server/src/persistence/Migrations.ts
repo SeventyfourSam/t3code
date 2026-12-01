@@ -1,4 +1,5 @@
 import * as Migrator from "effect/sql/Migrator";
+import { preserveExistingPairings } from "../custom/pairing.ts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Option from "effect/Option";
@@ -411,5 +412,6 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
+  if (toMigrationInclusive === undefined) yield* preserveExistingPairings;
   return executedMigrations;
 });

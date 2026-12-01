@@ -11326,6 +11326,67 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "measures streamed output speed after first content, excluding prompt and tool time",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-stream-speed"),
+            text: "Continue.",
+            attachments: [],
+          }),
+        );
+        const frame = (event: unknown) => harness.offerAndWait(usageStreamFrame(event));
+        yield* frame({ type: "message_start", message: { id: "msg_speed", usage: zeroUsage } });
+        yield* frame({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        });
+        yield* TestClock.adjust("10 seconds");
+        const delta = {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "Hello" },
+        };
+        yield* frame(delta);
+        yield* TestClock.adjust("2 seconds");
+        yield* frame(delta);
+        yield* frame({
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { ...zeroUsage, input_tokens: 10, output_tokens: 384 },
+        });
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000699", result: "Done." }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.tokenUsage?.outputTokensPerSecond != null
+              ? [event.providerTurn.tokenUsage.outputTokensPerSecond]
+              : [],
+          ),
+          [192],
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("reports context from final stream usage when the request starts at zero", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

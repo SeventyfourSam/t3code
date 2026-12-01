@@ -529,8 +529,8 @@ export const layer = Layer.effect(
     const activeRuns = yield* Ref.make<ReadonlySet<ScheduledTaskId>>(new Set());
     // Notifications re-emit the full list; slow subscribers need only the newest dirty signal.
     const changesPubSub = yield* PubSub.sliding<void>(1);
-    const dueTasks = DueHint.make();
-    const pendingWebhooks = DueHint.make();
+    const dueTasks = yield* DueHint.make;
+    const pendingWebhooks = yield* DueHint.make;
     // Every scheduled_tasks write that can change next_run_at, enabled or run state notifies.
     const notifyChanged = dueTasks.invalidate.pipe(
       Effect.andThen(PubSub.publish(changesPubSub, undefined)),
@@ -1418,7 +1418,7 @@ export const layer = Layer.effect(
       ),
     );
 
-    yield* scheduler.register("scheduled-tasks", runDueTasks());
+    yield* scheduler.register("scheduled-tasks", runDueTasks(), dueTasks.waitForWork);
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
       listRows().pipe(
@@ -2695,7 +2695,7 @@ export const layer = Layer.effect(
         { discard: true },
       );
     });
-    yield* scheduler.register("webhook-coalescing", dispatchPending());
+    yield* scheduler.register("webhook-coalescing", dispatchPending(), pendingWebhooks.waitForWork);
 
     return ScheduledTaskService.of({
       list,

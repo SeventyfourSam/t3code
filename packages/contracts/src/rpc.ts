@@ -7,6 +7,12 @@ import {
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
+  ThreadTranslationControl,
+  ThreadTranslationError,
+  ThreadTranslationObserveInput,
+  ThreadTranslationState,
+} from "./threadTranslation.ts";
+import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -491,6 +497,8 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  threadTranslationObserve: "threadTranslation.observe",
+  threadTranslationControl: "threadTranslation.control",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -778,6 +786,7 @@ const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
 
 export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, {
   payload: Schema.Struct({
+    usageOnly: Schema.optional(Schema.Boolean),
     instanceId: Schema.optional(ProviderInstanceId),
     cwd: Schema.optional(TrimmedNonEmptyString),
     fresh: Schema.optional(Schema.Boolean),
@@ -2272,6 +2281,19 @@ const WsOrchestrationV2LaunchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.la
   error: Schema.Union([OrchestrationV2ThreadLaunchError, EnvironmentAuthorizationError]),
 });
 
+const WsThreadTranslationObserveRpc = Rpc.make(WS_METHODS.threadTranslationObserve, {
+  payload: ThreadTranslationObserveInput,
+  success: ThreadTranslationState,
+  error: Schema.Union([ThreadTranslationError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsThreadTranslationControlRpc = Rpc.make(WS_METHODS.threadTranslationControl, {
+  payload: ThreadTranslationControl,
+  success: Schema.Void,
+  error: Schema.Union([ThreadTranslationError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2SubscribeShellRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.subscribeShell, {
   payload: OrchestrationV2RpcSchemas.subscribeShell.input,
   success: OrchestrationV2RpcSchemas.subscribeShell.output,
@@ -2754,6 +2776,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
   WsOrchestrationV2LaunchThreadRpc,
+  WsThreadTranslationObserveRpc,
+  WsThreadTranslationControlRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,

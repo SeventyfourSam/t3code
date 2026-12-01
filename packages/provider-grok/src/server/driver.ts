@@ -20,8 +20,11 @@ import {
   enrichGrokSnapshot,
 } from "./status.ts";
 import { grokUsageReader } from "./usage.ts";
-import { readGrokAccount } from "./usageLimits.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { readGrokAccount, readGrokIdentity } from "./usageLimits.ts";
+import {
+  makeManagedServerProvider,
+  ReadSubscriptionQuota,
+} from "@t3tools/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -217,13 +220,16 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
             snapshot.auth.status === "authenticated"
           ),
         (snapshot) =>
-          readGrokAccount(processEnv).pipe(
-            Effect.map(({ email, usageLimits }) => ({
+          Effect.gen(function* () {
+            const { email, usageLimits } = (yield* ReadSubscriptionQuota)
+              ? yield* readGrokAccount(processEnv)
+              : yield* readGrokIdentity(processEnv);
+            return {
               ...snapshot,
               auth: email ? { ...snapshot.auth, email } : snapshot.auth,
               usageLimits,
-            })),
-          ),
+            };
+          }),
       ),
       Effect.map(stampIdentity),
       Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -245,6 +251,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       initialSnapshot: (settings) =>
         buildInitialGrokProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
+      supportsUsageRefresh: true,
       enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

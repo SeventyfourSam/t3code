@@ -84,6 +84,9 @@ export const hydrateCachedProvider = (input: {
     version: input.cachedProvider.version,
     status: input.cachedProvider.status,
     auth: input.cachedProvider.auth,
+    ...(input.cachedProvider.auth.status === "authenticated" && input.cachedProvider.usageLimits
+      ? { usageLimits: input.cachedProvider.usageLimits }
+      : {}),
     checkedAt: input.cachedProvider.checkedAt,
     slashCommands: input.cachedProvider.slashCommands,
     skills: input.cachedProvider.skills,

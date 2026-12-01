@@ -2,6 +2,8 @@
 
 When you switch providers mid-thread, continue after a portable restart, or fork a thread the provider cannot resume natively, T3 Code transfers a budgeted selection of conversation history to the new provider session.
 
+Claude Code currently accepts new conversations and can continue its own sessions. To use Claude Code after working with another provider, start a new thread. Switching away from Claude Code uses the destination provider's normal handoff behavior.
+
 ## What transfers
 
 - Short conversations transfer intact.

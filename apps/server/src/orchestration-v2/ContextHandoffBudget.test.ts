@@ -26,7 +26,7 @@ import {
   historicalMessage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { projectContextHandoffForWire } from "./WireProjection.ts";
-import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
+import { deliverContextHandoffs, hasForeignHandoffSource } from "./ContextHandoffDelivery.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHandoff = Schema.decodeUnknownSync(OrchestrationV2ContextHandoff);
@@ -94,6 +94,14 @@ const handoff: OrchestrationV2ContextHandoff = {
 };
 
 describe("handoff budget", () => {
+  it("identifies foreign history in an old handoff by the original message binding", () => {
+    const source = { ...providerThread, id: messages[0]!.providerThreadId! };
+    const projection = { contextTransfers: [], runs: [], providerThreads: [source] };
+    const claude = ProviderInstanceId.make("custom-claude");
+    assert.isTrue(hasForeignHandoffSource(projection, [handoff], claude));
+    assert.isFalse(hasForeignHandoffSource(projection, [], claude));
+    assert.isFalse(hasForeignHandoffSource(projection, [handoff], source.providerInstanceId));
+  });
   it("keeps old preview handoffs readable and delivery history off the wire", () => {
     const projected = projectContextHandoffForWire({
       ...handoff,

@@ -7,6 +7,8 @@ Track token usage, cache hit rates, estimated API-equivalent costs, and pooled s
 
 ## Understand your usage
 
+The icons below the chat input show context used, input cache hit rate, output tokens per second, and remaining five-hour and weekly quotas for the selected model and provider instance. Hover over an icon to see its label. Speed uses the latest measured response when available, or the average over the last completed turn, including tool time. A dash means the provider has no current reading. Click either quota icon to refresh the selected provider instance.
+
 Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, Muse Code, and Cursor from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
 
 - **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
@@ -31,9 +33,12 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 
 **Usage → Limits** pools subscription quotas per provider across connected environments and hubs (deduplicating the same account signed in on multiple machines).
 
+Each T3 server refreshes subscription limits once in the background at startup. T3 then uses quota readings supplied during a turn. When a turn ends without a reading, T3 checks the provider once. Idle threads and opening Usage use the last available reading. The refresh button in Usage checks the selected environments on demand.
+
 - **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop).
 - **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).
 - **Provider notes**:
+  - **Antigravity**: Google sign-in exposes separate five-hour and weekly allowances for Gemini and for third-party Claude/GPT models. Usage shows both groups. The chat input follows the selected model.
   - **OpenCode**: OpenCode 2 servers with usage reporting show Go allowances and Console budgets for the connected workspace. Local servers can also report Go usage from a Go API key (`OPENCODE_API_KEY`).
   - **Cursor**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
   - **Grok**: Reports billing-period quotas for `grok login` (not `XAI_API_KEY`).

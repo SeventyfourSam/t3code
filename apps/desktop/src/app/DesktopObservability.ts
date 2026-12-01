@@ -702,3 +702,11 @@ export const layer = Layer.mergeAll(
   Layer.succeed(Tracer.MinimumTraceLevel, "Info"),
   Layer.succeed(References.TracerTimingEnabled, true),
 );
+
+export const localOnly = Layer.mergeAll(
+  layerBackendOutputLogFactory,
+  Logger.layer([Logger.consolePretty()], { mergeWithExisting: false }),
+  Layer.succeed(References.MinimumLogLevel, "Info"),
+  Layer.succeed(References.TracerEnabled, false),
+  Layer.succeed(References.TracerTimingEnabled, false),
+);

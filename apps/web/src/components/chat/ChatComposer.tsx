@@ -379,6 +379,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  metrics?: React.ReactNode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -4066,23 +4067,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  "grid min-w-0 grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(min-content,1fr)] items-center gap-x-1 overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     speechInput.state.phase === "idle" &&
-                    "hidden sm:flex",
+                    "hidden sm:grid",
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                  <div className="col-start-1 justify-self-start">{composerAttachButton}</div>
                 ) : null}
+                {!dictationTakesFooter && (
+                  <div className="col-start-2 min-w-0 overflow-x-auto [scrollbar-width:none]">
+                    {props.metrics}
+                  </div>
+                )}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"
                   data-chat-composer-primary-actions-compact={
                     isComposerPrimaryActionsCompact ? "true" : "false"
                   }
-                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
+                  className={cn(
+                    "col-start-3 flex min-w-0 flex-nowrap items-center justify-end gap-2",
+                    dictationTakesFooter && "col-span-3 col-start-1",
+                  )}
                 >
                   <div
                     ref={attachExpandedComposerControls}
@@ -4186,15 +4195,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div className="h-8">
                 <div
                   ref={setInlineRestingControlsHost}
-                  className="absolute bottom-2 inset-x-4 min-w-0"
+                  className="absolute bottom-2 inset-x-4 grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,max-content)_minmax(min-content,1fr)] items-center gap-1"
                 >
+                  {restingControlsVisible && (
+                    <div className="col-start-2 min-w-0 overflow-x-auto [scrollbar-width:none]">
+                      {props.metrics}
+                    </div>
+                  )}
                   <div
                     ref={attachRestingComposerControls}
                     data-chat-composer-resting-controls="true"
                     aria-hidden={restingControlsVisible ? undefined : true}
                     inert={restingControlsVisible ? undefined : true}
                     className={cn(
-                      "relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
+                      "relative col-start-3 flex w-max min-w-0 max-w-full items-center gap-1 justify-self-end text-muted-foreground/70 [&_button]:text-xs!",
                       !restingControlsVisible && "invisible",
                     )}
                   >

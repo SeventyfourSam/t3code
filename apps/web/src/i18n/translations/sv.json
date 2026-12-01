@@ -13025,5 +13025,18 @@
       "v": "v"
     },
     " till i Länkade objekt"
-  ]
+  ],
+  "e5289c1d233bdf9f": "Översätt konversationen automatiskt",
+  "14dcb154bb508a28": "Show original",
+  "8e492627734969d4": "Show translation",
+  "f56840928f1e7326": "Försök översätta igen",
+  "ef8d2ee635fc91dc": "Försöker översätta igen…",
+  "780eadfc38da6b6b": "Översätter före sändning…",
+  "709b9f657f48c031": "Avbryt sändning",
+  "8ce6717c23410d6a": "Använt kontextfönster",
+  "e9335c042b3836f6": "Träffandel i indatacachen",
+  "406c8ecb497ed4dc": "Genomsnittligt antal utdatatoken per sekund under senaste slutförda turen",
+  "764733a6113927bc": "Återstående femtimmarskvot",
+  "d072c094ed23cb48": "Återstående veckokvot",
+  "ad98d28e95c07620": "Utdatatoken per sekund för det senaste strömmade svaret"
 }

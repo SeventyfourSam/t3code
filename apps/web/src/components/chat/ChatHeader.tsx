@@ -1,3 +1,4 @@
+import { useThreadTranslationToggle } from "./ThreadTranslation";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -200,7 +201,9 @@ export const ChatHeader = memo(function ChatHeader({
       }
     });
   };
+  const translation = useThreadTranslationToggle(activeThreadRef);
   const { openMenu, closeMenu } = useThreadActionMenu({
+    translation,
     threadRef: isServerThread ? activeThreadRef : null,
     projectCwd: activeProjectCwd,
     onStartRename: startRename,

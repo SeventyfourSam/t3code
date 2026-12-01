@@ -728,6 +728,7 @@ export const ClaudeProviderCapabilitiesV2 = {
     acceptsSyntheticUserContext: true,
     canGenerateSummaries: true,
     canConsumeHandoffSummaries: true,
+    acceptsCrossProviderHandoff: false,
     supportsDeltaHandoff: true,
     supportsFullThreadHandoff: true,
     maxRecommendedHandoffChars: null,
@@ -5585,6 +5586,7 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 }
 
 interface ActiveClaudeTurnContext {
+  quotaReported?: true;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
@@ -5654,6 +5656,7 @@ interface ActiveClaudeTurnContext {
     requestedAt?: DateTime.Utc;
     usage: ClaudeMessageUsage | null;
   } | null;
+  latestOutputTokensPerSecond?: number;
   compactionTokens: number | undefined;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
   // A successful status can precede the boundary that supplies its token counts.
@@ -5743,6 +5746,7 @@ interface ActiveClaudeSubagent {
 }
 
 interface ClaudeLiveQueryContext {
+  streamTiming?: { firstContentAt?: DateTime.Utc; multipleChunks?: boolean };
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   readonly nativeThreadId: string;
   readonly settingsCwd: string | null;
@@ -6500,6 +6504,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const interruptedTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
+        // Prompt echoes can hold and release a whole stream together. Time the frames on arrival.
+        const streamRates = new WeakMap<SDKMessage, number>();
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
@@ -7098,7 +7104,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status: "running",
               startedAt: context.startedAt,
               completedAt: null,
-              tokenUsage,
+              tokenUsage: {
+                ...tokenUsage,
+                ...(context.latestOutputTokensPerSecond === undefined
+                  ? {}
+                  : { outputTokensPerSecond: context.latestOutputTokensPerSecond }),
+              },
               ...(context.executedModel === undefined ? {} : { model: context.executedModel }),
             },
           });
@@ -10591,7 +10602,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   pendingBackgroundWork: owedWakeTasks.length > 0,
                 });
               }),
-              emitProviderEvent(terminalEvent),
+              emitProviderEvent(
+                input.context.quotaReported
+                  ? { ...terminalEvent, quotaReported: true }
+                  : terminalEvent,
+              ),
             ],
             { concurrency: 1 },
           );
@@ -11505,13 +11520,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : { overageIncluded: undefined };
             const update = claudeRateLimitEventToUpdate(rateLimitInfo, names);
             const now = yield* DateTime.now;
-            if (update && adapterOptions.onUsageLimits) {
+            const context = yield* Ref.get(activeTurn);
+            if (context && update && adapterOptions.onUsageLimits) {
+              context.quotaReported = true;
               yield* adapterOptions.onUsageLimits({
                 ...update,
                 checkedAt: DateTime.formatIso(now),
               });
             }
-            const context = yield* Ref.get(activeTurn);
             if (context === null) {
               yield* bufferWakeMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
@@ -11728,6 +11744,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
+                const speed = streamRates.get(message);
+                if (speed !== undefined) context.latestOutputTokensPerSecond = speed;
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
                 yield* emitContextUsage(context, stream.usage);
               }
@@ -13170,10 +13188,29 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (
             context !== null &&
             liveQuery?.query === input.query &&
-            message.type === "stream_event" &&
-            message.event.type === "message_start"
+            message.type === "stream_event"
           ) {
-            yield* completeProviderRetry(context, yield* DateTime.now);
+            const event = message.event;
+            if (event.type === "message_start") {
+              yield* completeProviderRetry(context, yield* DateTime.now);
+              if (!message.parent_tool_use_id) liveQuery.streamTiming = {};
+            } else if (!message.parent_tool_use_id && liveQuery.streamTiming) {
+              const timing = liveQuery.streamTiming;
+              if (event.type === "content_block_delta") {
+                if (timing.firstContentAt) timing.multipleChunks = true;
+                else timing.firstContentAt = yield* DateTime.now;
+              } else if (
+                event.type === "message_delta" &&
+                timing.firstContentAt &&
+                timing.multipleChunks
+              ) {
+                const output = optionalClaudeUsageTokenCount(event.usage?.output_tokens);
+                const elapsed =
+                  (yield* DateTime.now).epochMilliseconds - timing.firstContentAt.epochMilliseconds;
+                if (output !== undefined && elapsed > 0)
+                  streamRates.set(message, (1000 * output) / elapsed);
+              }
+            }
           }
           if (
             context !== null &&

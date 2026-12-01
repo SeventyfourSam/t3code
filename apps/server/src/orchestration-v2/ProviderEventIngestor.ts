@@ -1,4 +1,5 @@
 import {
+  type ServerSettingsError,
   NodeId,
   CommandId,
   OrchestrationV2DomainEvent,
@@ -33,7 +34,7 @@ import {
 } from "../telemetry/ProviderUsageAnalytics.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
+import { refreshInstanceQuota, UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -206,6 +207,10 @@ export interface ProviderEventIngestInput {
 }
 
 export interface ProviderEventIngestorV2Shape {
+  readonly refreshTurnQuota: (
+    instanceId: ProviderInstanceId,
+    terminal: Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>,
+  ) => Effect.Effect<void, ServerSettingsError>;
   readonly normalize: (
     input: ProviderEventIngestInput,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
@@ -258,7 +263,7 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
-    const scope = yield* Effect.scope;
+    const sourcesReadForReset = new WeakSet<ProviderAdapter.ProviderAdapterV2Event>();
     const completedTurnAnalytics = new Set<string>();
 
     const makeDomainEvent =
@@ -689,6 +694,7 @@ export const layer: Layer.Layer<
               // The session manager handles these before ingestion.
               return [];
             case "turn.terminal":
+              const terminal = input.event;
               const dismissed = yield* dismissNativeUserInputs(
                 input,
                 input.event.providerTurnId,
@@ -727,9 +733,17 @@ export const layer: Layer.Layer<
                       ).model;
                     }).pipe(
                       Effect.orElseSucceed(() => null),
-                      Effect.flatMap((model) =>
-                        usageLimitResets.resetAt(input.event.driver, endpoint, model),
-                      ),
+                      Effect.flatMap((model) => {
+                        const refresh =
+                          !terminal.quotaReported && usageLimitResets.refreshForInstance;
+                        if (refresh) sourcesReadForReset.add(input.event);
+                        return usageLimitResets.resetAt(
+                          input.event.driver,
+                          endpoint,
+                          model,
+                          refresh ? input.providerInstanceId : undefined,
+                        );
+                      }),
                     );
               const failure = hubResetAt === null ? reported : { ...reported, resetAt: hubResetAt };
               return [
@@ -774,6 +788,17 @@ export const layer: Layer.Layer<
 
     return ProviderEventIngestorV2.of({
       normalize,
+      refreshTurnQuota: Effect.fn("ProviderEventIngestor.refreshTurnQuota")(
+        function* (instanceId, terminal) {
+          if (terminal.quotaReported) return;
+          const instance = yield* instances.getInstance(instanceId);
+          if (instance)
+            yield* refreshInstanceQuota(
+              instance,
+              sourcesReadForReset.has(terminal) ? undefined : usageLimitResets.refreshForInstance,
+            );
+        },
+      ),
       ingestNormalized:
         /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
         Effect.fnUntraced(
@@ -821,23 +846,6 @@ export const layer: Layer.Layer<
           },
           (effect, input) =>
             effect.pipe(
-              Effect.tap((storedEvents) =>
-                Effect.gen(function* () {
-                  if (
-                    storedEvents.length === 0 ||
-                    input.event.type !== "turn.terminal" ||
-                    input.event.status !== "failed" ||
-                    input.event.failure.class !== "usage_limit"
-                  )
-                    return;
-                  const instance = yield* instances.getInstance(input.providerInstanceId);
-                  if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot.refreshUsage.pipe(
-                    Effect.ignoreCause({ log: true }),
-                    Effect.forkIn(scope, { startImmediately: true }),
-                  );
-                }),
-              ),
               Effect.flatMap((storedEvents) =>
                 Effect.gen(function* () {
                   if (input.event.type !== "app_thread.created") return storedEvents;

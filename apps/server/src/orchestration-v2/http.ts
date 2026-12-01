@@ -1,9 +1,12 @@
 import {
   AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
   EnvironmentHttpApi,
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { ThreadTranslation } from "../translation/ThreadTranslation.ts";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -63,6 +66,7 @@ export const layer = HttpApiBuilder.group(
     const sql = yield* SqlClient.SqlClient;
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const translation = Option.getOrUndefined(yield* Effect.serviceOption(ThreadTranslation));
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -202,21 +206,29 @@ export const layer = HttpApiBuilder.group(
         "threadSnapshot",
         Effect.fn("environment.orchestration.threadSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           const body = yield* loadThreadSnapshot(
             args.params.threadId,
             "orchestration_thread_snapshot_failed",
           ).pipe(
             Effect.flatMap((snapshot) =>
-              encodeThreadSnapshotBody({
-                snapshotSequence: snapshot.snapshotSequence,
-                projection: snapshot.projection,
-              }).pipe(
-                // The same defect, and the same empty 500, as a failed response encoding.
-                Effect.catch((cause) =>
-                  Effect.die(new HttpApiSchemaError({ kind: "Body", cause })),
-                ),
-              ),
+              Effect.gen(function* () {
+                const projection = translation
+                  ? yield* translation.remote.projection(
+                      snapshot.projection,
+                      session.scopes.has(AuthOrchestrationOperateScope),
+                    )
+                  : snapshot.projection;
+                return yield* encodeThreadSnapshotBody({
+                  snapshotSequence: snapshot.snapshotSequence,
+                  projection,
+                }).pipe(
+                  // The same defect, and the same empty 500, as a failed response encoding.
+                  Effect.catch((cause) =>
+                    Effect.die(new HttpApiSchemaError({ kind: "Body", cause })),
+                  ),
+                );
+              }),
             ),
             traceLocalHandlerWork,
           );
@@ -252,7 +264,7 @@ export const layer = HttpApiBuilder.group(
         "threadBoundedSnapshot",
         Effect.fn("environment.orchestration.threadBoundedSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           const snapshot = yield* loadThreadSnapshotWindow(
             args.params.threadId,
             undefined,
@@ -260,7 +272,12 @@ export const layer = HttpApiBuilder.group(
             args.query.deferWork === "1",
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
-            projection: snapshot.projection,
+            projection: translation
+              ? yield* translation.remote.projection(
+                  snapshot.projection,
+                  session.scopes.has(AuthOrchestrationOperateScope),
+                )
+              : snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
           });
           return {
@@ -278,7 +295,7 @@ export const layer = HttpApiBuilder.group(
         "threadHistoryPage",
         Effect.fn("environment.orchestration.threadHistoryPage")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           const decoded = Result.try(() => decodeThreadHistoryCursor(args.query.cursor));
           if (Result.isFailure(decoded)) {
             const cause = decoded.failure;
@@ -299,8 +316,17 @@ export const layer = HttpApiBuilder.group(
                   : undefined,
             )
             .pipe(
-              Effect.map((page) =>
-                args.query.compactIds === "1" ? { ...page, idTable: true as const } : page,
+              Effect.flatMap(
+                Effect.fnUntraced(function* (raw) {
+                  const page = translation
+                    ? yield* translation.remote.history(
+                        args.params.threadId,
+                        raw,
+                        session.scopes.has(AuthOrchestrationOperateScope),
+                      )
+                    : raw;
+                  return args.query.compactIds === "1" ? { ...page, idTable: true as const } : page;
+                }),
               ),
               traceLocalHandlerWork,
               Effect.catch(

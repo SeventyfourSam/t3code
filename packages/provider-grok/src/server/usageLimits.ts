@@ -158,6 +158,16 @@ const readGrokCredential = Effect.fn("readGrokCredential")(function* (
   return credential?.auth_mode === "api_key" ? undefined : credential;
 });
 
+export const readGrokIdentity = Effect.fn("readGrokIdentity")(function* (
+  environment: NodeJS.ProcessEnv,
+) {
+  const credential = yield* readGrokCredential(environment).pipe(
+    Effect.timeout("10 seconds"),
+    Effect.orElseSucceed(() => undefined),
+  );
+  return { email: credential?.email?.trim() || undefined, usageLimits: undefined };
+});
+
 export const readGrokAccount = Effect.fn("readGrokAccount")(function* (
   environment: NodeJS.ProcessEnv = process.env,
 ) {

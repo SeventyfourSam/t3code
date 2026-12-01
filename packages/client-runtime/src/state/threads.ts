@@ -1177,6 +1177,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
         const input = {
           threadId,
+          separateTranslations: true as const,
           ...(canResume ? { afterSequence: sequence } : {}),
           requestCompletionMarker: true as const,
           ...(acceptBoundedSnapshot

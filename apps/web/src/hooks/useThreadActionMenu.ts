@@ -71,6 +71,7 @@ export function useThreadActionMenu(input: {
   readonly onStartRename?: (() => void) | undefined;
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly canShareWithGuest: boolean;
+  readonly translation?: { readonly enabled: boolean; readonly toggle: () => void } | null;
 }) {
   const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
   const router = useRouter();
@@ -136,6 +137,7 @@ export function useThreadActionMenu(input: {
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
+      translationEnabled: input.translation?.enabled,
       canFind: onFind !== undefined,
       canRename: onStartRename !== undefined,
       branch: thread.branch ?? null,
@@ -195,6 +197,9 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "auto-translate":
+          input.translation?.toggle();
+          return;
         case "find":
           onFind?.(threadRef);
           return;

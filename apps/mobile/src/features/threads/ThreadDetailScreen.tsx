@@ -1,5 +1,6 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { providerTextColor } from "@t3tools/client-runtime/custom/provider-text-color";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -211,6 +212,7 @@ import {
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import { ThreadTranslationControls } from "./ThreadTranslation";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -1541,6 +1543,11 @@ function ThreadDetailBody(
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ColumnWidth width={columnWidth}>
                 <ThreadFeed
+                  providerColor={providerTextColor(
+                    providerSubagentProvider?.driver ??
+                      props.selectedThread.modelSelection.instanceId,
+                    providerSubagentProvider?.accentColor,
+                  )}
                   toolCallVisibility={toolCallVisibility}
                   environmentId={props.environmentId}
                   threadId={props.selectedThread.id}
@@ -1924,7 +1931,12 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      <ThreadTranslationControls
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                      />
                       <ThreadComposer
+                        metricsThreadRef={props.selectedThreadDetailRef}
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}

@@ -1582,6 +1582,7 @@ export function useComposerSend(input: ComposerSendInput) {
         environmentId,
         input: {
           threadId: threadIdForSend,
+          manualComposer: true,
           message: {
             messageId: messageIdForSend,
             role: "user",

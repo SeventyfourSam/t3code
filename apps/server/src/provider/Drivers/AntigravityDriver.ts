@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   NodeRuntimeUnavailableError,
@@ -58,7 +59,11 @@ import {
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  parseCliVersionResult,
+  spawnAndCollect,
+  type ServerProviderDraft,
+} from "@t3tools/provider-core/server/snapshotProbe";
 import {
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
@@ -72,6 +77,8 @@ import {
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { antigravityAccountEmail, readAntigravityQuota } from "../antigravityQuota.ts";
+import { FetchHttpClient } from "effect/http";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -571,10 +578,69 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    let lastQuotaBinary: { path: string; modified: number; version: string } | undefined;
+    const quotaVersion = Effect.gen(function* () {
+      const executable = yield* installation.resolve(settings.binaryPath, processEnvironment);
+      if (executable.version) return executable.version;
+      const binary = executable.executablePath;
+      const info = yield* fileSystem.stat(binary);
+      const modified = Option.getOrUndefined(info.mtime)?.getTime();
+      if (lastQuotaBinary?.path === binary && lastQuotaBinary.modified === modified)
+        return lastQuotaBinary.version;
+      const command = yield* resolveSpawnCommand(binary, ["--version"], {
+        env: processEnvironment,
+      });
+      const result = yield* spawnAndCollect(
+        binary,
+        ChildProcess.make(command.command, command.args, {
+          shell: command.shell,
+          env: processEnvironment,
+          extendEnv: false,
+        }),
+        { maxStdoutBytes: 4096 },
+      ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.timeout("10 seconds"),
+      );
+      const version = parseCliVersionResult(result);
+      if (version && modified !== undefined) lastQuotaBinary = { path: binary, modified, version };
+      return version;
+    }).pipe(Effect.orElseSucceed(() => null));
+    const quotaCredentialPath = path.join(
+      profileDirectory,
+      "antigravity-acp",
+      "antigravity-oauth-token",
+    );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
       probe,
+      ...(auth.authMethod === "oauth-personal"
+        ? {
+            readAccountEmail: antigravityAccountEmail(quotaCredentialPath).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+            ),
+            checkUsageLimits: Effect.gen(function* () {
+              const renew = Effect.gen(function* () {
+                const processScope = yield* Scope.make();
+                yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
+                yield* authFlow
+                  .withProcess(
+                    Scope.close(processScope, Exit.void),
+                    makeDisposableRuntime({}).pipe(
+                      Effect.flatMap((runtime) => runtime.start()),
+                      Effect.asVoid,
+                    ),
+                  )
+                  .pipe(Effect.provideService(Scope.Scope, processScope));
+              }).pipe(Effect.scoped, Effect.timeout("40 seconds"), Effect.ignore);
+              return yield* readAntigravityQuota(quotaCredentialPath, renew, quotaVersion);
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provide(FetchHttpClient.layer),
+            ),
+          }
+        : {}),
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>

@@ -1,3 +1,6 @@
+import IconCalendar from "@tabler/icons-react-native/IconCalendar";
+import IconGauge from "@tabler/icons-react-native/IconGauge";
+import IconChartPie from "@tabler/icons-react-native/IconChartPie";
 import type { Icon } from "@tabler/icons-react-native/types";
 /* Package-root imports eagerly register the entire Tabler icon set in Metro. */
 import IconAdjustmentsHorizontal from "@tabler/icons-react-native/IconAdjustmentsHorizontal";
@@ -87,6 +90,7 @@ import IconLayoutSidebar from "@tabler/icons-react-native/IconLayoutSidebar";
 import IconLayoutSidebarRight from "@tabler/icons-react-native/IconLayoutSidebarRight";
 import IconLetterSpacing from "@tabler/icons-react-native/IconLetterSpacing";
 import IconMicrophone from "@tabler/icons-react-native/IconMicrophone";
+import IconLanguage from "@tabler/icons-react-native/IconLanguage";
 import IconLink from "@tabler/icons-react-native/IconLink";
 import IconListNumbers from "@tabler/icons-react-native/IconListNumbers";
 import IconMenu2 from "@tabler/icons-react-native/IconMenu2";
@@ -192,6 +196,10 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "circle.dashed.inset.filled": IconCircleDot,
   "calendar.badge.clock": IconCalendarClock,
   alarm: IconAlarm,
+  "chart.pie": IconChartPie,
+  cylinder: IconDatabase,
+  speedometer: IconGauge,
+  calendar: IconCalendar,
   clock: IconClock,
   timer: IconClock,
   "face.smiling": IconMoodPlus,
@@ -351,6 +359,7 @@ const ANDROID_ICON_BY_MATERIAL_NAME = {
   remove: IconMinus,
   smartphone: IconDeviceMobile,
   terminal: IconTerminal2,
+  translate: IconLanguage,
   visibility: IconEye,
 } satisfies Partial<Record<AndroidSymbol, Icon>>;
 

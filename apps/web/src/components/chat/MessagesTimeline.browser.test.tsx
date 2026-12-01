@@ -71,8 +71,8 @@ const environmentQuery = vi.hoisted(() => ({
 }));
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: (() => ({
-    data: environmentQuery.data,
+  useEnvironmentQuery: ((query: unknown) => ({
+    data: query ? environmentQuery.data : undefined,
     dataUpdatedAt: 0,
     error: environmentQuery.error,
     failure: null,

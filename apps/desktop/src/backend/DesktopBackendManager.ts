@@ -1,4 +1,5 @@
 import * as Brand from "effect/Brand";
+import { attachOrStartDaemon, stopSharedDaemon } from "../custom/daemon.ts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -83,6 +84,7 @@ export interface BackendReadinessProbe {
 }
 
 export interface DesktopBackendStartConfig extends BackendProcessContext {
+  readonly sharedDaemon?: boolean;
   readonly args: ReadonlyArray<string>;
   readonly env: Record<string, string | undefined>;
   /** False passes env verbatim, preventing the Windows T3CODE_HOME from leaking into WSL. */
@@ -222,6 +224,7 @@ interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly trackProcess?: TrackBackendProcess;
   readonly onStarted?: (pid: number) => Effect.Effect<void>;
   readonly onExitObserved?: () => Effect.Effect<void>;
+  readonly onDaemonStop?: () => Effect.Effect<void>;
   readonly onReady?: (pid: number) => Effect.Effect<void>;
   readonly onReadinessFailure?: (error: BackendReadinessTimeoutError) => Effect.Effect<void>;
   readonly onOutput?: (
@@ -259,7 +262,10 @@ export interface DesktopBackendInstance {
   readonly label: Effect.Effect<string>;
   readonly start: Effect.Effect<void>;
   /** Timeout controls the warning; stop still waits for process teardown and exit. */
-  readonly stop: (options?: { readonly timeout?: Duration.Duration }) => Effect.Effect<void>;
+  readonly stop: (options?: {
+    readonly timeout?: Duration.Duration;
+    readonly shutdownDaemon?: boolean;
+  }) => Effect.Effect<void>;
   readonly currentConfig: Effect.Effect<Option.Option<DesktopBackendStartConfig>>;
   readonly snapshot: Effect.Effect<DesktopBackendSnapshot>;
   readonly waitForReady: (timeout: Duration.Duration) => Effect.Effect<boolean>;
@@ -273,6 +279,7 @@ export interface BackendInstanceSpec {
   /** Receives the ready run's URL and pid; reading current config could race a subsequent restart. */
   readonly onReady?: (httpBaseUrl: URL, pid: number) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
+  readonly onDaemonStop?: () => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
   readonly onStateDirOwned?: () => Effect.Effect<void>;
   /** Fires on each repeated crash or readiness timeout until the backend becomes ready. */
@@ -474,6 +481,62 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
   );
   const onOutput = options.onOutput ?? (() => Effect.void);
+  if (
+    options.sharedDaemon &&
+    options.bootstrap.desktopBootstrapSecret &&
+    options.bootstrap.t3Home
+  ) {
+    const secret = options.bootstrap.desktopBootstrapSecret;
+    const home = options.bootstrap.t3Home;
+    const connection = yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: (signal) =>
+          attachOrStartDaemon({ ...options, secret, home, bootstrap: bootstrapJson }, signal),
+        catch: (cause) => new BackendProcessSpawnError({ ...options, cause }),
+      }),
+      ({ socket }) => Effect.sync(() => socket.destroy()),
+    );
+    const { socket, pid } = connection;
+    yield* options.onStarted?.(pid) ?? Effect.void;
+    const forward = (fd: number, stream: Stream.Stream<Uint8Array>) =>
+      Stream.runForEach(stream, (chunk) =>
+        Effect.sync(() => {
+          if (!socket.destroyed)
+            socket.write(fd + " " + Buffer.from(chunk).toString("base64") + "\n");
+        }),
+      ).pipe(Effect.forkScoped);
+    yield* forward(4, options.desktopTelemetryStream);
+    if (options.desktopBrowserStream) yield* forward(6, options.desktopBrowserStream);
+    socket.setTimeout(180_000, () => socket.destroy());
+    yield* Stream.fromAsyncIterable(
+      { [Symbol.asyncIterator]: () => connection.lines },
+      (cause) => new BackendProcessExitStatusError({ ...options, pid, cause }),
+    ).pipe(
+      Stream.runForEach((line) =>
+        Effect.gen(function* () {
+          if (line === "stop") {
+            yield* options.onDaemonStop?.() ?? Effect.void;
+            return;
+          }
+          const content = Buffer.from(line.slice(2), "base64").toString("utf8").trimEnd();
+          if (line.startsWith("7 ")) {
+            yield* options.onDesktopBrowserCommand?.(content) ?? Effect.void;
+          } else if (line.startsWith("5 ")) {
+            const decoded = yield* decodeDesktopTelemetryControlLine(content).pipe(Effect.option);
+            if (Option.isNone(decoded)) return;
+            if (decoded.value.type === "serverReady") {
+              socket.setTimeout(0);
+              yield* options.onReady?.(pid) ?? Effect.void;
+            } else {
+              yield* options.onDesktopTelemetryControl?.(decoded.value) ?? Effect.void;
+            }
+          }
+        }),
+      ),
+    );
+    yield* options.onExitObserved?.() ?? Effect.void;
+    return { code: Option.none(), reason: "Daemon disconnected." };
+  }
   const bootstrapStream = Stream.encodeText(Stream.make(`${bootstrapJson}\n`));
   const additionalFds: Record<`fd${number}`, ChildProcess.AdditionalFdConfig> = {};
   if (options.bootstrapDelivery === "fd3") {
@@ -1029,6 +1092,10 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               ...run,
               exitObserved: true,
             })),
+          onDaemonStop: () =>
+            SubscriptionRef.update(state, (latest) => ({ ...latest, desiredRunning: false })).pipe(
+              Effect.andThen(spec.onDaemonStop?.() ?? Effect.void),
+            ),
           onReady: Effect.fn("desktop.backendInstance.onReady")(function* (pid) {
             const isCurrentRun = yield* SubscriptionRef.modify(state, (latest) => {
               const activeRun = Option.getOrUndefined(latest.active);
@@ -1197,7 +1264,9 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
   const stop = Effect.fn("desktop.backendInstance.stop")(function* (options?: {
     readonly timeout?: Duration.Duration;
+    readonly shutdownDaemon?: boolean;
   }) {
+    const config = Option.getOrUndefined(yield* currentConfig);
     const { active, restartFiber, notifyShutdown } = yield* mutex.withPermits(1)(
       Effect.gen(function* () {
         const result = yield* SubscriptionRef.modify(state, (latest) => {
@@ -1276,6 +1345,14 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
         if (cleanup.needsCleanup) {
           yield* desktopTelemetryPublisher.removeControlSource(spec.id);
           yield* backendOutputLog.discardSession;
+        }
+        if (
+          options?.shutdownDaemon &&
+          config?.sharedDaemon &&
+          config.bootstrap.desktopBootstrapSecret
+        ) {
+          const secret = config.bootstrap.desktopBootstrapSecret;
+          yield* Effect.promise(() => stopSharedDaemon(secret));
         }
         if (cleanup.shouldStart) {
           yield* start;

@@ -2,6 +2,8 @@
 
 Run T3 Code as a background user service on Linux, macOS, or Windows so your host stays reachable without keeping a terminal open.
 
+The custom Windows desktop build starts one server per T3 home. You can close every desktop window and continue a conversation from a paired phone. Double-click the T3 Code tray icon to reopen the desktop. Its menu lets you stop the server or enable **Start server at Windows sign-in**. Automatic startup is off by default.
+
 ## Manage the service
 
 Install the `t3` CLI first ([Command line](./install.md#command-line)), then run these commands on the host machine:

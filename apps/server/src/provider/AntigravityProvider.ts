@@ -189,6 +189,8 @@ interface AntigravityProviderState {
 }
 
 interface AntigravityProviderOptions {
+  readonly readAccountEmail?: Effect.Effect<string | undefined>;
+  readonly checkUsageLimits?: Effect.Effect<ServerProvider["usageLimits"]>;
   readonly environment?: NodeJS.ProcessEnv;
   readonly stampIdentity: (snapshot: ServerProviderDraft) => Effect.Effect<ServerProvider>;
   readonly probe: Effect.Effect<
@@ -387,6 +389,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
+    ...(options.checkUsageLimits ? { checkUsageLimits: options.checkUsageLimits } : {}),
     enrichSnapshot: ({ publishSnapshot }) =>
       SubscriptionRef.changes(metadata).pipe(
         Stream.runForEach((state) =>
@@ -407,6 +410,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       if (modelSlug) defaultModelSlug = modelSlug;
     }
     observeThinkingLevels(started.sessionSetupResult.configOptions, authoritative);
+    const email = yield* options.readAccountEmail ?? Effect.undefined;
     const before = yield* SubscriptionRef.get(metadata);
     const supportsTextGeneration = yield* options.supportsTextGeneration;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
@@ -433,6 +437,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             status: "authenticated",
             type: options.auth?.type ?? "oauth-personal",
             label: options.auth?.label ?? "Google account",
+            ...(email ? { email } : {}),
           },
           checkedAt: updatedAt,
           models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels, {
@@ -583,7 +588,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   });
 
   return {
-    snapshot: { ...managed, getSnapshot },
+    snapshot: {
+      ...managed,
+      getSnapshot: Effect.zipWith(getSnapshot, managed.getSnapshot, (current, last) =>
+        current.auth.status !== "unauthenticated" && last.usageLimits
+          ? { ...current, usageLimits: last.usageLimits }
+          : current,
+      ),
+    },
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,

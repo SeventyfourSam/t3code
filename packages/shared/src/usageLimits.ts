@@ -24,6 +24,14 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
+export function matchesAntigravityQuota(id: string, model: string | null) {
+  if (!/^(gemini|3p)-(5h|weekly)$/.test(id)) return true;
+  if (!model) return false;
+  return id.startsWith("gemini-")
+    ? /gemini/i.test(model)
+    : /claude|opus|sonnet|haiku|gpt/i.test(model);
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
@@ -33,6 +41,9 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
+      (provider?.driver !== "antigravity" ||
+        model === undefined ||
+        matchesAntigravityQuota(window.id, model)) &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model === undefined ||
         window.providerIds === undefined ||

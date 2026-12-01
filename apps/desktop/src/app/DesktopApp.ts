@@ -1,5 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
+import * as Duration from "effect/Duration";
+import { daemonStartOnly, existingDaemon, usesSharedDaemon } from "../custom/daemon.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -192,7 +194,7 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
         if (flags === startedWith || (yield* Ref.get(state.quitting))) return;
         startedWith = flags;
         yield* logBootstrapInfo("restarting backend for changed T3CODE_FEATURE_FLAGS");
-        yield* backend.stop();
+        yield* backend.stop({ shutdownDaemon: true });
         yield* backend.start;
       }),
     ),
@@ -234,9 +236,14 @@ const startLocalBackend = Effect.gen(function* () {
     return yield* new DesktopDevelopmentBackendPortRequiredError();
   }
 
-  yield* DesktopBackendPool.recoverLocalBackend;
+  const daemon =
+    usesSharedDaemon(environment) && !(settings.wslOnly && settings.wslBackendEnabled)
+      ? yield* Effect.promise(() => existingDaemon(environment.baseDir))
+      : undefined;
+  if (!daemon) yield* DesktopBackendPool.recoverLocalBackend;
   // A backend started while another server holds this home's lock can only exit with code 78.
   if (
+    !daemon &&
     !(settings.wslOnly && settings.wslBackendEnabled) &&
     !(yield* DesktopHomeOwner.awaitHomeOwnershipRelease())
   ) {
@@ -252,7 +259,9 @@ const startLocalBackend = Effect.gen(function* () {
     return false;
   }
 
-  const backendPortSelection = yield* resolveDesktopBackendPort(environment.configuredBackendPort);
+  const backendPortSelection = daemon
+    ? { port: daemon.port, selectedByScan: false }
+    : yield* resolveDesktopBackendPort(environment.configuredBackendPort);
   const backendPort = backendPortSelection.port;
   yield* logBootstrapInfo(
     backendPortSelection.selectedByScan
@@ -294,6 +303,11 @@ const startLocalBackend = Effect.gen(function* () {
     yield* desktopWindow.showConnectingSplash;
   }
   yield* primaryBackend.start;
+  if (usesSharedDaemon(environment) && daemonStartOnly()) {
+    yield* primaryBackend.waitForReady(Duration.minutes(3));
+    yield* (yield* ElectronApp.ElectronApp).quit;
+    return false;
+  }
   yield* logBootstrapInfo("bootstrap backend start requested");
   yield* Effect.forkScoped(restartOnFeatureFlagChange(primaryBackend));
   // The renderer asks for this token first; minting it at readiness saves a round trip.

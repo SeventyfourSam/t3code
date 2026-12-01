@@ -14,6 +14,8 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import {
+  blocksCrossProviderHandoff,
+  CROSS_PROVIDER_HANDOFF_REJECTION,
   decideProviderSessionTransition,
   type ProviderSessionTransition,
 } from "./ProviderSessionTransitionPolicy.ts";
@@ -33,6 +35,8 @@ export class ProviderSwitchPlanError extends Schema.TaggedError<ProviderSwitchPl
   },
 ) {}
 
+const isProviderSwitchPlanError = Schema.is(ProviderSwitchPlanError);
+
 export interface ProviderSwitchServiceV2Shape {
   readonly plan: (input: {
     readonly projection: Pick<
@@ -40,6 +44,7 @@ export interface ProviderSwitchServiceV2Shape {
       "thread" | "providerSessions" | "providerThreads"
     >;
     readonly targetModelSelection: ModelSelection;
+    readonly freshContext?: boolean;
   }) => Effect.Effect<ProviderSwitchPlanV2, ProviderSwitchPlanError>;
 }
 
@@ -62,7 +67,7 @@ export const layer: Layer.Layer<
     const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
     return ProviderSwitchServiceV2.of({
       plan: Effect.fn("ProviderSwitchService.plan")(
-        function* ({ projection, targetModelSelection }) {
+        function* ({ projection, targetModelSelection, freshContext }) {
           const current = projection.thread.modelSelection;
           const instanceChanged = current.instanceId !== targetModelSelection.instanceId;
           const getMetadata = (instanceId: typeof current.instanceId) =>
@@ -153,6 +158,27 @@ export const layer: Layer.Layer<
                   },
                   ...(selectionTransition === undefined ? {} : { selectionTransition }),
                 });
+          const sourceThread = projection.providerThreads.find(
+            (thread) => thread.id === projection.thread.activeProviderThreadId,
+          );
+          if (
+            !freshContext &&
+            transition.type === "create_with_handoff" &&
+            Option.isSome(targetInstance) &&
+            blocksCrossProviderHandoff(
+              targetInstance.value.capabilities,
+              targetModelSelection.instanceId,
+              sourceThread?.providerInstanceId ??
+                currentSession?.providerInstanceId ??
+                (projection.thread.historyOrigin === "v1_import" ? current.instanceId : undefined),
+            )
+          ) {
+            return yield* new ProviderSwitchPlanError({
+              threadId: projection.thread.id,
+              targetProviderInstanceId: targetModelSelection.instanceId,
+              cause: CROSS_PROVIDER_HANDOFF_REJECTION,
+            });
+          }
           if (transition.type === "reject") {
             return yield* new ProviderSwitchPlanError({
               threadId: projection.thread.id,
@@ -181,13 +207,14 @@ export const layer: Layer.Layer<
         },
         (effect, { projection, targetModelSelection }) =>
           effect.pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderSwitchPlanError({
-                  threadId: projection.thread.id,
-                  targetProviderInstanceId: targetModelSelection.instanceId,
-                  cause,
-                }),
+            Effect.mapError((cause) =>
+              isProviderSwitchPlanError(cause)
+                ? cause
+                : new ProviderSwitchPlanError({
+                    threadId: projection.thread.id,
+                    targetProviderInstanceId: targetModelSelection.instanceId,
+                    cause,
+                  }),
             ),
           ),
       ),

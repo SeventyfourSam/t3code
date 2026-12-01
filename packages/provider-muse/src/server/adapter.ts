@@ -218,6 +218,7 @@ export interface MuseAdapterV2Options {
 }
 
 interface ActiveTurn {
+  quotaReported?: true;
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   providerTurn: OrchestrationV2ProviderTurn;
   readonly nativeId: string;
@@ -1115,6 +1116,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           });
           yield* emit({
             type: "turn.terminal",
+            ...(turn.quotaReported ? ({ quotaReported: true } as const) : {}),
             driver: MUSE_PROVIDER,
             providerThreadId: turn.providerTurn.providerThreadId,
             providerTurnId: turn.providerTurn.id,
@@ -1127,6 +1129,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         } else {
           yield* emit({
             type: "turn.terminal",
+            ...(turn.quotaReported ? ({ quotaReported: true } as const) : {}),
             driver: MUSE_PROVIDER,
             providerThreadId: turn.providerTurn.providerThreadId,
             providerTurnId: turn.providerTurn.id,
@@ -1403,7 +1406,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         // usage/changed is account-wide and carries no session ID.
         if (method === "usage/changed") {
           latestSubscriptionUsage = yield* decode(MuseSubscriptionUsage, params);
-          if (options.onUsageLimits) {
+          if (active && options.onUsageLimits) {
+            active.quotaReported = true;
             yield* options.onUsageLimits(museUsageToLimits(latestSubscriptionUsage));
           }
           return;

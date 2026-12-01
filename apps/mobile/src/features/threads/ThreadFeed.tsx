@@ -20,6 +20,7 @@ import {
   ThreadMediaVisibleContext,
 } from "./ThreadMarkdownVideo";
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
+import { TranslatedThreadText } from "./ThreadTranslation";
 import {
   enrichedContextLinkCustomization,
   enrichedThreadLinkCustomization,
@@ -379,6 +380,7 @@ export interface ThreadFeedHistoryControls {
 }
 
 export interface ThreadFeedProps {
+  readonly providerColor?: string | undefined;
   readonly toolCallVisibility?: ToolCallVisibility;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
@@ -1542,14 +1544,14 @@ function MarkdownDetailsFold(props: {
   );
 }
 
-function useMarkdownStyles(): MarkdownStyleSets {
+function useMarkdownStyles(providerColor?: string): MarkdownStyleSets {
   const { appearance } = useAppearancePreferences();
   const nativeMarkdownTypography = resolveNativeMarkdownTypography(appearance.baseFontSize);
   const theme = useUniwindTheme();
   const markdownBodyColor = theme["--color-md-body"];
   const markdownStrongColor = theme["--color-md-strong"];
-  const markdownLinkColor = theme["--color-md-link"];
-  const markdownBlockquoteBorder = theme["--color-md-blockquote-border"];
+  const markdownLinkColor = providerColor ?? theme["--color-md-link"];
+  const markdownBlockquoteBorder = providerColor ?? theme["--color-md-blockquote-border"];
   const markdownCodeBg = theme["--color-md-code-bg"];
   const markdownCodeText = theme["--color-md-code-text"];
   const markdownInlineCodeText = theme["--color-foreground-secondary"];
@@ -1595,7 +1597,7 @@ function useMarkdownStyles(): MarkdownStyleSets {
         color: markdownBodyColor,
         strongColor: markdownStrongColor,
         mutedColor: markdownBodyColor,
-        linkColor: markdownLinkColor,
+        linkColor: themeColorWithContrast(markdownLinkColor, theme["--color-screen"]),
         inlineCodeColor: markdownInlineCodeText,
         codeColor: markdownCodeText,
         codeBackgroundColor: markdownCodeBg,
@@ -2392,7 +2394,11 @@ function renderFeedEntry(
         (foldRowId !== null ||
           presentation.text.trim().length > 0 ||
           visibleAttachments.length + pendingBubbleAttachments.length > 0);
-      return (
+      const renderUserMessage = (
+        text: string,
+        _showingTranslation: boolean,
+        translationAction: ReactNode,
+      ) => (
         <Animated.View
           // A prompt sits close to its own response; the answer's margin separates turns.
           className={cn("items-end", props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2")}
@@ -2569,7 +2575,7 @@ function renderFeedEntry(
                         bubbleColor={userBubbleColor}
                       >
                         <UserMessageContent
-                          text={renderedText}
+                          text={text}
                           environmentId={props.environmentId}
                           context={message.context}
                           markdownStyles={styles}
@@ -2658,9 +2664,28 @@ function renderFeedEntry(
                   tintColor={iconSubtleColor}
                 />
               ) : null}
+              {translationAction}
             </View>
           ) : null}
         </Animated.View>
+      );
+      return (
+        <TranslatedThreadText
+          key={message.id}
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          messageId={message.id}
+          original={renderedText}
+          streaming={
+            !bubbleBodyVisible ||
+            !renderedText.trim() ||
+            entry.pendingMessage !== undefined ||
+            presentation.attribution !== null
+          }
+          sent
+        >
+          {renderUserMessage}
+        </TranslatedThreadText>
       );
     }
 
@@ -2669,7 +2694,11 @@ function renderFeedEntry(
     }
 
     const enterAnimated = isFreshTimestamp(message.createdAt);
-    return (
+    const renderAssistantMessage = (
+      text: string,
+      showingTranslation: boolean,
+      translationAction: ReactNode,
+    ) => (
       <Animated.View
         className={cn(
           showAssistantMeta && !(message.runId && props.failedRunIds.has(message.runId))
@@ -2682,9 +2711,13 @@ function renderFeedEntry(
         {renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
             <AssistantMarkdownContent
-              markdown={renderedText}
+              markdown={text}
               environmentId={props.environmentId}
-              citationSource={{ threadId: props.threadId, messageId: message.id }}
+              {...(showingTranslation
+                ? {}
+                : {
+                    citationSource: { threadId: props.threadId, messageId: message.id },
+                  })}
               onCiteAssistantText={props.onCiteAssistantText}
               markdownStyles={styles}
               linkHandlers={props.markdownLinkHandlers}
@@ -2710,6 +2743,7 @@ function renderFeedEntry(
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
             />
+            {translationAction}
             {message.projectedItem ? (
               <AssistantForkButton
                 environmentId={props.environmentId}
@@ -2724,8 +2758,22 @@ function renderFeedEntry(
               {timestampLabel}
             </Text>
           </View>
-        ) : null}
+        ) : (
+          translationAction
+        )}
       </Animated.View>
+    );
+    return (
+      <TranslatedThreadText
+        key={message.id}
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        messageId={message.id}
+        original={renderedText}
+        streaming={Boolean(message.streaming) || !renderedText.trim()}
+      >
+        {renderAssistantMessage}
+      </TranslatedThreadText>
     );
   }
 
@@ -3723,7 +3771,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       />
     ) : null;
   };
-  const markdownStyles = useMarkdownStyles();
+  const markdownStyles = useMarkdownStyles(props.providerColor);
   const renderReasoning = (text: string) => (
     <AssistantMarkdownContent
       markdown={text}

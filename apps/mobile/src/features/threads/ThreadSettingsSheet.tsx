@@ -1,3 +1,4 @@
+import { useThreadTranslationToggle } from "./ThreadTranslation";
 import {
   getPromptControlledTraits,
   getTraitSelectChange,
@@ -260,6 +261,7 @@ function DisclosureRow(props: {
 }
 
 function SwitchRow(props: {
+  readonly accessibilityHint?: string;
   readonly label: string;
   readonly value: boolean;
   readonly onValueChange: (value: boolean) => void;
@@ -274,6 +276,7 @@ function SwitchRow(props: {
     >
       <Text className="text-sm font-t3-medium text-foreground">{props.label}</Text>
       <ThemedSwitch
+        accessibilityHint={props.accessibilityHint}
         accessibilityLabel={props.label}
         onValueChange={props.onValueChange}
         value={props.value}
@@ -282,11 +285,28 @@ function SwitchRow(props: {
   );
 }
 
+function TranslationSetting(props: { environmentId: EnvironmentId; threadId: ThreadId }) {
+  const gt = useGT();
+  const translation = useThreadTranslationToggle(props);
+  if (!translation) return null;
+  return (
+    <SwitchRow
+      label={gt("Auto-translate conversation")}
+      value={translation.enabled}
+      accessibilityHint={
+        translation.enabled ? gt("Turn translation off") : gt("Turn translation on")
+      }
+      onValueChange={translation.toggle}
+    />
+  );
+}
+
 type ThreadSettingsSubmenuPage =
   | { readonly kind: "descriptor"; readonly id: string }
   | { readonly kind: "runtime" };
 
 type ThreadSettingsSessionProps = {
+  readonly translationSetting?: ReactNode;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
   readonly cwd: string | null;
@@ -313,6 +333,7 @@ export type ExistingThreadSettingsRouteParams = {
 };
 
 type ThreadSettingsSessionValue = {
+  readonly translationSetting?: ReactNode;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -651,6 +672,7 @@ function ThreadSettingsSessionProvider(
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
   const value = {
+    translationSetting: props.translationSetting,
     environmentId,
     providerInstanceId: props.providerInstanceId,
     providerGroups,
@@ -1040,6 +1062,7 @@ function ThreadSettingsOptionsItem(props: {
             </Animated.View>
           );
         })}
+        {session.translationSetting}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <DisclosureRow
             isLast
@@ -1555,6 +1578,12 @@ export function ExistingThreadSettingsRouteScreen({
 
   return (
     <ThreadSettingsPickerScreen
+      translationSetting={
+        <TranslationSetting
+          environmentId={selectedThread.environmentId}
+          threadId={selectedThread.id}
+        />
+      }
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}

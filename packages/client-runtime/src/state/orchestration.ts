@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  WS_METHODS,
   type EnvironmentId,
   type ThreadId,
   type OrchestrationV2ThreadLinkMetadata,
@@ -146,6 +147,15 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       }),
     }),
     v2: {
+      translation: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:translation",
+        tag: WS_METHODS.threadTranslationObserve,
+        idleTtlMs: 0,
+      }),
+      controlTranslation: createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:orchestration-v2:translation-control",
+        tag: WS_METHODS.threadTranslationControl,
+      }),
       dispatchCommand: createEnvironmentRpcCommand(runtime, {
         label: "environment-data:orchestration-v2:dispatch-command",
         tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,

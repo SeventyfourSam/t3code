@@ -1436,6 +1436,7 @@ function failureResetAt(
 }
 
 interface ActiveCodexTurnContext {
+  quotaReported?: true;
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;
@@ -5356,10 +5357,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("account/rateLimits/updated", (payload) =>
           Effect.gen(function* () {
-            const previous = yield* Ref.getAndUpdate(rateLimitSnapshot, (previous) =>
-              mergeCodexRateLimits(previous, payload.rateLimits),
-            );
-            const snapshot = yield* Ref.get(rateLimitSnapshot);
+            const turns = yield* Ref.get(activeTurns);
+            const previous = yield* Ref.get(rateLimitSnapshot);
+            const snapshot = mergeCodexRateLimits(previous, payload.rateLimits);
+            if (turns.size > 0) yield* Ref.set(rateLimitSnapshot, snapshot);
             for (const item of (yield* Ref.get(limitedTurnItems)).values()) {
               const resetAt = failureResetAt(item.failure, snapshot);
               if (resetAt === null || item.failure.resetAt != null) continue;
@@ -5377,7 +5378,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnItem: updated,
               });
             }
+            if (turns.size === 0) return;
             const update = codexRateLimitsToUpdate(payload.rateLimits, previous);
+            if (adapterOptions.onUsageLimits && codexRateLimitsToUpdate(payload.rateLimits)) {
+              for (const turn of turns.values()) turn.quotaReported = true;
+            }
             if (update && adapterOptions.onUsageLimits) {
               const checkedAt = DateTime.formatIso(yield* DateTime.now);
               yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
@@ -5386,17 +5391,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
 
         // A run's first request can 429 before Codex pushes a codex snapshot.
-        const readUsageLimitReset = Effect.gen(function* () {
-          const sent = yield* Ref.get(rateLimitSnapshot);
-          const response = yield* client
-            .request("account/rateLimits/read", null)
-            .pipe(Effect.timeout("10 seconds"));
-          const read = response.rateLimitsByLimitId?.codex ?? response.rateLimits;
-          // A notification that landed during the read is newer than it.
-          yield* Ref.update(rateLimitSnapshot, (current) =>
-            current === sent ? mergeCodexRateLimits(current, read) : current,
-          );
-        }).pipe(
+        const readUsageLimitReset = Effect.fnUntraced(
+          function* (context: ActiveCodexTurnContext) {
+            const sent = yield* Ref.get(rateLimitSnapshot);
+            const response = yield* client
+              .request("account/rateLimits/read", null)
+              .pipe(Effect.timeout("10 seconds"));
+            const read = response.rateLimitsByLimitId?.codex ?? response.rateLimits;
+            const update = codexRateLimitsToUpdate(read);
+            if (update && adapterOptions.onUsageLimits && !context.quotaReported) {
+              context.quotaReported = true;
+              yield* adapterOptions.onUsageLimits({
+                ...update,
+                checkedAt: DateTime.formatIso(yield* DateTime.now),
+              });
+            }
+            // A notification that landed during the read is newer than it.
+            yield* Ref.update(rateLimitSnapshot, (current) =>
+              current === sent ? mergeCodexRateLimits(current, read) : current,
+            );
+          },
           // The terminal waits on this read, so no failure may skip it; interruption ends both.
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterrupts(cause),
@@ -6974,7 +6988,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   },
                 }
               : event;
-          yield* emitProviderEvent(current);
+          yield* emitProviderEvent(
+            context.quotaReported ? { ...current, quotaReported: true } : current,
+          );
           if (current.status === "failed" && current.failure.class === "usage_limit") {
             const item = makeProviderFailureTurnItem({
               ...(current.failureItemId === undefined ? {} : { id: current.failureItemId }),
@@ -6999,6 +7015,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           event: CodexRootTerminalEvent,
         ) {
           const awaitsReset =
+            !context.quotaReported &&
             event.status === "failed" &&
             event.failure.class === "usage_limit" &&
             event.failure.resetAt == null &&
@@ -7025,7 +7042,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }
           // Notification handlers block response routing, so the read and terminal get a fiber.
           if (awaitsReset) {
-            yield* readUsageLimitReset.pipe(
+            yield* readUsageLimitReset(context).pipe(
               Effect.andThen(
                 turnTerminalizationPermit.withPermits(1)(publishRootTerminal(context, event)),
               ),

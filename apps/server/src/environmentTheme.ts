@@ -31,10 +31,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as RcRef from "effect/RcRef";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "./config.ts";
@@ -306,8 +306,6 @@ const make = Effect.gen(function* () {
   const pathMissing = yield* Ref.make(false);
   // Serialize read/compare/publish so slow older reads cannot publish with newer sequence numbers.
   const refreshSemaphore = yield* Semaphore.make(1);
-  const watcherScope = yield* Scope.make("sequential");
-  yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
   const refresh = refreshSemaphore.withPermits(1)(
     Effect.gen(function* () {
@@ -360,12 +358,11 @@ const make = Effect.gen(function* () {
     Stream.debounce(Duration.millis(100)),
   );
 
-  yield* refresh;
-  yield* Stream.runForEach(watchEvents, () => refresh.pipe(Effect.ignoreCause({ log: true }))).pipe(
-    Effect.ignoreCause({ log: true }),
-    Effect.forkIn(watcherScope),
-    Effect.asVoid,
-  );
+  const watcher = yield* RcRef.make({
+    acquire: Stream.runForEach(watchEvents, () =>
+      refresh.pipe(Effect.ignoreCause({ log: true })),
+    ).pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped),
+  });
 
   // One publish at a time: they share a staging path, and each one checks what is served after it.
   const publishSemaphore = yield* Semaphore.make(1);
@@ -514,6 +511,7 @@ const make = Effect.gen(function* () {
       return Stream.unwrap(
         Effect.gen(function* () {
           const subscription = yield* PubSub.subscribe(changes);
+          yield* RcRef.get(watcher);
           const snapshot = yield* refresh;
           return Stream.concat(
             Stream.make(snapshot.themes),
