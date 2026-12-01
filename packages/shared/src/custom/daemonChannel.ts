@@ -29,9 +29,10 @@ function matches(expected: string, received: string | undefined) {
 
 function session(socket: NodeNet.Socket) {
   socket.setTimeout(8_000, () => socket.destroy());
-  const lines = NodeReadline.createInterface({ input: socket, crlfDelay: Infinity })[
-    Symbol.asyncIterator
-  ]();
+  const reader = NodeReadline.createInterface({ input: socket, crlfDelay: Infinity });
+  // Destroying a Windows pipe can emit close without the end event readline waits for.
+  socket.once("close", () => reader.close());
+  const lines = reader[Symbol.asyncIterator]();
   const next = async () => {
     const line = await lines.next();
     if (line.done) throw new Error("The daemon connection closed.");
