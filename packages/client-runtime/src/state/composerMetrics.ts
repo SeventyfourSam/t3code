@@ -16,12 +16,10 @@ import { resolveThreadDetailsLimits, resolveThreadHttpQuotas } from "./threadLim
 export const composerMetricLabels = {
   context: msg("Context window used"),
   cache: msg("Input cache hit rate"),
-  speed: msg("Average output tokens per second for the last completed turn"),
+  speed: msg("Model output speed (tokens/s)"),
   fiveHour: msg("Five-hour quota remaining"),
   weekly: msg("Weekly quota remaining"),
 };
-
-export const streamedSpeedLabel = msg("Output tokens per second for the last streamed response");
 
 export type ComposerMetric = keyof typeof composerMetricLabels;
 export const composerMetricOrder = ["context", "cache", "speed", "fiveHour", "weekly"] as const;
@@ -31,7 +29,14 @@ export function composerTurnMetrics(
   instanceId: ProviderInstanceId | null,
   model: string | null,
 ) {
-  const empty = { context: null, cache: null, speed: null, streamed: false };
+  const empty = {
+    context: null,
+    contextUsedTokens: null,
+    contextLimitTokens: null,
+    cache: null,
+    speed: null,
+    streamed: false,
+  };
   if (!projection || !instanceId) return empty;
   const thread = projection.providerThreads.find(
     (item) => item.id === projection.thread.activeProviderThreadId,
@@ -74,8 +79,15 @@ export function composerTurnMetrics(
       : context?.inputTokens != null
         ? context.cachedInputTokens
         : usage?.cachedInputTokens;
+  const contextUsedTokens = context?.usedTokens ?? null;
+  const contextLimitTokens =
+    (context?.autoCompactThreshold != null && context.autoCompactThreshold > 0
+      ? context.autoCompactThreshold
+      : null) ?? (context?.maxTokens != null && context.maxTokens > 0 ? context.maxTokens : null);
   return {
     context: context?.usedPercentage ?? null,
+    contextUsedTokens,
+    contextLimitTokens,
     cache:
       input != null && input > 0 && cached != null && cached <= input
         ? (100 * cached) / input
@@ -196,6 +208,29 @@ export function formatQuotaResetTime(resetsAt: number | null | undefined): strin
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((item) => item.type === type)?.value ?? "";
   return `${part("month")}/${part("day")} ${part("hour")}:${part("minute")}`;
+}
+
+export function formatComposerTokenCount(tokens: number | null | undefined): string | null {
+  if (tokens == null || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (tokens < 1_000) return Math.round(tokens).toString();
+  const thousands = tokens / 1_000;
+  if (Number(thousands.toFixed(1)) < 1_000) {
+    return `${thousands.toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
+export function formatComposerContextRange(
+  usedTokens: number | null | undefined,
+  limitTokens: number | null | undefined,
+): string | null {
+  const used = formatComposerTokenCount(usedTokens);
+  if (used === null) return null;
+  const limit =
+    limitTokens != null && Number.isFinite(limitTokens) && limitTokens > 0
+      ? formatComposerTokenCount(limitTokens)
+      : null;
+  return limit !== null ? `${used} / ${limit}` : used;
 }
 
 export function formatComposerMetric(metric: ComposerMetric, value: number | null) {

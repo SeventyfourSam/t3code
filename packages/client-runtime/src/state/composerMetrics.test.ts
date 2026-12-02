@@ -1,6 +1,11 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { composerQuotaMetrics, formatQuotaResetTime } from "./composerMetrics.ts";
+import {
+  composerQuotaMetrics,
+  formatComposerContextRange,
+  formatComposerTokenCount,
+  formatQuotaResetTime,
+} from "./composerMetrics.ts";
 
 describe("composerQuotaMetrics", () => {
   it("tracks five-hour and weekly reset timestamps and formats them in local time", () => {
@@ -60,5 +65,21 @@ describe("composerQuotaMetrics", () => {
     const expected = `${part("month")}/${part("day")} ${part("hour")}:${part("minute")}`;
     expect(formatQuotaResetTime(metrics.fiveHourResetsAt)).toBe(expected);
     expect(formatQuotaResetTime(null)).toBeNull();
+  });
+});
+
+describe("formatComposerContextRange", () => {
+  it("formats used tokens and auto-compact/context ceiling cleanly", () => {
+    expect(formatComposerTokenCount(0)).toBe("0");
+    expect(formatComposerTokenCount(950)).toBe("950");
+    expect(formatComposerTokenCount(1_200)).toBe("1.2K");
+    expect(formatComposerTokenCount(102_900)).toBe("102.9K");
+    expect(formatComposerTokenCount(300_000)).toBe("300K");
+    expect(formatComposerTokenCount(999_960)).toBe("1M");
+    expect(formatComposerTokenCount(1_048_576)).toBe("1.05M");
+    expect(formatComposerContextRange(102_900, 300_000)).toBe("102.9K / 300K");
+    expect(formatComposerContextRange(102_900, 1_048_576)).toBe("102.9K / 1.05M");
+    expect(formatComposerContextRange(102_900, null)).toBe("102.9K");
+    expect(formatComposerContextRange(null, 300_000)).toBeNull();
   });
 });

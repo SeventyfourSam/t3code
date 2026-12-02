@@ -5718,8 +5718,7 @@
   "630087fcb0ba1ea6": "Avbryt sändning",
   "8ce6717c23410d6a": "Använt kontextfönster",
   "e9335c042b3836f6": "Träffandel i indatacachen",
-  "406c8ecb497ed4dc": "Genomsnittligt antal utdatatoken per sekund under senaste slutförda turen",
+  "450cad601b19ffe5": "Modellens utdatahastighet (tokens/s)",
   "764733a6113927bc": "Återstående femtimmarskvot",
-  "d072c094ed23cb48": "Återstående veckokvot",
-  "ad98d28e95c07620": "Utdatatoken per sekund för det senaste strömmade svaret"
+  "d072c094ed23cb48": "Återstående veckokvot"
 }

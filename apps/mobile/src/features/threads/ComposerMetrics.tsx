@@ -3,9 +3,9 @@ import {
   composerMetricOrder,
   composerQuotaMetrics,
   composerTurnMetrics,
+  formatComposerContextRange,
   formatComposerMetric,
   formatQuotaResetTime,
-  streamedSpeedLabel,
 } from "@t3tools/client-runtime/state/composer-metrics";
 import type {
   EnvironmentId,
@@ -88,17 +88,15 @@ export function ComposerMetrics(props: {
       {composerMetricOrder.map((metric) => {
         const value = formatComposerMetric(metric, metrics[metric]);
         const actionable = canRefresh && (metric === "fiveHour" || metric === "weekly");
-        const resetTime =
-          metric === "fiveHour"
-            ? formatQuotaResetTime(metrics.fiveHourResetsAt)
-            : metric === "weekly"
-              ? formatQuotaResetTime(metrics.weeklyResetsAt)
-              : null;
-        const metricLabel = m(
-          metric === "speed" && metrics.streamed
-            ? streamedSpeedLabel
-            : composerMetricLabels[metric],
-        );
+        const detail =
+          metric === "context"
+            ? formatComposerContextRange(metrics.contextUsedTokens, metrics.contextLimitTokens)
+            : metric === "fiveHour"
+              ? formatQuotaResetTime(metrics.fiveHourResetsAt)
+              : metric === "weekly"
+                ? formatQuotaResetTime(metrics.weeklyResetsAt)
+                : null;
+        const metricLabel = m(composerMetricLabels[metric]);
         const Item = actionable ? Pressable : View;
         return (
           <Item
@@ -114,7 +112,7 @@ export function ComposerMetrics(props: {
               : {})}
             accessible
             accessibilityLabel={
-              (resetTime !== null ? `${metricLabel} · ${resetTime}` : metricLabel) + " " + value
+              (detail !== null ? `${metricLabel} · ${detail}` : metricLabel) + " " + value
             }
             className="flex-row items-center gap-1"
           >

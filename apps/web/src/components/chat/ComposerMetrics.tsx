@@ -3,9 +3,9 @@ import {
   composerMetricOrder,
   composerQuotaMetrics,
   composerTurnMetrics,
+  formatComposerContextRange,
   formatComposerMetric,
   formatQuotaResetTime,
-  streamedSpeedLabel,
 } from "@t3tools/client-runtime/state/composer-metrics";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import type {
@@ -78,20 +78,18 @@ export function ComposerMetrics(props: {
         const Icon = icons[metric];
         const actionable =
           (metric === "fiveHour" || metric === "weekly") && canRefresh && !!props.instanceId;
-        const label = m(
-          metric === "speed" && metrics.streamed
-            ? streamedSpeedLabel
-            : composerMetricLabels[metric],
-        );
-        const resetTime =
-          metric === "fiveHour"
-            ? formatQuotaResetTime(metrics.fiveHourResetsAt)
-            : metric === "weekly"
-              ? formatQuotaResetTime(metrics.weeklyResetsAt)
-              : null;
+        const label = m(composerMetricLabels[metric]);
+        const detail =
+          metric === "context"
+            ? formatComposerContextRange(metrics.contextUsedTokens, metrics.contextLimitTokens)
+            : metric === "fiveHour"
+              ? formatQuotaResetTime(metrics.fiveHourResetsAt)
+              : metric === "weekly"
+                ? formatQuotaResetTime(metrics.weeklyResetsAt)
+                : null;
         const tooltipLabel =
-          resetTime !== null
-            ? `${label} · ${resetTime}`
+          detail !== null
+            ? `${label} · ${detail}`
             : actionable
               ? `${label} · ${gt("Refresh")}`
               : label;

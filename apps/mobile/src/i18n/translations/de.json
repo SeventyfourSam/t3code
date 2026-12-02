@@ -5718,8 +5718,7 @@
   "630087fcb0ba1ea6": "Senden abbrechen",
   "8ce6717c23410d6a": "Genutztes Kontextfenster",
   "e9335c042b3836f6": "Cache-Trefferquote der Eingabe",
-  "406c8ecb497ed4dc": "Durchschnittliche Ausgabetokens pro Sekunde im letzten abgeschlossenen Durchlauf",
+  "450cad601b19ffe5": "Ausgabegeschwindigkeit des Modells (Tokens/s)",
   "764733a6113927bc": "Verbleibendes Fünf-Stunden-Kontingent",
-  "d072c094ed23cb48": "Verbleibendes Wochenkontingent",
-  "ad98d28e95c07620": "Ausgabetokens pro Sekunde für die letzte gestreamte Antwort"
+  "d072c094ed23cb48": "Verbleibendes Wochenkontingent"
 }

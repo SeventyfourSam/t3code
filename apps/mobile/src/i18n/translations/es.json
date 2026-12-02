@@ -5712,8 +5712,7 @@
   "630087fcb0ba1ea6": "Cancelar envío",
   "8ce6717c23410d6a": "Ventana de contexto utilizada",
   "e9335c042b3836f6": "Tasa de aciertos de la caché de entrada",
-  "406c8ecb497ed4dc": "Promedio de tokens de salida por segundo en el último turno completado",
+  "450cad601b19ffe5": "Velocidad de salida del modelo (tokens/s)",
   "764733a6113927bc": "Cuota restante de cinco horas",
-  "d072c094ed23cb48": "Cuota semanal restante",
-  "ad98d28e95c07620": "Tokens de salida por segundo en la última respuesta transmitida"
+  "d072c094ed23cb48": "Cuota semanal restante"
 }
