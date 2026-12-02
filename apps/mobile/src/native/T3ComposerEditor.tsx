@@ -46,6 +46,7 @@ export function ComposerEditor({
       <TextInput
         ref={inputRef}
         {...props}
+        spellCheck={props.spellCheck ?? false}
         editable={(props.editable ?? true) && !readOnly}
         selection={selection}
         onSelectionChange={(event) => props.onSelectionChange?.(event.nativeEvent.selection)}

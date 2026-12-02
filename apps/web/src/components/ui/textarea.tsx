@@ -14,6 +14,7 @@ function Textarea({
   size = "default",
   unstyled = false,
   rows,
+  spellCheck = false,
   ...props
 }: TextareaProps) {
   return (
@@ -49,6 +50,7 @@ function Textarea({
             }
             data-slot="textarea"
             rows={rows}
+            spellCheck={spellCheck}
             {...mergeProps(defaultProps, props)}
           />
         )}

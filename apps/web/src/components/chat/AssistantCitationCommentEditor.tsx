@@ -106,6 +106,7 @@ export function AssistantCitationCommentEditor({
       <textarea
         ref={textareaRef}
         readOnly={speech.freezesEditor}
+        spellCheck={false}
         aria-label={gt("Comment on selected text")}
         aria-description={gt(
           "Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",

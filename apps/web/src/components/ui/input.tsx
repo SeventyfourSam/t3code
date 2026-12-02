@@ -16,6 +16,7 @@ function Input({
   font = "default",
   unstyled = false,
   nativeInput = false,
+  spellCheck = false,
   ...props
 }: InputProps) {
   const inputClassName = cn(
@@ -41,6 +42,7 @@ function Input({
         className={inputClassName}
         data-slot="input"
         size={typeof size === "number" ? size : undefined}
+        spellCheck={spellCheck}
         style={nativeStyle}
         {...(nativeInputProps as React.ComponentProps<"input">)}
       />
@@ -51,6 +53,7 @@ function Input({
         className={inputClassName}
         data-slot="input"
         size={typeof size === "number" ? size : undefined}
+        spellCheck={spellCheck}
         {...props}
       />
     );
