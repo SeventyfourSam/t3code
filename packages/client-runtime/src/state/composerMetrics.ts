@@ -119,23 +119,54 @@ export function composerQuotaMetrics(
   const windows =
     resolved?.kind === "instance" && !resolved.limits.unavailable ? resolved.limits.windows : [];
   const http = resolveThreadHttpQuotas(instanceId, sources);
-  const result: { fiveHour: number | null; weekly: number | null } = {
+  const result: {
+    fiveHour: number | null;
+    weekly: number | null;
+    fiveHourResetsAt: number | null;
+    weeklyResetsAt: number | null;
+  } = {
     fiveHour: null,
     weekly: null,
+    fiveHourResetsAt: null,
+    weeklyResetsAt: null,
   };
-  function include(window: ServerProviderUsageWindow, remaining: number) {
+  function include(
+    window: ServerProviderUsageWindow,
+    remaining: number,
+    resetsAtOverride?: number | null,
+  ) {
     if (!matchesQuota(window, model, now)) return;
     if (isAntigravity && !matchesAntigravityQuota(window.id, model)) return;
+    const parsedReset =
+      resetsAtOverride !== undefined
+        ? resetsAtOverride
+        : window.resetsAt
+          ? Date.parse(window.resetsAt)
+          : null;
+    const resetAt = parsedReset !== null && Number.isFinite(parsedReset) ? parsedReset : null;
+    function update(key: "fiveHour" | "weekly", resetKey: "fiveHourResetsAt" | "weeklyResetsAt") {
+      const current = result[key];
+      if (current === null || remaining < current) {
+        result[key] = remaining;
+        result[resetKey] = resetAt;
+      } else if (
+        remaining === current &&
+        resetAt !== null &&
+        (result[resetKey] === null || resetAt > result[resetKey])
+      ) {
+        result[resetKey] = resetAt;
+      }
+    }
     if (
       window.windowDurationMins === 300 ||
       (window.windowDurationMins == null && window.id === "five_hour")
     ) {
-      result.fiveHour = Math.min(result.fiveHour ?? 100, remaining);
+      update("fiveHour", "fiveHourResetsAt");
     } else if (
       window.windowDurationMins === 10080 ||
       (window.windowDurationMins == null && window.kind === "weekly")
     ) {
-      result.weekly = Math.min(result.weekly ?? 100, remaining);
+      update("weekly", "weeklyResetsAt");
     }
   }
   for (const window of windows) include(window, remainingPercent(window));
@@ -144,11 +175,27 @@ export function composerQuotaMetrics(
     for (const pool of resolved.windows) {
       const first = pool.members[0];
       if (first && pool.members.every(({ window }) => matchesQuota(window, model, now))) {
-        include(first.window, pool.remainingPercent);
+        include(first.window, pool.remainingPercent, pool.resets[0]?.at ?? null);
       }
     }
   }
   return result;
+}
+
+const quotaResetTimeFormatter = new Intl.DateTimeFormat("en-US", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export function formatQuotaResetTime(resetsAt: number | null | undefined): string | null {
+  if (resetsAt == null || !Number.isFinite(resetsAt)) return null;
+  const parts = quotaResetTimeFormatter.formatToParts(resetsAt);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("month")}/${part("day")} ${part("hour")}:${part("minute")}`;
 }
 
 export function formatComposerMetric(metric: ComposerMetric, value: number | null) {
