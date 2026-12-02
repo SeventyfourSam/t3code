@@ -7,6 +7,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
@@ -55,6 +56,11 @@ export interface ProviderAdapterRegistryV2Shape {
     },
     ProviderAdapterRegistryV2Error
   >;
+  readonly instanceIdentity?: (instanceId: ProviderInstanceId) => Effect.Effect<object | undefined>;
+  readonly adapterInstanceIdentity?: (
+    adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  ) => object | undefined;
+  readonly subscribeChanges?: Effect.Effect<PubSub.Subscription<void>, never, Scope.Scope>;
 }
 
 export class ProviderAdapterRegistryV2 extends Context.Service<
@@ -71,6 +77,10 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
   Effect.gen(function* () {
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const manifest = yield* ModelManifest.ModelManifest;
+    const adapterInstanceIdentities = new WeakMap<
+      ProviderAdapter.ProviderAdapterV2["Service"],
+      object
+    >();
     return ProviderAdapterRegistryV2.of({
       get: Effect.fn("ProviderAdapterRegistryV2.get")(function (instanceId) {
         return instances.getInstance(instanceId).pipe(
@@ -93,7 +103,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   })
                 : undefined;
             });
-            return Effect.succeed({
+            const wrappedAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
               ...adapter,
               openSession: (input) => {
                 const open = Effect.gen(function* () {
@@ -146,7 +156,9 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   ),
                 );
               },
-            } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+            };
+            adapterInstanceIdentities.set(wrappedAdapter, instance);
+            return Effect.succeed(wrappedAdapter);
           }),
         );
       }),
@@ -155,6 +167,15 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
           Effect.map((available) => available.map((instance) => instance.instanceId)),
         );
       }),
+      instanceIdentity: Effect.fn("ProviderAdapterRegistryV2.instanceIdentity")(
+        function (instanceId) {
+          return instances.getInstance(instanceId);
+        },
+      ),
+      adapterInstanceIdentity: (adapter) => adapterInstanceIdentities.get(adapter),
+      get subscribeChanges() {
+        return instances.subscribeChanges;
+      },
       getMetadata: Effect.fn("ProviderAdapterRegistry.getMetadata")(function* (instanceId) {
         const instance = yield* instances.getInstance(instanceId);
         if (instance === undefined) {

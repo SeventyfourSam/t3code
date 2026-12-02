@@ -328,6 +328,8 @@ export class ProviderSessionManagerV2 extends Context.Service<
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
+  /** Tracks the owning ProviderInstance object so instance rebuilds release stale sessions. */
+  readonly openedInstanceIdentity: object | undefined;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
   readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
@@ -1420,13 +1422,17 @@ export const layerWithOptions = (
       const removeLiveEntry = Effect.fn("ProviderSessionManager.removeLiveEntry")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
+          readonly onlyIfEntry?: LiveSessionEntry;
           readonly onlyIfIdleGeneration?: number;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
           const key = sessionKey(input.providerSessionId);
           const candidate = (yield* Ref.get(sessions)).get(key);
-          if (candidate === undefined) {
+          if (
+            candidate === undefined ||
+            (input.onlyIfEntry !== undefined && candidate !== input.onlyIfEntry)
+          ) {
             return [Option.none<LiveSessionEntry>(), yield* DateTime.now] as const;
           }
           const remove = (keepRequested: boolean) =>
@@ -1435,6 +1441,9 @@ export const layerWithOptions = (
                 const existing = current.get(key);
                 if (existing !== candidate) {
                   return [existing === undefined ? "gone" : "changed", current] as const;
+                }
+                if (input.onlyIfEntry !== undefined && existing !== input.onlyIfEntry) {
+                  return ["kept", current] as const;
                 }
                 if (
                   input.onlyIfIdleGeneration !== undefined &&
@@ -1521,6 +1530,7 @@ export const layerWithOptions = (
         readonly detail?: string;
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
+        readonly onlyIfEntry?: LiveSessionEntry;
         readonly onlyIfIdleGeneration?: number;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
@@ -2394,6 +2404,31 @@ export const layerWithOptions = (
         );
       });
 
+      const releaseIfInstanceReplaced = Effect.fn(
+        "ProviderSessionManager.releaseIfInstanceReplaced",
+      )(function* (entry: LiveSessionEntry) {
+        if (entry.openedInstanceIdentity === undefined || registry.instanceIdentity === undefined) {
+          return false;
+        }
+        const current = yield* registry.instanceIdentity(entry.runtime.instanceId);
+        if (current === entry.openedInstanceIdentity) return false;
+        yield* releaseEntry({
+          providerSessionId: entry.runtime.providerSessionId,
+          reason: "manual_shutdown",
+          detail: `Provider instance ${entry.runtime.instanceId} configuration changed; reopening the provider session.`,
+          onlyIfEntry: entry,
+        }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
+        return true;
+      });
+
+      const releaseSessionsForReplacedInstances = Effect.gen(function* () {
+        const activeSessions = [...(yield* Ref.get(sessions)).values()];
+        yield* Effect.forEach(activeSessions, (entry) => releaseIfInstanceReplaced(entry), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+      });
+
       /** An exclusive runtime configures MCP at open, so it reopens once nothing would be lost. */
       const releaseForLinkedEnvironments = Effect.fn(
         "ProviderSessionManager.releaseForLinkedEnvironments",
@@ -3236,6 +3271,19 @@ export const layerWithOptions = (
           Effect.ensuring(closeScopeWithin(sessionScopes, { reason: "server_shutdown" })),
         ),
       );
+      if (registry.subscribeChanges !== undefined && registry.instanceIdentity !== undefined) {
+        const subscribeChanges = registry.subscribeChanges;
+        yield* Effect.scoped(
+          subscribeChanges.pipe(
+            Effect.flatMap((changes) =>
+              Stream.runForEach(
+                Stream.fromSubscription(changes),
+                () => releaseSessionsForReplacedInstances,
+              ),
+            ),
+          ),
+        ).pipe(Effect.forkIn(layerScope, { startImmediately: true }));
+      }
 
       return ProviderSessionManagerV2.of({
         shutdown,
@@ -3258,7 +3306,8 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseForLinkedEnvironments(live);
+              const replaced = live !== undefined ? yield* releaseIfInstanceReplaced(live) : false;
+              if (live !== undefined && !replaced) yield* releaseForLinkedEnvironments(live);
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
@@ -3289,6 +3338,7 @@ export const layerWithOptions = (
                     }),
                 ),
               );
+              const openedInstanceIdentity = registry.adapterInstanceIdentity?.(adapter);
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
               const prepared = yield* prepareMcpSession(
                 input.threadId,
@@ -3371,6 +3421,7 @@ export const layerWithOptions = (
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
+                openedInstanceIdentity,
                 openedWithLinkedEnvironments,
                 linkedEnvironmentsByThread: new Map(),
                 mcpCredentialIdByThread:
@@ -3436,6 +3487,9 @@ export const layerWithOptions = (
           function* (providerSessionId) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
             if (entry === undefined) {
+              return Option.none<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
+            }
+            if (yield* releaseIfInstanceReplaced(entry)) {
               return Option.none<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
             }
             yield* touchActivity(providerSessionId);

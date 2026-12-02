@@ -33,6 +33,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -689,6 +690,8 @@ function layerTest(input: {
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+  readonly instanceIdentityRef?: Ref.Ref<object | undefined>;
+  readonly registryChanges?: PubSub.PubSub<void>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -741,7 +744,51 @@ function layerTest(input: {
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
-    }).pipe(Effect.map(ProviderAdapterRegistry.layerSingle)),
+    }).pipe(
+      Effect.map((adapter) => {
+        if (input.instanceIdentityRef === undefined && input.registryChanges === undefined) {
+          return ProviderAdapterRegistry.layerSingle(adapter);
+        }
+        const identityByAdapter = new WeakMap<
+          ProviderAdapter.ProviderAdapterV2["Service"],
+          object
+        >();
+        return Layer.succeed(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+            get: (instanceId) =>
+              instanceId === adapter.instanceId
+                ? Effect.gen(function* () {
+                    const wrapped: ProviderAdapter.ProviderAdapterV2["Service"] = { ...adapter };
+                    const currentIdentity =
+                      input.instanceIdentityRef === undefined
+                        ? undefined
+                        : yield* Ref.get(input.instanceIdentityRef);
+                    if (currentIdentity !== undefined) {
+                      identityByAdapter.set(wrapped, currentIdentity);
+                    }
+                    return wrapped;
+                  })
+                : Effect.fail(
+                    new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+                  ),
+            list: () => Effect.succeed([adapter.instanceId]),
+            ...(input.instanceIdentityRef === undefined
+              ? {}
+              : {
+                  instanceIdentity: (instanceId) =>
+                    instanceId === adapter.instanceId
+                      ? Ref.get(input.instanceIdentityRef!)
+                      : Effect.undefined,
+                  adapterInstanceIdentity: (resolved) => identityByAdapter.get(resolved),
+                }),
+            ...(input.registryChanges === undefined
+              ? {}
+              : { subscribeChanges: PubSub.subscribe(input.registryChanges) }),
+          }),
+        );
+      }),
+    ),
   );
   const layerConfiguredMcpRegistry =
     input.pauseResolve === undefined
@@ -6140,4 +6187,76 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
     });
     assert.isTrue(child?.capabilities?.has("device"));
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 releases stale sessions when a provider instance is replaced and keeps them when identity is unchanged",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const firstInstance = { id: "instance-1" };
+      const secondInstance = { id: "instance-2" };
+      const instanceIdentityRef = yield* Ref.make<object | undefined>(firstInstance);
+      const registryChanges = yield* PubSub.unbounded<void>();
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-instance-replace");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const firstRuntime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        // Presentation-only registry publishes keep the same instance identity and live session.
+        yield* PubSub.publish(registryChanges, undefined);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        // Replacing the provider instance (e.g. changing env vars) releases the stale session.
+        yield* Ref.set(instanceIdentityRef, secondInstance);
+        yield* PubSub.publish(registryChanges, undefined);
+        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+        assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+
+        // Reopening binds a fresh session against the replacement provider instance.
+        const secondRuntime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        assert.notStrictEqual(secondRuntime, firstRuntime);
+        assert.equal((yield* Ref.get(state)).openCount, 2);
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            eventStreamsEnded,
+            instanceIdentityRef,
+            registryChanges,
+          }),
+        ),
+      );
+    }),
 );
