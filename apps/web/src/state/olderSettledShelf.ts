@@ -27,10 +27,11 @@ export function useOlderSettledShelf(input: {
   readonly expanded: boolean;
   /** Rows the shelf shows; pages are read until it lists that many. */
   readonly visibleCount: number;
+  readonly initialPages?: ReadonlyMap<EnvironmentId, number>;
 }) {
   const scopes = sortOlderSettledScopes(input.scopes);
   const scopeKey = JSON.stringify(scopes);
-  const [requested, setRequested] = useState({ scopeKey, pages: NO_PAGES });
+  const [requested, setRequested] = useState({ scopeKey, pages: input.initialPages ?? NO_PAGES });
   const pages = requested.scopeKey === scopeKey && input.expanded ? requested.pages : NO_PAGES;
   const shelfScopes = scopes.map((scope) => ({
     scope,

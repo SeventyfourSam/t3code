@@ -4,6 +4,7 @@ import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import appCss from "../index.css?inline";
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
@@ -35,6 +36,11 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 }));
 
 it("shows the titled preview inside and outside search results from a collapsed folder", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
   await page.viewport(1400, 900);
   const [first, second] = [threadWithHistory("visible", 1), threadWithHistory("search-target", 1)];
   using _environment = installFakeEnvironment([first, second]);
@@ -53,13 +59,20 @@ it("shows the titled preview inside and outside search results from a collapsed 
   });
   const folder = page.getByRole("button", { name: /^render/ });
   await expect.element(folder).toHaveAttribute("aria-expanded", "true");
-  // A removed row fades out as a clone without its test id, so match the live row only.
   const secondRow = page.getByTestId("sidebar-row-folder").filter({ hasText: second.title });
   await expect.element(secondRow).toBeInTheDocument();
-  // The shift guard drops pointer presses on a row that appeared under 500ms ago; keys pass.
-  folder.element().focus();
-  await userEvent.keyboard("{Enter}");
+  const env = document.querySelector<HTMLElement>('[data-sidebar-row^="environment:"]')!;
+  env.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(folder.element());
+  await userEvent.keyboard("{ArrowLeft}");
   await expect.element(secondRow).not.toBeInTheDocument();
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(env);
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(folder).not.toBeInTheDocument();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(folder).toHaveAttribute("aria-expanded", "false");
   await userEvent.fill(page.getByRole("combobox", { name: "Search threads" }), "search-target");
   const result = page.getByRole("option", { name: /Thread search-target/ });
   await expect.element(result).toBeVisible();

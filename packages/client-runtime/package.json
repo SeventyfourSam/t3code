@@ -424,6 +424,10 @@
       "types": "./src/state/subagentRuntime.ts",
       "default": "./src/state/subagentRuntime.ts"
     },
+    "./state/sidebar-hierarchy": {
+      "types": "./src/state/sidebarHierarchy.ts",
+      "default": "./src/state/sidebarHierarchy.ts"
+    },
     "./state/thread-sort": {
       "types": "./src/state/threadSort.ts",
       "default": "./src/state/threadSort.ts"

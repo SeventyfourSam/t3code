@@ -19,11 +19,11 @@ function DraftBlock(props: {
   const { draftIds, routeDraftComposer } = useSidebarDrafts(null, routeDraftId, terminalLabels);
   return (
     <SidebarDraftBlock
+      parent="folder:draft-preview"
       draftIds={draftIds}
       routeDraftComposer={routeDraftComposer}
       terminalLabels={terminalLabels}
       jumpLabelByDraftId={null}
-      projectByKey={new Map()}
       projectDisplayNameByKey={new Map()}
       routeDraftId={routeDraftId}
       onNavigateToDraft={vi.fn()}
