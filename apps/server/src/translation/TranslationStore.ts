@@ -75,6 +75,47 @@ export class TranslationStore {
     this.database.close();
   }
 
+  threadIds() {
+    return this.database
+      .prepare("SELECT thread FROM translation_jobs UNION SELECT thread FROM translation_threads")
+      .all()
+      .map((row) => String(row.thread));
+  }
+
+  removeHistory(thread: string, ids?: ReadonlyArray<string>) {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const returning =
+        "RETURNING id, command, delivery, CASE WHEN delivery='pending' THEN request END AS request";
+      const removed =
+        ids === undefined
+          ? this.database
+              .prepare(`DELETE FROM translation_jobs WHERE thread=? ${returning}`)
+              .all(thread)
+          : this.database
+              .prepare(`
+            WITH removed(id) AS (SELECT value FROM json_each(?)),
+            affected(id) AS MATERIALIZED (
+              SELECT id FROM translation_jobs WHERE thread=? AND
+                (id IN removed OR json_extract(request,'$.targetId') IN removed)
+            )
+            DELETE FROM translation_jobs WHERE thread=? AND
+              (id IN affected OR (role='memory' AND EXISTS (SELECT 1 FROM affected))) ${returning}
+          `)
+              .all(JSON.stringify(ids), thread, thread);
+      if (ids === undefined)
+        this.database.prepare("DELETE FROM translation_threads WHERE thread=?").run(thread);
+      this.database.exec("COMMIT");
+      return removed as unknown as Pick<
+        TranslationJob,
+        "id" | "command" | "delivery" | "request"
+      >[];
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   enabled(thread: string) {
     return (
       this.database.prepare("SELECT enabled FROM translation_threads WHERE thread=?").get(thread)

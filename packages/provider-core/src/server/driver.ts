@@ -72,6 +72,10 @@ export interface ProviderInstance {
     creditId: string | undefined,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
+  readonly deleteNativeHistory?: (input: {
+    readonly nativeId: string;
+    readonly cwd: string;
+  }) => Effect.Effect<void, ProviderDriverError>;
   readonly textGeneration: ProviderTextGeneration;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {

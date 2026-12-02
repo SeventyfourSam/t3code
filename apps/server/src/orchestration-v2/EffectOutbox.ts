@@ -7,6 +7,8 @@ import {
   NodeId,
   NonNegativeInt,
   ProviderSessionId,
+  ProviderInstanceId,
+  ProviderDriverKind,
   RunAttemptId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -128,6 +130,25 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     skipReferenced: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
+    type: Schema.Literal("provider-history.finalize"),
+    deletions: Schema.Array(
+      Schema.Struct({
+        effectId: Schema.String,
+        nativeId: Schema.String,
+        providerInstanceId: ProviderInstanceId,
+      }),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("provider-history.delete"),
+    historyProfile: Schema.optional(Schema.String),
+    storeCwd: Schema.optional(Schema.String),
+    unverified: Schema.optional(Schema.Literal(true)),
+    providerInstanceId: ProviderInstanceId,
+    driver: ProviderDriverKind,
+    nativeId: Schema.String,
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread-content.purge"),
   }),
   Schema.Struct({
@@ -153,6 +174,8 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "terminal.cleanup",
   "preview.cleanup",
   "attachment.cleanup",
+  "provider-history.delete",
+  "provider-history.finalize",
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",

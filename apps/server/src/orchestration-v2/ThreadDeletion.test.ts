@@ -37,6 +37,60 @@ const command = {
   threadId,
 };
 
+it.effect("retains T3 content and attachments until every bound native history is deleted", () =>
+  Effect.gen(function* () {
+    const projection = makeProjection();
+    const provider = {
+      id: providerThreadId,
+      driver,
+      providerInstanceId,
+      providerSessionId: null,
+      appThreadId: threadId,
+      ownerNodeId: null,
+      nativeThreadRef: { nativeId: "native-parent", driver, strength: "strong" as const },
+      nativeConversationHeadRef: null,
+      status: "idle" as const,
+      firstRunOrdinal: null,
+      lastRunOrdinal: null,
+      handoffIds: [],
+      forkedFrom: null,
+      pendingBackgroundTasks: [],
+      createdAt,
+      updatedAt: createdAt,
+    };
+    const input = {
+      command,
+      projection: { ...projection, providerThreads: [provider, provider] },
+      attachmentIds: ["photo"],
+      now: deletedAt,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+    };
+    const staged = yield* planThreadDeletion(input);
+    assert.equal(
+      staged.events.some((e) => e.type === "thread.deleted"),
+      false,
+    );
+    const pending = staged.events.reduce(applyToProjection, input.projection);
+    assert.equal(pending.thread.nativeDeletionPending, command.commandId);
+    assert.deepEqual(
+      staged.effects.map((e) => e.request.type).filter((t) => t !== "provider-session.detach"),
+      ["provider-history.delete", "provider-history.finalize"],
+    );
+    const done = yield* planThreadDeletion({
+      ...input,
+      confirmed: new Set([`${providerInstanceId}\0native-parent`]),
+    });
+    assert.equal(
+      done.events.some((e) => e.type === "thread.deleted"),
+      true,
+    );
+    assert.equal(
+      done.effects.some((e) => e.request.type === "attachment.cleanup"),
+      true,
+    );
+  }).pipe(Effect.provide(IdAllocator.layer)),
+);
+
 function makeProjection(): OrchestrationV2ThreadProjection {
   const base = emptyProjection({
     id: EventId.make("event:delete-plan-created"),

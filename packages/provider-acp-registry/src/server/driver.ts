@@ -291,6 +291,7 @@ function baseSnapshot(
   return {
     instanceId: input.instanceId,
     driver: DRIVER_KIND,
+    supportsConversationRollback: false,
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     ...(iconUrl ? { iconUrl } : {}),

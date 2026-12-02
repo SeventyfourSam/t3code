@@ -13,6 +13,7 @@ import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -63,9 +64,15 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
+const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
+  threads: {
+    ...AcpProviderCapabilitiesV2.threads,
+    // The CLI offers interactive /rewind, but its ACP server exposes no rewind request.
+    canRollbackThread: false,
+  },
   sessions: {
     ...AcpProviderCapabilitiesV2.sessions,
     supportsModelSwitchInSession: true,
@@ -316,6 +323,22 @@ export function makeAntigravityAcpAdapterFlavor(
     ...(profileDirectory === undefined
       ? {}
       : {
+          historyFilesFor: (nativeId: string) => {
+            if (!isSessionId(nativeId)) return;
+            const root = options.path.join(profileDirectory, "antigravity-acp");
+            const base = options.path.join(root, "conversations", nativeId);
+            return {
+              transcript: base + ".db",
+              companions: [
+                base + ".meta",
+                base + ".db-wal",
+                base + ".db-shm",
+                base + ".db-journal",
+                options.path.join(root, "brain", nativeId),
+                options.path.join(root, "annotations", nativeId + ".pbtxt"),
+              ],
+            };
+          },
           watchPromptOutcome: (sessionId: string) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>

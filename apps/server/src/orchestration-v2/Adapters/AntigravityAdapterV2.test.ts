@@ -307,6 +307,8 @@ describe("AntigravityAdapterV2 compaction", () => {
         assert.isDefined(compactThread);
         assert.equal(session.providerSession.capabilities.turns.supportsNativeGoals, nativeGoals);
         assert.equal((yield* adapter.getCapabilities()).turns.supportsNativeGoals, nativeGoals);
+        assert.isFalse(session.providerSession.capabilities.threads.canRollbackThread);
+        assert.isFalse((yield* adapter.getCapabilities()).threads.canRollbackThread);
         const providerThread = yield* session.ensureThread({
           threadId,
           modelSelection,

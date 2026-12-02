@@ -40,6 +40,7 @@ import {
 } from "@t3tools/provider-core/server/snapshotProbe";
 
 const fxPresentation = (fullAccess: boolean) => ({
+  supportsConversationRollback: false,
   displayName: "fx",
   showInteractionModeToggle: false,
   supportedRuntimeModes: fullAccess

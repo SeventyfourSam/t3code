@@ -12021,13 +12021,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             {
               threadId: nativeThreadId,
               cursor: null,
-              limit: 1,
+              limit: 100,
               sortDirection: "desc",
               itemsView: "summary",
             },
             {
               result: {
-                data: [{ id: "native-turn-second", items: [], status: "completed", error: null }],
+                data: ["external-third", "native-turn-second", "native-turn-first"].map((id) => ({
+                  id,
+                  items: [],
+                  status: "completed",
+                  error: null,
+                })),
                 nextCursor: null,
               },
             },

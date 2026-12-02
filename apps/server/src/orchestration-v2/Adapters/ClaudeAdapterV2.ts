@@ -1,5 +1,9 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
+  readClaudeTranscriptTimes,
+  rewindClaudeTranscript,
+} from "../../provider/ClaudeSessionHistory.ts";
+import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
   toolOutputImages,
@@ -662,7 +666,7 @@ export const ClaudeProviderCapabilitiesV2 = {
   },
   threads: {
     canCreateEmptyThread: true,
-    canReadThreadSnapshot: false,
+    canReadThreadSnapshot: true,
     canRollbackThread: true,
     canForkThread: true,
     canForkFromTurn: true,
@@ -738,7 +742,7 @@ export const ClaudeProviderCapabilitiesV2 = {
     supportsNestedCheckpointScopes: true,
     providerCanRollbackConversation: true,
     providerRollbackReturnsSnapshot: true,
-    providerCanReadConversationSnapshot: false,
+    providerCanReadConversationSnapshot: true,
   },
   identity: {
     nativeThreadIds: "strong",
@@ -965,6 +969,11 @@ export class ClaudeSettingsLaunchArgError extends Schema.TaggedError<ClaudeSetti
 }
 
 export interface ClaudeAgentSdkQueryRunnerShape {
+  readonly rewindTranscript?: (
+    home: string,
+    sessionId: string,
+    boundary: string,
+  ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly allocateSessionId: Effect.Effect<string, ClaudeAgentSdkQueryRunnerError>;
   readonly open: (
     input: ClaudeAgentSdkQueryOpenInput,
@@ -1573,7 +1582,7 @@ const claudeConfigDirOf = (
 // The SDK reads CLAUDE_CONFIG_DIR from process.env. Isolate custom homes in a
 // worker so concurrent providers keep the server's environment.
 const runClaudeWorker = Effect.fn("runClaudeWorker")(function* (input: {
-  readonly method: "forkSession" | "getSessionMessages";
+  readonly method: "forkSession" | "getSessionMessages" | "deleteSession";
   readonly sessionId: string;
   readonly options?: ForkSessionOptions;
   readonly environment: NodeJS.ProcessEnv;
@@ -2269,6 +2278,13 @@ export const layerQueryRunner: Layer.Layer<
 
     return ClaudeAgentSdkQueryRunner.of({
       allocateSessionId: random.uuidV4(),
+      rewindTranscript: Effect.fn("ClaudeAgentSdkQueryRunner.rewindTranscript")(
+        (home, sessionId, boundary) =>
+          Effect.tryPromise({
+            try: () => rewindClaudeTranscript(home, sessionId, boundary),
+            catch: (cause) => queryRunnerError(cause, "rewindTranscript"),
+          }),
+      ),
       open: Effect.fn("ClaudeAgentSdkQueryRunner.open")(function* (
         input: ClaudeAgentSdkQueryOpenInput,
       ) {
@@ -6442,6 +6458,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+        if (input.expectedHistoryProfile !== undefined && input.expectedHistoryProfile !== homePath)
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: CLAUDE_PROVIDER,
+            detail: "The Claude history profile changed.",
+          });
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
@@ -15884,14 +15905,145 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ),
               ),
           ),
-          readThreadSnapshot: (snapshotInput) =>
-            Effect.fail(
-              new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
-                driver: CLAUDE_PROVIDER,
-                providerThreadId: snapshotInput.providerThread.id,
-                cause: "Claude V2 adapter does not implement snapshots.",
-              }),
+          deleteNativeHistory: (sessionId) =>
+            runClaudeWorker({
+              method: "deleteSession",
+              sessionId,
+              environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
+              options: input.runtimePolicy.cwd ? { dir: input.runtimePolicy.cwd } : {},
+            }).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(Path.Path, path),
+              Effect.asVoid,
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Could not delete native session history",
+                    cause,
+                  }),
+              ),
             ),
+          readThreadSnapshot: Effect.fn("ClaudeAdapterV2.readThreadSnapshot")(
+            function* ({ providerThread }) {
+              const sessionId = yield* getNativeThreadId(providerThread);
+              const rows = yield* runClaudeWorker({
+                method: "getSessionMessages",
+                sessionId,
+                environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
+              }).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.provideService(Path.Path, path),
+                Effect.flatMap(decodeClaudeHistoryMessages),
+              );
+              const messages: OrchestrationV2ConversationMessage[] = [];
+              const reasoningMessageIds: MessageId[] = [];
+              const nativeCursorByMessage = new Map<string, string>();
+              const tools = new Map<string, ProviderAdapter.ProviderHistoryTool>();
+              const history = yield* Effect.tryPromise({
+                try: () => readClaudeTranscriptTimes(homePath, sessionId),
+                catch: (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Could not read Claude transcript timestamps.",
+                    cause,
+                  }),
+              });
+              for (const row of rows) {
+                if (row.type !== "assistant" && row.type !== "user") continue;
+                const content = row.message.content;
+                const blocks =
+                  typeof content === "string"
+                    ? [{ type: "text", text: content }]
+                    : Array.isArray(content)
+                      ? content
+                      : [];
+                for (const [index, block] of blocks.entries()) {
+                  if (
+                    input.readHistoryOnly &&
+                    block?.type === "tool_use" &&
+                    typeof block.id === "string" &&
+                    typeof block.name === "string"
+                  ) {
+                    const anchor = messages.at(-1);
+                    if (anchor)
+                      tools.set(block.id, {
+                        nativeId: block.id,
+                        afterMessageId: anchor.id,
+                        status: "completed",
+                        detail: { type: "dynamic_tool", toolName: block.name, input: block.input },
+                      });
+                  } else if (
+                    input.readHistoryOnly &&
+                    block?.type === "tool_result" &&
+                    typeof block.tool_use_id === "string"
+                  ) {
+                    const call = tools.get(block.tool_use_id);
+                    if (call?.detail.type === "dynamic_tool")
+                      tools.set(block.tool_use_id, {
+                        ...call,
+                        status: block.is_error ? "failed" : "completed",
+                        detail: { ...call.detail, output: block.content },
+                      });
+                  }
+                  const reasoning = block?.type === "thinking" && row.type === "assistant";
+                  const text = reasoning
+                    ? block.thinking
+                    : block?.type === "text"
+                      ? block.text
+                      : undefined;
+                  if (typeof text !== "string" || !text.trim()) continue;
+                  const id = idAllocator.derive.messageFromProviderItem({
+                    driver: CLAUDE_PROVIDER,
+                    nativeItemId: `${row.uuid}:${index}`,
+                  });
+                  const at = Option.getOrElse(
+                    DateTime.make(history.times.get(row.uuid) ?? ""),
+                    () => providerThread.createdAt,
+                  );
+                  if (reasoning) reasoningMessageIds.push(id);
+                  nativeCursorByMessage.set(id, row.uuid);
+                  messages.push({
+                    id,
+                    threadId: providerThread.appThreadId ?? input.threadId!,
+                    nodeId: null,
+                    runId: null,
+                    createdBy: row.type === "user" ? "user" : "agent",
+                    creationSource: "provider",
+                    role: row.type,
+                    text,
+                    attachments: [],
+                    streaming: false,
+                    createdAt: at,
+                    updatedAt: at,
+                  });
+                }
+              }
+              return {
+                providerThread,
+                messages,
+                reasoningMessageIds,
+                runtimeRequests: [],
+                ...(history.file ? { transcriptPath: history.file } : {}),
+                historyProfile: homePath,
+                ...(history.missing && rows.length === 0 ? { historyMissing: true as const } : {}),
+                retainedHistoryIds: rows.map((row) => row.uuid),
+                nativeCursorByMessage,
+                historyTools: [...tools.values()],
+              };
+            },
+            (effect, snapshotInput) =>
+              effect.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
+                      driver: CLAUDE_PROVIDER,
+                      providerThreadId: snapshotInput.providerThread.id,
+                      cause,
+                    }),
+                ),
+              ),
+          ),
           rollbackThread: Effect.fn("ClaudeAdapterV2.rollbackThread")(
             function* (rollbackInput) {
               const currentTurn = yield* Ref.get(activeTurn);
@@ -15907,9 +16059,73 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // The rewound history may no longer hold the turns that carried app notes.
               deliveredAppContext.set(nativeThreadId, new Map());
               const now = yield* DateTime.now;
-              const resumeSessionAt = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
+              let resumeSessionAt = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
+              if (
+                queryRunner.rewindTranscript &&
+                rollbackInput.target.type === "thread_start" &&
+                !resumeSessionAt
+              ) {
+                const earliest = rollbackInput.providerThreadTurns
+                  .filter(isTerminalProviderTurn)
+                  .toSorted((a, b) => a.ordinal - b.ordinal)[0];
+                const cursor = earliest && claudeTurnCursor(earliest);
+                const history = yield* runClaudeWorker({
+                  method: "getSessionMessages",
+                  sessionId: nativeThreadId,
+                  environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
+                }).pipe(
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                  Effect.provideService(Path.Path, path),
+                  Effect.flatMap(decodeClaudeHistoryMessages),
+                );
+                const end = cursor ? history.findIndex((row) => row.uuid === cursor) : -1;
+                const start = history
+                  .slice(0, Math.max(end, 0))
+                  .findLastIndex(
+                    (row) =>
+                      row.type === "user" &&
+                      (typeof row.message.content === "string" ||
+                        (Array.isArray(row.message.content) &&
+                          row.message.content.some(
+                            (part) =>
+                              part?.type === "text" ||
+                              part?.type === "image" ||
+                              part?.type === "document",
+                          ))),
+                  );
+                if (start < 0)
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Cannot identify the first managed prompt in this Claude transcript.",
+                  });
+                resumeSessionAt =
+                  history.slice(0, start).findLast((row) => row.type === "assistant")?.uuid ?? null;
+              }
+              if (
+                queryRunner.rewindTranscript &&
+                rollbackInput.target.type === "provider_turn" &&
+                !resumeSessionAt
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CLAUDE_PROVIDER,
+                  detail: "No native assistant cursor was recorded for this Claude checkpoint.",
+                });
+              }
+              if (resumeSessionAt && queryRunner.rewindTranscript) {
+                yield* queryRunner.rewindTranscript(homePath, nativeThreadId, resumeSessionAt);
+              }
 
               if (rollbackInput.target.type === "thread_start" && resumeSessionAt === null) {
+                if (queryRunner.rewindTranscript) {
+                  yield* runClaudeWorker({
+                    method: "deleteSession",
+                    sessionId: nativeThreadId,
+                    environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
+                  }).pipe(
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                    Effect.provideService(Path.Path, path),
+                  );
+                }
                 const resetNativeThreadId = yield* queryRunner.allocateSessionId;
                 return {
                   providerThread: {

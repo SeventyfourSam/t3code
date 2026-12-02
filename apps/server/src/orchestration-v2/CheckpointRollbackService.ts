@@ -173,7 +173,12 @@ export const layer: Layer.Layer<
         });
       if (
         providerThread === undefined ||
-        providerThread.providerSessionId === null ||
+        providerThread.driver === "antigravity" ||
+        (context.providerSession !== undefined &&
+          (!context.providerSession.capabilities.checkpointing.providerCanRollbackConversation ||
+            !context.providerSession.capabilities.threads.canRollbackThread)) ||
+        (providerThread.providerSessionId === null &&
+          providerThread.nativeThreadRef?.strength !== "strong") ||
         checkpoint === undefined ||
         scope === undefined ||
         // A repository's checkpoints follow the thread's; they are not a place to rewind to.
@@ -399,10 +404,18 @@ export const layer: Layer.Layer<
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,
-        providerSessionId: providerThread.providerSessionId,
+        providerSessionId:
+          providerThread.providerSessionId ??
+          (yield* ids.allocate.providerSession({
+            providerInstanceId: providerThread.providerInstanceId,
+            threadId: input.threadId,
+          })),
         modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
         ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
+        ...(providerThread.nativeMetadata?.observedHistory
+          ? { expectedHistoryProfile: providerThread.nativeMetadata.observedHistory.profile }
+          : {}),
         ...(providerThread.nativeThreadRef?.nativeId == null
           ? {}
           : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),

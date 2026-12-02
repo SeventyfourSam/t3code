@@ -260,6 +260,7 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 
 export interface AcpAdapterV2RuntimeInput {
   readonly cwd: string;
+  readonly readHistoryOnly?: true;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -439,6 +440,7 @@ interface AcpPromptOutcomeFailure {
 }
 
 export interface AcpAdapterV2Flavor {
+  readonly historyFilesFor?: ProviderAdapter.ProviderAdapterV2["Service"]["historyFilesFor"];
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -2352,6 +2354,7 @@ type PendingRuntimeRequest = {
 interface SnapshotMessageState {
   readonly order: Array<string>;
   readonly messages: Map<string, OrchestrationV2ConversationMessage>;
+  readonly loadedNativeIds: Map<string, string>;
   /** Messages loaded from thought chunks; `messages` stores them as assistant text. */
   readonly reasoningIds: ReadonlySet<OrchestrationV2ConversationMessage["id"]>;
   loadingRole: "user" | "assistant" | "thought" | null;
@@ -2362,6 +2365,7 @@ interface SnapshotMessageState {
 const emptySnapshotState = (): SnapshotMessageState => ({
   order: [],
   messages: new Map(),
+  loadedNativeIds: new Map(),
   reasoningIds: new Set(),
   loadingRole: null,
   loadingMessageId: null,
@@ -2435,6 +2439,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     instanceId: options.instanceId,
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
+    ...(flavor.historyFilesFor ? { historyFilesFor: flavor.historyFilesFor } : {}),
+    deleteStoredSession: Effect.fn("AcpAdapter.deleteStoredSession")(
+      function* (cwd, nativeId) {
+        const runtime = yield* flavor.makeRuntime({
+          cwd,
+          mcpServers: [],
+          clientCapabilities: {},
+          clientInfo: { name: "t3-code", version: "0.0.0" },
+          runtimePolicy: { cwd, runtimeMode: "approval-required", interactionMode: "default" },
+          protocolLogging: { logIncoming: false, logOutgoing: false, logger: () => Effect.void },
+          onTermination: () => Effect.void,
+        });
+        yield* runtime.deleteSession(nativeId);
+      },
+      Effect.provideService(SecureRandom.SecureRandom, random),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
+      Effect.scoped,
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapter.ProviderAdapterProtocolError({
+            driver,
+            detail: "The ACP agent could not delete its saved session",
+            cause,
+          }),
+      ),
+    ),
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),
@@ -3357,6 +3387,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
+            ...(input.readHistoryOnly ? { readHistoryOnly: true } : {}),
             ...(input.runtimePolicy.workspace === undefined
               ? {}
               : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
@@ -6100,6 +6131,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   : `${notification.sessionId}:history:${role}:message:${sourceMessageId}`;
               const messageId = providerMessageId(nativeItemId);
               const key = String(messageId);
+              if (sourceMessageId !== null) current.loadedNativeIds.set(key, nativeItemId);
               const previous = current.messages.get(key);
               if (previous === undefined) current.order.push(key);
               current.messages.set(key, {
@@ -8934,6 +8966,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const failedMethod =
                 "method" in initialStart.failure ? initialStart.failure.method : undefined;
               if (
+                input.readHistoryOnly ||
                 input.initialNativeThreadId === undefined ||
                 (failedMethod !== "session/load" && failedMethod !== "session/resume")
               ) {
@@ -11819,6 +11852,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       : [message];
                   });
                   const now = yield* DateTime.now;
+                  const transcriptPath = flavor.historyFilesFor?.(sessionId)?.transcript;
                   return {
                     providerThread: {
                       ...snapshotInput.providerThread,
@@ -11828,6 +11862,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     },
                     // Imports read only the transcript; turns reach orchestration as events.
                     messages,
+                    ...(transcriptPath ? { transcriptPath } : {}),
+                    ...(input.readHistoryOnly &&
+                    transcriptPath &&
+                    messages.length &&
+                    messages.every((m) => state.loadedNativeIds.has(m.id))
+                      ? {
+                          retainedHistoryIds: messages.map((m) => state.loadedNativeIds.get(m.id)!),
+                          nativeCursorByMessage: state.loadedNativeIds,
+                        }
+                      : {}),
                     reasoningMessageIds: [...state.reasoningIds],
                     runtimeRequests: [],
                     providerPayload: { protocol: ACP_PROTOCOL, sessionId },
@@ -11851,6 +11895,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             runtimeTransitionPermit
               .withPermit(
                 Effect.gen(function* () {
+                  if (!capabilities.threads.canRollbackThread) {
+                    return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver,
+                      detail: "This ACP agent does not support native conversation rewind.",
+                    });
+                  }
                   const currentTurn = yield* Ref.get(activeTurn);
                   if (currentTurn !== null) {
                     return yield* new ProviderAdapter.ProviderAdapterProtocolError({

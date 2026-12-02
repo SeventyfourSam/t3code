@@ -12,6 +12,7 @@ import * as PlatformError from "effect/PlatformError";
 
 import {
   removeAntigravitySessionFiles,
+  deleteAntigravityHistory,
   retireAntigravityRuntimeTempDirs,
 } from "./AntigravitySessionFiles.ts";
 
@@ -62,6 +63,7 @@ const makeNativeSessionFixture = Effect.fn("makeNativeSessionFixture")(function*
   readonly workspacePaths: ReadonlyArray<string>;
   readonly metadataSessionId?: string;
   readonly corruptBlob?: boolean;
+  readonly leftoverJournals?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -86,8 +88,10 @@ const makeNativeSessionFixture = Effect.fn("makeNativeSessionFixture")(function*
         workspaceUris: input.workspacePaths.map((entry) => NodeURL.pathToFileURL(entry).href),
       });
   writeNativeSessionDb(`${base}.db`, blob);
-  yield* fs.writeFileString(`${base}.db-wal`, "wal");
-  yield* fs.writeFileString(`${base}.db-shm`, "shm");
+  if (input.leftoverJournals !== false) {
+    yield* fs.writeFileString(`${base}.db-wal`, "wal");
+    yield* fs.writeFileString(`${base}.db-shm`, "shm");
+  }
   yield* fs.writeFileString(path.join(brain, "output.txt"), "artifact");
   yield* fs.writeFileString(annotationFile, "annotation");
 
@@ -95,6 +99,44 @@ const makeNativeSessionFixture = Effect.fn("makeNativeSessionFixture")(function*
 });
 
 it.layer(NodeServices.layer)("removeAntigravitySessionFiles", (it) => {
+  it.effect(
+    "deletes only a matching persistent session, including its artifacts, and tolerates a retry",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-owned-" });
+        const fixture = yield* makeNativeSessionFixture({
+          workspacePaths: [cwd],
+          leftoverJournals: false,
+        });
+        yield* Effect.promise(() =>
+          expect(
+            deleteAntigravityHistory(fixture.profileDirectory, fixture.root, fixture.sessionId),
+          ).rejects.toThrow("workspace"),
+        );
+        expect(yield* fs.exists(fixture.base + ".db")).toBe(true);
+        const writer = new NodeSqlite.DatabaseSync(fixture.base + ".db");
+        try {
+          writer.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE");
+          yield* Effect.promise(() =>
+            expect(
+              deleteAntigravityHistory(fixture.profileDirectory, cwd, fixture.sessionId),
+            ).rejects.toThrow(),
+          );
+          expect(yield* fs.exists(fixture.brain)).toBe(true);
+        } finally {
+          writer.close();
+        }
+        yield* Effect.promise(() =>
+          deleteAntigravityHistory(fixture.profileDirectory, cwd, fixture.sessionId),
+        );
+        yield* Effect.promise(() =>
+          deleteAntigravityHistory(fixture.profileDirectory, cwd, fixture.sessionId),
+        );
+        for (const path of [fixture.base + ".db", fixture.brain, fixture.annotationFile])
+          expect(yield* fs.exists(path)).toBe(false);
+      }),
+  );
   it.effect(
     "removes Antigravity 1.5+ session files without a .meta sidecar when the DB matches cwd",
     () =>

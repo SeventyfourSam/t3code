@@ -575,6 +575,9 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
+  /** Inspect the existing session without creating a replacement on load failure. */
+  readonly readHistoryOnly?: true;
+  readonly expectedHistoryProfile?: string;
   readonly initialProviderItemIdentityVersion?: 2;
 }
 
@@ -657,8 +660,37 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly answers?: ProviderUserInputAnswers;
 }
 
+export interface ProviderHistoryTool {
+  readonly nativeId: string;
+  readonly afterMessageId: OrchestrationV2ConversationMessage["id"];
+  readonly status: OrchestrationV2TurnItem["status"];
+  readonly detail:
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
+        "type" | "input" | "output" | "exitCode"
+      >
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
+        "type" | "fileName" | "diffStr"
+      >
+    | Pick<Extract<OrchestrationV2TurnItem, { type: "web_search" }>, "type" | "patterns">
+    | Pick<
+        Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
+        "type" | "toolName" | "input" | "output"
+      >;
+}
+
 export interface ProviderAdapterV2ThreadSnapshot {
   readonly providerThread: OrchestrationV2ProviderThread;
+  /** Local transcript used by this instance, when the adapter can watch it for external edits. */
+  readonly transcriptPath?: string;
+  readonly historyProfile?: string;
+  /** Only when the provider positively identifies this session as absent in historyProfile. */
+  readonly historyMissing?: true;
+  /** Stable native turn or message cursors on the current branch, including retained non-text turns. */
+  readonly retainedHistoryIds?: ReadonlyArray<string>;
+  readonly nativeCursorByMessage?: ReadonlyMap<string, string>;
+  readonly historyTools?: ReadonlyArray<ProviderHistoryTool>;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   /** Ids in `messages` that hold the agent's reasoning, not its reply. */
   readonly reasoningMessageIds?: ReadonlyArray<OrchestrationV2ConversationMessage["id"]>;
@@ -770,6 +802,10 @@ export type ProviderAdapterV2SubagentOutcome = {
 };
 
 export interface ProviderAdapterV2SessionRuntime {
+  readonly listNativeDescendants?: (
+    nativeId: string,
+  ) => Effect.Effect<ReadonlyArray<string>, ProviderAdapterV2Error>;
+  readonly deleteNativeHistory?: (nativeId: string) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
@@ -904,6 +940,14 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /** A persistent session identified by this exact file; removing it removes the session. */
+    readonly historyFilesFor?: (
+      nativeId: string,
+    ) => { readonly transcript: string; readonly companions?: ReadonlyArray<string> } | undefined;
+    readonly deleteStoredSession?: (
+      cwd: string,
+      nativeId: string,
+    ) => Effect.Effect<void, ProviderAdapterV2Error>;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error

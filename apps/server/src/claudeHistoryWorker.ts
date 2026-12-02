@@ -1,5 +1,6 @@
-import { forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
+import { deleteSession, forkSession, getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import * as Schema from "effect/Schema";
+import { deleteClaudeHistory } from "./provider/ClaudeSessionHistory.ts";
 
 // Bundled import.meta.main is always true; imports must have no side effects.
 const decodeHistoryOptions = Schema.decodeSync(
@@ -19,6 +20,13 @@ export async function runClaudeHistoryWorker(
 ): Promise<void> {
   const options = decodeHistoryOptions(rawOptions ?? "{}");
   if (!sessionId) throw new Error("Claude history session id is required.");
+  if (method === "deleteSession") {
+    const home = process.env.CLAUDE_CONFIG_DIR;
+    if (!home) throw new Error("Claude history worker requires a configured profile.");
+    await deleteClaudeHistory(home, sessionId, (id) => deleteSession(id));
+    process.stdout.write("null");
+    return;
+  }
   const result =
     method === "getSessionMessages"
       ? await getSessionMessages(sessionId, options)

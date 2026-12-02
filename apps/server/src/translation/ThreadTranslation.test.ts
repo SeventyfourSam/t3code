@@ -44,6 +44,7 @@ const services = Translation.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService)({})),
   Layer.provide(
     Layer.mock(ThreadManagementService)({
+      streamDomainEvents: Stream.empty,
       getThreadShell: () => Effect.succeed(null),
       getThreadSnapshotWindow: (threadId) =>
         Effect.fail(new OrchestratorProjectionError({ threadId })),

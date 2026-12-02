@@ -4325,6 +4325,25 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 ),
               ),
           ),
+          deleteNativeHistory: (nativeId) =>
+            sdkCall("session.delete", { sessionID: nativeId }, () =>
+              client.session.delete({ sessionID: nativeId }),
+            ).pipe(
+              Effect.flatMap((response) =>
+                response.response.status === 404 || response.data === true
+                  ? Effect.void
+                  : Effect.fail("OpenCode did not confirm deletion"),
+              ),
+              Effect.catchIf(isOpenCodeNotFound, () => Effect.void),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "Could not delete native session history",
+                    cause,
+                  }),
+              ),
+            ),
           readThreadSnapshot: (snapshotInput) =>
             readSnapshot(snapshotInput.providerThread).pipe(
               Effect.mapError(

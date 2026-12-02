@@ -504,6 +504,7 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
 
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
+  nativeDeletionPending: Schema.optional(CommandId),
   id: ThreadId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
@@ -1229,6 +1230,14 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
 export type OrchestrationV2PendingBackgroundTask = typeof OrchestrationV2PendingBackgroundTask.Type;
 
 export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
+  observedHistory: Schema.optional(
+    Schema.Struct({
+      nativeId: TrimmedNonEmptyString,
+      profile: TrimmedNonEmptyString,
+      path: TrimmedNonEmptyString,
+      head: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
   cursorStoreCwd: Schema.optional(TrimmedNonEmptyString),
   modelSelection: Schema.optional(ModelSelection),
   title: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),

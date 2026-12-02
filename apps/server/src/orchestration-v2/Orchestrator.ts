@@ -14870,7 +14870,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "No active provider thread exists for rollback.",
         });
       }
-      if (providerThread.providerSessionId === null) {
+      if (providerThread.driver === "antigravity" && command.restoreFiles === false) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Antigravity only supports rewinding the conversation and files together.",
+        });
+      }
+      if (
+        providerThread.providerSessionId === null &&
+        providerThread.nativeThreadRef?.strength !== "strong"
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -16163,6 +16173,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           const projection = yield* projectionStore
             .getThreadRecords(deletion.threadId, [
+              "providerThreads",
+              "providerTurns",
               "runs",
               "attempts",
               "nodes",
@@ -16642,6 +16654,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+
+    if (
+      command.type === "message.dispatch" ||
+      command.type === "checkpoint.rollback" ||
+      command.type === "thread.delete" ||
+      command.type === "provider.switch" ||
+      command.type === "thread.model-selection.set"
+    ) {
+      const id = command.threadId;
+      const thread = yield* projectionStore
+        .getThread(id)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: id, cause })));
+      if (thread.nativeDeletionPending)
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Native history deletion is in progress.",
+        });
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

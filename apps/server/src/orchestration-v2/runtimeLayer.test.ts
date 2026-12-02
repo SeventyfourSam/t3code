@@ -206,6 +206,7 @@ const antigravityProviderInstance = {
   driverKind: antigravityDriver,
   continuationIdentity: { driverKind: antigravityDriver, continuationKey: "antigravity:test" },
   displayName: "Antigravity test",
+  deleteNativeHistory: vi.fn((_input: { cwd: string; nativeId: string }) => Effect.void),
   orchestrationAdapter: {
     ...orchestrationAdapter,
     instanceId: antigravityInstanceId,
@@ -516,6 +517,105 @@ const layerProjectDeletionTest = Layer.mergeAll(
 );
 
 it.layer(layerProjectDeletionTest)("project deletion during thread commands", (it) => {
+  it.effect(
+    "preserves the thread on unverified native deletion and purges after a verified retry",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const projectId = ProjectId.make("native-deletion-project");
+        const threadId = ThreadId.make("native-deletion-thread");
+        const cwd = "/workspace/native-deletion-test";
+        const nativeId = "native-deletion-session";
+        const model = { instanceId: antigravityInstanceId, model: "test" };
+        yield* (yield* ProjectService.ProjectService).create({
+          commandId: CommandId.make("native-delete-project-create"),
+          projectId,
+          title: "History",
+          workspaceRoot: cwd,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          threadId,
+          projectId,
+          commandId: CommandId.make("native-delete-create"),
+          title: "History survives a failed native deletion",
+          modelSelection: model,
+          createdBy: "user",
+          creationSource: "web",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const at = yield* DateTime.now;
+        for (const strength of ["weak", "strong"] as const) {
+          yield* sink.write({
+            events: [
+              {
+                type: "provider-thread.updated",
+                threadId,
+                id: EventId.make(`native-delete-binding:${strength}`),
+                occurredAt: at,
+                payload: {
+                  id: ProviderThreadId.make("native-delete-binding"),
+                  driver: antigravityDriver,
+                  providerInstanceId: antigravityInstanceId,
+                  providerSessionId: null,
+                  appThreadId: threadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: { driver: antigravityDriver, nativeId, strength },
+                  nativeConversationHeadRef: null,
+                  status: "idle",
+                  firstRunOrdinal: null,
+                  lastRunOrdinal: null,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  createdAt: at,
+                  updatedAt: at,
+                },
+              },
+            ],
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            threadId,
+            commandId: CommandId.make(`native-delete:${strength}`),
+          });
+          yield* worker.drain();
+          if (strength === "weak") {
+            for (const delay of [100, 200, 400, 800]) {
+              yield* TestClock.adjust(delay);
+              yield* worker.drain();
+            }
+          }
+          const view = yield* orchestrator.getThreadProjection(threadId);
+          if (strength === "weak") {
+            assert.isNull(view.thread.deletedAt);
+            assert.isUndefined(view.thread.nativeDeletionPending);
+            assert.isTrue(
+              view.turnItems.some(
+                (item) => item.type === "system_notice" && item.status === "failed",
+              ),
+            );
+            assert.isFalse(
+              antigravityProviderInstance.deleteNativeHistory.mock.calls.some(
+                ([call]) => call.nativeId === nativeId,
+              ),
+            );
+          } else {
+            assert.isNotNull(view.thread.deletedAt);
+            assert.deepEqual(
+              antigravityProviderInstance.deleteNativeHistory.mock.calls.filter(
+                ([call]) => call.nativeId === nativeId,
+              ),
+              [[{ nativeId, cwd }]],
+            );
+          }
+        }
+      }),
+  );
   it.effect.each(["thread", "project"] as const)(
     "deleting a %s removes its thread-bound automations through the effect worker",
     (deletion) =>

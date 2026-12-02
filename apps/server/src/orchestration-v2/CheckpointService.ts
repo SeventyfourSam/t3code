@@ -296,7 +296,7 @@ export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdi
     scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}`),
 );
 
-function checkpointIdForScopeOrdinal(
+export function checkpointIdForScopeOrdinal(
   idAllocator: IdAllocator.IdAllocatorV2["Service"],
   input: {
     readonly scopeId: CheckpointScopeId;
@@ -309,7 +309,7 @@ function checkpointIdForScopeOrdinal(
   });
 }
 
-const makeRootRunScope = Effect.fn("CheckpointService.makeRootRunScope")(function* (input: {
+export const makeRootRunScope = Effect.fn("CheckpointService.makeRootRunScope")(function* (input: {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly threadId: ThreadId;
   readonly runId: RunId;

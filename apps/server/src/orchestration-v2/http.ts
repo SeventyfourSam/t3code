@@ -26,6 +26,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { traceLocalHandlerWork } from "../cloud/traceRelayRequest.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import { AgentSessionImporter } from "../project/AgentSessionImporter.ts";
 import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
@@ -67,6 +68,7 @@ export const layer = HttpApiBuilder.group(
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const translation = Option.getOrUndefined(yield* Effect.serviceOption(ThreadTranslation));
+    const importer = Option.getOrUndefined(yield* Effect.serviceOption(AgentSessionImporter));
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -207,6 +209,8 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          if (importer && session.scopes.has(AuthOrchestrationOperateScope))
+            yield* importer.syncBoundThread(args.params.threadId).pipe(Effect.ignore);
           const body = yield* loadThreadSnapshot(
             args.params.threadId,
             "orchestration_thread_snapshot_failed",
@@ -239,7 +243,9 @@ export const layer = HttpApiBuilder.group(
         "threadTranscript",
         Effect.fn("environment.orchestration.threadTranscript")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          if (importer && session.scopes.has(AuthOrchestrationOperateScope))
+            yield* importer.syncBoundThread(args.params.threadId).pipe(Effect.ignore);
           return yield* threadManagement.getThreadTranscript(args.params.threadId).pipe(
             Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
             traceLocalHandlerWork,

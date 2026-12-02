@@ -217,6 +217,7 @@ export function RevertConfirmHost(props: {
     "checkpoints" | "checkpointScopes"
   > | null;
   readonly worktreePath: string | null;
+  readonly allowConversationOnly: boolean;
   readonly onConfirm: (turnCount: number, messageId: MessageId, restoreFiles: boolean) => void;
 }) {
   const pending = useThreadOverlay(revertConfirmAtom, props.threadKey);
@@ -241,7 +242,8 @@ export function RevertConfirmHost(props: {
           taskFolder: taskFolderQuery.data?.taskFolder,
         });
   const confirm = (restoreFiles: boolean) => {
-    if (pending === null || (restoreFiles && fileRestore === null)) return;
+    if (pending === null || (restoreFiles ? fileRestore === null : !props.allowConversationOnly))
+      return;
     closeThreadOverlay(revertConfirmAtom);
     props.onConfirm(pending.turnCount, pending.messageId, restoreFiles);
   };
@@ -287,9 +289,11 @@ export function RevertConfirmHost(props: {
               <T>Revert files too</T>
             )}
           </Button>
-          <Button onClick={() => confirm(false)}>
-            <T>Revert and keep changes</T>
-          </Button>
+          {props.allowConversationOnly && (
+            <Button onClick={() => confirm(false)}>
+              <T>Revert and keep changes</T>
+            </Button>
+          )}
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import { EffectOutboxV2 } from "./orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -1719,7 +1720,7 @@ export const layerWsRpc = (
       const deleteAcpRegistrySession = Effect.fn("ws.acpRegistry.deleteSession")(function* (
         input: AcpRegistryDeleteSessionInput,
       ) {
-        return yield* acpRegistryRuntimeCoordinator.withSessionMutation(
+        const staged = yield* acpRegistryRuntimeCoordinator.withSessionMutation(
           Effect.gen(function* () {
             const project = yield* acpRegistrySessions.project(input.projectId);
             const { instance, manager } = yield* acpRegistrySessions.sessionManager(
@@ -1751,18 +1752,58 @@ export const layerWsRpc = (
               ),
             );
             if (importedThread !== null) {
-              return yield* new AcpRegistryOperationError({
-                reason: "session_delete_failed",
-                message: "Delete the imported T3 thread before deleting its native ACP session.",
-              });
+              if (
+                importedThread.projectId !== input.projectId ||
+                !currentSession.scopes.includes(AuthOrchestrationOperateScope)
+              ) {
+                return yield* new AcpRegistryOperationError({
+                  reason: "session_delete_failed",
+                  message: "Deleting this session requires access to its T3 thread.",
+                });
+              }
+              const commandId = yield* serverCommandId("delete-native-session");
+              yield* threadManagement.dispatch({ type: "thread.delete", threadId, commandId }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AcpRegistryOperationError({
+                      reason: "session_delete_failed",
+                      message: "Could not delete the imported T3 thread.",
+                      cause,
+                    }),
+                ),
+              );
+              return { threadId, commandId };
             }
             yield* manager.deleteSession({
               cwd: project.workspaceRoot,
               sessionId: input.sessionId,
             });
-            return { deleted: true } as const;
+            return null;
           }),
         );
+        if (staged) {
+          yield* Effect.gen(function* () {
+            const outbox = yield* Effect.serviceOption(EffectOutboxV2);
+            if (Option.isNone(outbox))
+              return yield* Effect.fail("Native deletion worker is unavailable.");
+            yield* outbox.value.awaitSettled(
+              `effect:${staged.commandId}:provider-history.finalize`,
+            );
+            const { thread } = yield* threadManagement.getThreadRecords(staged.threadId, []);
+            if (!thread.deletedAt)
+              return yield* Effect.fail("The provider did not confirm deletion.");
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new AcpRegistryOperationError({
+                  reason: "session_delete_failed",
+                  message: "Native session deletion did not complete.",
+                  cause,
+                }),
+            ),
+          );
+        }
+        return { deleted: true } as const;
       });
 
       const listAcpRegistryProviders = Effect.fn("ws.acpRegistry.listProviders")(function* (
@@ -2029,6 +2070,29 @@ export const layerWsRpc = (
         return yield* ThreadMessageIntake.dispatchCommand(incoming, { managesProviders });
       });
 
+      const historyOutbox = yield* Effect.serviceOption(EffectOutboxV2);
+      const awaitDeleted = Effect.fn("ws.awaitNativeThreadDeletion")(function* (
+        command: Extract<OrchestrationV2Command, { type: "thread.delete" }>,
+        result: Orchestrator.OrchestratorV2DispatchResult,
+      ) {
+        for (const { event } of result.storedEvents) {
+          if (event.type !== "thread.metadata-updated" || !event.payload.nativeDeletionPending)
+            continue;
+          const pending = event.payload.nativeDeletionPending;
+          if (Option.isSome(historyOutbox)) {
+            yield* historyOutbox.value.awaitSettled(`effect:${pending}:provider-history.finalize`);
+          }
+          const { thread } = yield* threadManagement.getThreadRecords(event.threadId, []);
+          if (!thread.deletedAt)
+            return yield* new Orchestrator.OrchestratorCommandRejectedError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause:
+                "The provider did not confirm native session deletion. T3 retained the conversation.",
+            });
+        }
+      });
+
       const handlers = ServerWsRpcGroup.of({
         [WS_METHODS.threadTranslationObserve]: (input) =>
           translation.observe(input, currentSession.scopes.includes(AuthOrchestrationOperateScope)),
@@ -2074,6 +2138,9 @@ export const layerWsRpc = (
                   ).pipe(Effect.provide(intakeContext)),
                 )
                 .pipe(
+                  Effect.tap((result) =>
+                    command.type === "thread.delete" ? awaitDeleted(command, result) : Effect.void,
+                  ),
                   Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
@@ -2206,6 +2273,11 @@ export const layerWsRpc = (
           ).pipe(Effect.map(({ threads }) => ({ threadIds: threads.map((thread) => thread.id) }))),
         [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(
+              currentSession.scopes.includes(AuthOrchestrationOperateScope)
+                ? agentSessionImporter.syncBoundThread(input.threadId).pipe(Effect.ignore)
+                : Effect.void,
+            ),
             Effect.andThen(
               // Bound compatibility snapshots so pre-pagination clients cannot materialize unlimited transcripts.
               threadManagement
@@ -2399,6 +2471,9 @@ export const layerWsRpc = (
             Effect.gen(function* () {
               yield* Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId });
               yield* threadViewers.view(input.threadId);
+              if (currentSession.scopes.includes(AuthOrchestrationOperateScope)) {
+                yield* agentSessionImporter.followBoundThread(input.threadId);
+              }
               if (
                 input.separateTranslations ||
                 !(yield* translation.isClaudeThread(input.threadId))

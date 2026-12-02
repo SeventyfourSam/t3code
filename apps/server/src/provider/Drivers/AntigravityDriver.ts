@@ -65,6 +65,7 @@ import {
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  deleteAntigravityHistory,
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
 } from "../acp/AntigravitySessionFiles.ts";
@@ -791,6 +792,17 @@ export const AntigravityDriver: ProviderDriver<
               ),
             ),
       orchestrationAdapter,
+      deleteNativeHistory: ({ cwd, nativeId }) =>
+        Effect.tryPromise({
+          try: () => deleteAntigravityHistory(profileDirectory, cwd, nativeId),
+          catch: (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER,
+              instanceId,
+              detail: "Could not delete Antigravity session history.",
+              cause,
+            }),
+        }),
       textGeneration,
       auth: authFlow.controller,
       refreshModels,

@@ -1,3 +1,4 @@
+import { loadCursorSdk } from "./sdk.ts";
 import {
   ProviderDriverKind,
   ProviderSetupError,
@@ -332,6 +333,31 @@ export const CursorDriver: ProviderDriver<
               ),
             ]).pipe(Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills }))),
       orchestrationAdapter,
+      deleteNativeHistory: Effect.fn("CursorDriver.deleteNativeHistory")(
+        function* ({ cwd, nativeId }) {
+          const apiKey = yield* auth.readApiKey;
+          yield* Effect.tryPromise({
+            try: () =>
+              loadCursorSdk().Agent.delete(nativeId, { cwd, ...(apiKey ? { apiKey } : {}) }),
+            catch: (cause) =>
+              new ProviderDriverError({
+                driver: DRIVER_KIND,
+                instanceId,
+                detail: "Could not delete Cursor agent history.",
+                cause,
+              }),
+          });
+        },
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: "Could not delete Cursor agent history.",
+              cause,
+            }),
+        ),
+      ),
       textGeneration,
     } satisfies ProviderInstance;
   }),

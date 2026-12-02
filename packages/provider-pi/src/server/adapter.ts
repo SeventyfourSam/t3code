@@ -484,6 +484,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
     });
 
   return ProviderAdapter.ProviderAdapterV2.of({
+    historyFilesFor: (id) =>
+      path.isAbsolute(id) && id.endsWith(".jsonl") ? { transcript: id } : undefined,
     instanceId: options.instanceId,
     driver: PI_PROVIDER,
     getCapabilities: Effect.fn("PiAdapter.getCapabilities")(function () {
@@ -539,6 +541,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
           ? input.initialNativeThreadId
           : undefined;
+      if (
+        input.readHistoryOnly &&
+        (!initialSessionPath ||
+          !(yield* fileSystem
+            .exists(initialSessionPath)
+            .pipe(
+              Effect.mapError((cause) =>
+                protocolError("Could not inspect the Pi transcript.", cause),
+              ),
+            )))
+      ) {
+        return yield* protocolError(
+          "The requested Pi transcript is unavailable in this workspace.",
+        );
+      }
       const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
         return yield* Effect.gen(function* () {
@@ -3905,10 +3922,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         ),
         readThreadSnapshot: Effect.fn("PiAdapter.readThreadSnapshot")(
           function* (snapshotInput) {
-            const state = threadState;
-            const boundNativeId = state?.providerThread.nativeThreadRef?.nativeId;
+            const thread =
+              threadState?.providerThread ??
+              (input.readHistoryOnly ? snapshotInput.providerThread : undefined);
+            const boundNativeId =
+              threadState?.providerThread.nativeThreadRef?.nativeId ??
+              (input.readHistoryOnly ? initialSessionPath : undefined);
             const wantedNativeId = snapshotInput.providerThread.nativeThreadRef?.nativeId;
-            if (state === null || wantedNativeId == null || boundNativeId !== wantedNativeId) {
+            if (!thread || wantedNativeId == null || boundNativeId !== wantedNativeId) {
               return yield* protocolError(
                 "Pi snapshot requested for a thread this session does not host",
               );
@@ -3916,24 +3937,61 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             // get_messages contains only the active branch; get_entries would leak abandoned branches into handoffs.
             const messagesData = yield* request({ type: "get_messages" });
             const activeMessages = recordField(messagesData, "messages");
-            const threadId = state.providerThread.appThreadId ?? input.threadId;
+            const threadId = thread.appThreadId ?? input.threadId;
+            const branch = input.readHistoryOnly
+              ? yield* request({ type: "get_entries" }).pipe(
+                  Effect.map(piSessionListing),
+                  Effect.orElseSucceed(() => null),
+                )
+              : null;
+            const ancestry = branch && walkPiBranch(branch.entries, branch.leafId, null);
+            const userEntries = ancestry?.reachedStop
+              ? [...ancestry.userEntryIds].reverse()
+              : undefined;
+            const users = Array.isArray(activeMessages)
+              ? activeMessages.filter((m) => recordString(m, "role") === "user")
+              : [];
+            const matched =
+              userEntries &&
+              branch &&
+              userEntries.length === users.length &&
+              users.every((m, i) => {
+                const at = recordNumber(m, "timestamp");
+                return (
+                  at !== undefined &&
+                  Math.abs((branch.entries.get(userEntries[i]!)?.timestamp ?? -Infinity) - at) <
+                    1000
+                );
+              });
+            const nativeCursorByMessage = new Map<string, string>();
+            let userIndex = -1;
+            let part = 0;
             const messages = (Array.isArray(activeMessages) ? activeMessages : []).flatMap(
               (message, index) => {
                 const role = recordString(message, "role");
                 if (role !== "user" && role !== "assistant") return [];
+                if (role === "user") {
+                  userIndex++;
+                  part = 0;
+                }
+                const cursor = matched ? userEntries[userIndex] : undefined;
                 const text = contentText(recordField(message, "content"));
                 if (text.length === 0) return [];
                 const timestamp = recordNumber(message, "timestamp");
                 const at = Option.getOrElse(
                   DateTime.make(timestamp ?? Number.NaN),
-                  () => state.providerThread.createdAt,
+                  () => thread.createdAt,
                 );
+                const id = idAllocator.derive.messageFromProviderItem({
+                  driver: PI_PROVIDER,
+                  nativeItemId: cursor
+                    ? `${wantedNativeId}:entry:${cursor}:${part++}`
+                    : `${wantedNativeId}:snapshot-message:${index}`,
+                });
+                if (cursor) nativeCursorByMessage.set(id, cursor);
                 return [
                   {
-                    id: idAllocator.derive.messageFromProviderItem({
-                      driver: PI_PROVIDER,
-                      nativeItemId: `${wantedNativeId}:snapshot-message:${index}`,
-                    }),
+                    id,
                     threadId,
                     runId: null,
                     nodeId: null,
@@ -3950,7 +4008,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               },
             );
             return {
-              providerThread: state.providerThread,
+              providerThread: thread,
+              transcriptPath: wantedNativeId,
+              ...(matched ? { retainedHistoryIds: userEntries, nativeCursorByMessage } : {}),
               messages,
               runtimeRequests: [],
             };

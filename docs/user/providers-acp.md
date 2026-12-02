@@ -42,4 +42,4 @@ File reads and searches never wait for approval. Devin runs commands in T3 Code 
 
 ## Checkpoints
 
-Checkpoint rollback restores workspace files as usual. Because ACP agents cannot rewind their own conversation, the next turn starts a fresh session with the kept conversation history.
+ACP currently has no native conversation rewind request. T3 Code hides **Edit from here** for these agents.

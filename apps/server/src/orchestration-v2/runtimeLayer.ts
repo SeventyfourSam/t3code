@@ -1,3 +1,4 @@
+import * as NativeHistoryDeletion from "./NativeHistoryDeletion.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -114,6 +115,7 @@ const layerLegacyV1ThreadImporterProvided = LegacyV1ThreadImporter.layer.pipe(
 export const layerProjectService = ProjectService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      EffectOutbox.layer,
       ProjectStore.layer,
       ProjectionStore.layer,
       layerEventSink,
@@ -276,6 +278,7 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerAgentSessionScannerProvided,
+      ProjectionStore.layer,
       layerProjectService,
       layerOrchestratorProvided,
       layerEventSink,
@@ -376,6 +379,22 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
 );
 const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
   Layer.provide(
+    NativeHistoryDeletion.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+          ProjectStore.layer,
+          layerThreadManagementProvided,
+          IdAllocator.layer,
+          layerEventSink,
+          ThreadCommandExecutor.layer,
+          ProjectionStore.layer,
+          EffectOutbox.layer,
+        ),
+      ),
+    ),
+  ),
+  Layer.provide(
     Layer.mergeAll(
       layerRunFinalizationServiceProvided,
       layerCheckpointRollbackServiceProvided,
@@ -435,6 +454,7 @@ export const layer = Layer.mergeAll(
 );
 
 export const layerProduction = Layer.mergeAll(
+  EffectOutbox.layer,
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),

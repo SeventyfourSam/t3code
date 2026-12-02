@@ -5,6 +5,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -38,6 +40,16 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
+
+const decodePiSessionHeader = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.Literal("session"),
+      id: Schema.String.check(Schema.isUUID()),
+      cwd: Schema.String,
+    }),
+  ),
+);
 
 const decodePiSettings = Schema.decodeSync(PiSettings);
 
@@ -225,6 +237,55 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
               })),
             ),
       orchestrationAdapter,
+      deleteNativeHistory: Effect.fn("PiDriver.deleteNativeHistory")(
+        function* ({ cwd, nativeId }) {
+          const refuse = () =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: "Unverified Pi session transcript.",
+            });
+          if (
+            piUsageReader.kind !== "transcripts" ||
+            !pathService.isAbsolute(nativeId) ||
+            !nativeId.endsWith(".jsonl")
+          )
+            return yield* refuse();
+          const roots = yield* piUsageReader
+            .directories(
+              { config, environment: processEnv, instanceId, configured: true },
+              { awaitRefresh: false },
+            )
+            .pipe(Effect.provideService(Path.Path, pathService));
+          const target = pathService.resolve(nativeId);
+          const contained = roots.some(({ dir }) => {
+            const relative = pathService.relative(dir, target);
+            return relative && !relative.startsWith("..") && !pathService.isAbsolute(relative);
+          });
+          if (!contained) return yield* refuse();
+          if (!(yield* fileSystem.exists(target))) return;
+          if ((yield* fileSystem.realPath(target)) !== target) return yield* refuse();
+          const header = yield* fileSystem
+            .stream(target)
+            .pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+          if (Option.isNone(header)) return yield* refuse();
+          const decoded = yield* decodePiSessionHeader(header.value);
+          if (
+            pathService.relative(pathService.resolve(decoded.cwd), pathService.resolve(cwd)) !== ""
+          )
+            return yield* refuse();
+          yield* fileSystem.remove(target);
+        },
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: "Could not delete Pi session history.",
+              cause,
+            }),
+        ),
+      ),
       textGeneration,
     } satisfies ProviderInstance;
   }),

@@ -1464,10 +1464,14 @@ export default function ChatView(props: ChatViewProps) {
       activeThread?.modelSelection,
     ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
   const conversationProviderStatus =
-    providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
-    activeProviderStatus;
+    providerStatuses.find(
+      (status) =>
+        status.instanceId ===
+        (activeProviderThread?.providerInstanceId ?? activeRuntime?.providerInstanceId),
+    ) ?? activeProviderStatus;
   const supportsConversationRollback =
     canOperateThread &&
+    activeProviderThread?.driver !== "antigravity" &&
     conversationProviderStatus !== null &&
     conversationProviderStatus.supportsConversationRollback !== false;
   const phase = derivePhase(activeRuntime);
@@ -4331,6 +4335,7 @@ export default function ChatView(props: ChatViewProps) {
         taskFolderPath={activeThreadWorktreePath}
         projection={serverProjection}
         worktreePath={activeThread?.worktreePath ?? null}
+        allowConversationOnly={activeProviderThread?.driver !== "antigravity"}
         onConfirm={onConfirmRevertStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}

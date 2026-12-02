@@ -28,6 +28,7 @@ import {
 } from "@t3tools/provider-core/server/snapshotProbe";
 
 const MUSE_PRESENTATION = {
+  supportsConversationRollback: false,
   displayName: "Muse Code",
   showInteractionModeToggle: false,
   reportsContextWindow: true,

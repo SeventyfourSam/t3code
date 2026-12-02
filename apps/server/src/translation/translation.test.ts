@@ -24,6 +24,45 @@ const submit = (db: TranslationStore, id: string, at: number, translate = true) 
   });
 
 describe("translation queue", () => {
+  it("purges rewound sources, translated edits and summaries without reviving an active job", () => {
+    const db = new TranslationStore(":memory:");
+    try {
+      for (let at = 1; at <= 24; at++)
+        db.observe({
+          thread: "thread",
+          id: String(at),
+          at,
+          original: "answer " + at,
+          role: "assistant",
+          translate: true,
+        });
+      db.checkpoint("thread");
+      const edit = db.enqueue({
+        thread: "thread",
+        id: "edit",
+        command: "edit",
+        at: 25,
+        source: "original edit",
+        request: JSON.stringify({ targetId: "24" }),
+        translate: true,
+      });
+      expect(db.setWorking(edit)).toBe(true);
+      expect(
+        db
+          .removeHistory("thread", ["24"])
+          .map((j) => j.id)
+          .sort(),
+      ).toEqual(["24", "edit", "~memory:24"]);
+      expect(db.finish(edit, "late", 30)).toBe(false);
+      expect(db.get("thread", "23")).toBeDefined();
+      db.setEnabled("thread", false);
+      db.removeHistory("thread");
+      expect(db.threadIds()).toEqual([]);
+      expect(db.enabled("thread")).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
   it("keeps pre-upgrade jobs and mixed-provider memory out of Claude history", () => {
     using dir = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "t3-translation-"));
     const file = NodePath.join(dir.path, "translations.sqlite3");

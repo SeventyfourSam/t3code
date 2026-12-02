@@ -6,6 +6,7 @@ import {
   isClaudeTranslationInstance,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2TurnItem,
+  type RunId,
   ThreadId,
   type ThreadTranslationControl,
   type ThreadTranslationObserveInput,
@@ -24,6 +25,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -299,13 +301,60 @@ const make = Effect.gen(function* () {
   );
 
   const settle = Effect.fn("ThreadTranslation.settle")(function* (
-    job: TranslationJob,
+    job: Pick<TranslationJob, "command">,
     result: Exit.Exit<DeliveryResult, ThreadTranslationError>,
   ) {
     const deferred = job.command === null ? undefined : waiting.get(job.command);
     if (deferred !== undefined) {
       waiting.delete(job.command!);
       yield* Deferred.done(deferred, result);
+    }
+  });
+
+  const removeHistory = Effect.fn("ThreadTranslation.removeHistory")(function* (
+    db: TranslationStore,
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId>,
+  ) {
+    const records =
+      runIds === undefined
+        ? undefined
+        : yield* threads.getThreadRecords(threadId, ["messages", "turnItems"], {
+            messageRunIds: runIds,
+            turnItemRunIds: runIds,
+          });
+    const ids = records && [...records.messages, ...records.turnItems].map((item) => item.id);
+    for (const job of db.removeHistory(threadId, ids)) {
+      active.get(jobKey(threadId, job.id))?.abort();
+      if (job.delivery === "pending" && job.request !== null) {
+        yield* AttachmentClaims.releaseClaimedAttachments(
+          decodeRequest(job.request).claimedPaths ?? [],
+        ).pipe(Effect.provide(intakeContext));
+      }
+      yield* settle(job, Exit.fail(fail("The conversation history was removed.")));
+    }
+    yield* notify(threadId);
+    yield* PubSub.publish(remoteChanges, threadId);
+  });
+
+  const reconcileHistory = Effect.fn("ThreadTranslation.reconcileHistory")(function* () {
+    const { store: db } = yield* open();
+    for (const key of db.threadIds()) {
+      const threadId = ThreadId.make(key);
+      // A launch blocked on its first translation has no T3 thread yet.
+      const records = yield* threads
+        .getThreadRecords(threadId, ["runs"], {
+          runStatuses: ["rolled_back"],
+        })
+        .pipe(Effect.option);
+      if (records._tag === "None") continue;
+      if (records.value.thread.deletedAt !== null) yield* removeHistory(db, threadId);
+      else if (records.value.runs.length > 0)
+        yield* removeHistory(
+          db,
+          threadId,
+          records.value.runs.map((run) => run.id),
+        );
     }
   });
 
@@ -430,8 +479,29 @@ const make = Effect.gen(function* () {
         }
       }).pipe(Effect.catch(() => Effect.sleep("1 second"))),
     );
-  yield* forkParked(work(true, outboundWake));
-  yield* forkParked(work(false, readWake));
+  yield* forkParked(
+    threads.streamDomainEvents.pipe(
+      Stream.runForEach((event) => {
+        if (!store) return Effect.void;
+        if (event.type === "thread.deleted") return removeHistory(store, event.threadId);
+        if (event.type === "run.updated" && event.payload.status === "rolled_back")
+          return removeHistory(store, event.threadId, [event.payload.id]);
+        return Effect.void;
+      }),
+      Effect.tapError((cause) =>
+        Effect.logWarning("Translation history subscription failed", { cause }),
+      ),
+      Effect.retry({ schedule: Schedule.spaced("1 second") }),
+    ),
+  );
+  yield* forkParked(
+    reconcileHistory().pipe(
+      Effect.retry({ schedule: Schedule.spaced("1 second") }),
+      Effect.andThen(
+        Effect.all([work(true, outboundWake), work(false, readWake)], { concurrency: 2 }),
+      ),
+    ),
+  );
 
   const prepare = Effect.fn("ThreadTranslation.prepare")(
     function* (request: DeliveryRequest) {
@@ -485,9 +555,14 @@ const make = Effect.gen(function* () {
     const records = yield* threads
       .getThreadRecords(threadId, ["runs"], { runIds })
       .pipe(Effect.mapError(() => fail("Could not read the message providers.")));
+    if (records.thread.deletedAt != null) return;
     const claudeRuns = new Set(
       records.runs
-        .filter((run) => isClaudeTranslationInstance(providerInstances, run.providerInstanceId))
+        .filter(
+          (run) =>
+            run.status !== "rolled_back" &&
+            isClaudeTranslationInstance(providerInstances, run.providerInstanceId),
+        )
         .map((run) => run.id),
     );
     for (const message of messages) {
