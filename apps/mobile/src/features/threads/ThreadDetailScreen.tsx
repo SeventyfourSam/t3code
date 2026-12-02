@@ -1888,6 +1888,13 @@ function ThreadDetailBody(
                   </ComposerPanels>
                 </View>
 
+                {!isProviderSubagent ? (
+                  <ThreadTranslationControls
+                    environmentId={props.environmentId}
+                    threadId={props.selectedThread.id}
+                  />
+                ) : null}
+
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
                   {isProviderSubagent ? (
                     <View
@@ -1930,100 +1937,92 @@ function ThreadDetailBody(
                       />
                     </View>
                   ) : (
-                    <>
-                      <ThreadTranslationControls
-                        environmentId={props.environmentId}
-                        threadId={props.selectedThread.id}
-                      />
-                      <ThreadComposer
-                        metricsThreadRef={props.selectedThreadDetailRef}
-                        isDraft={Boolean(props.draftMode)}
-                        canOperateThread={props.canOperateThread}
-                        reportedModelSelection={reportedModelSelection}
-                        editorRef={composerEditorRef}
-                        placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
-                              ? gt("Send feedback to decline this request")
-                              : gt("Send a message to decline and redirect the agent")
-                            : gt("Ask anything")
-                        }
-                        contentMaxWidth={contentMaxWidth}
-                        draftControls={props.draftMode?.controls(draftViewportHeight)}
-                        connectionState={props.connectionStateLabel}
-                        environmentLabel={props.environmentLabel}
-                        selectedThread={props.selectedThread}
-                        compactBeforeSend={props.compactBeforeSend ?? null}
-                        hasCompactableConversation={
-                          hasCompactableConversation && !props.isCompacting
-                        }
-                        {...(freshSessionAvailable
-                          ? {
-                              onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
+                    <ThreadComposer
+                      metricsThreadRef={props.selectedThreadDetailRef}
+                      isDraft={Boolean(props.draftMode)}
+                      canOperateThread={props.canOperateThread}
+                      reportedModelSelection={reportedModelSelection}
+                      editorRef={composerEditorRef}
+                      placeholder={
+                        props.activePendingApproval
+                          ? props.activePendingApproval.supportsFeedback
+                            ? gt("Send feedback to decline this request")
+                            : gt("Send a message to decline and redirect the agent")
+                          : gt("Ask anything")
+                      }
+                      contentMaxWidth={contentMaxWidth}
+                      draftControls={props.draftMode?.controls(draftViewportHeight)}
+                      connectionState={props.connectionStateLabel}
+                      environmentLabel={props.environmentLabel}
+                      selectedThread={props.selectedThread}
+                      compactBeforeSend={props.compactBeforeSend ?? null}
+                      hasCompactableConversation={hasCompactableConversation && !props.isCompacting}
+                      {...(freshSessionAvailable
+                        ? {
+                            onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
+                          }
+                        : {})}
+                      offersSideChat={
+                        props.offersSideChat &&
+                        !props.draftMode &&
+                        props.canOperateThread &&
+                        props.queuedRunEdit === null &&
+                        props.activePendingApproval === null &&
+                        props.activePendingUserInput === null
+                      }
+                      serverConfig={props.serverConfig}
+                      queueCount={props.selectedThreadQueueCount}
+                      activeThreadBusy={props.activeThreadBusy}
+                      redirectsApproval={
+                        props.activePendingApprovals.length > 0 &&
+                        props.activePendingUserInput === null
+                      }
+                      canStopThread={props.canStopThread}
+                      environmentId={props.environmentId}
+                      projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
+                      // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
+                      sendBlockedReason={
+                        props.draftMode
+                          ? props.draftMode.sendBlockedReason
+                          : props.creationState?.kind === "preparing" &&
+                              !props.creationState.serverOwned
+                            ? gt("Starting the task…")
+                            : null
+                      }
+                      interactionLocked={props.draftMode?.interactionLocked}
+                      draftKey={props.composerDraftKey ?? undefined}
+                      followUpBehavior={
+                        props.activePendingApprovals.length > 0 &&
+                        props.activePendingUserInput === null
+                          ? "steer"
+                          : props.followUpBehavior
+                      }
+                      canSteerActiveTurn={props.canSteerActiveTurn}
+                      hidden={composerSlotHidden}
+                      queuedEdit={
+                        props.queuedRunEdit === null
+                          ? null
+                          : {
+                              existingAttachments: props.queuedRunEdit.existingAttachments,
+                              saving: props.isSavingQueuedEdit,
+                              onRemoveExistingAttachment: props.onRemoveQueuedEditAttachment,
                             }
-                          : {})}
-                        offersSideChat={
-                          props.offersSideChat &&
-                          !props.draftMode &&
-                          props.canOperateThread &&
-                          props.queuedRunEdit === null &&
-                          props.activePendingApproval === null &&
-                          props.activePendingUserInput === null
-                        }
-                        serverConfig={props.serverConfig}
-                        queueCount={props.selectedThreadQueueCount}
-                        activeThreadBusy={props.activeThreadBusy}
-                        redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                        }
-                        canStopThread={props.canStopThread}
-                        environmentId={props.environmentId}
-                        projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
-                        // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
-                        sendBlockedReason={
-                          props.draftMode
-                            ? props.draftMode.sendBlockedReason
-                            : props.creationState?.kind === "preparing" &&
-                                !props.creationState.serverOwned
-                              ? gt("Starting the task…")
-                              : null
-                        }
-                        interactionLocked={props.draftMode?.interactionLocked}
-                        draftKey={props.composerDraftKey ?? undefined}
-                        followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                            ? "steer"
-                            : props.followUpBehavior
-                        }
-                        canSteerActiveTurn={props.canSteerActiveTurn}
-                        hidden={composerSlotHidden}
-                        queuedEdit={
-                          props.queuedRunEdit === null
-                            ? null
-                            : {
-                                existingAttachments: props.queuedRunEdit.existingAttachments,
-                                saving: props.isSavingQueuedEdit,
-                                onRemoveExistingAttachment: props.onRemoveQueuedEditAttachment,
-                              }
-                        }
-                        bottomInset={composerBottomInset}
-                        onChangeDraftMessage={props.onChangeDraftMessage}
-                        onPickDraftMedia={props.onPickDraftMedia}
-                        onPickDraftFiles={props.onPickDraftFiles}
-                        onNativePasteImages={props.onNativePasteImages}
-                        onNativePasteText={props.onNativePasteText}
-                        onRemoveDraftImage={props.onRemoveDraftImage}
-                        onStopThread={props.onStopThread}
-                        onResumeQueue={props.onResumeQueue}
-                        onSendMessage={handleSendMessage}
-                        onShowUsageLimits={showUsageLimits}
-                        canSwitchProvider={props.canSwitchThreadProvider}
-                        onHeightChange={handleComposerHeightChange}
-                        onEditorFocusChange={handleOwnedInputFocusChange}
-                      />
-                    </>
+                      }
+                      bottomInset={composerBottomInset}
+                      onChangeDraftMessage={props.onChangeDraftMessage}
+                      onPickDraftMedia={props.onPickDraftMedia}
+                      onPickDraftFiles={props.onPickDraftFiles}
+                      onNativePasteImages={props.onNativePasteImages}
+                      onNativePasteText={props.onNativePasteText}
+                      onRemoveDraftImage={props.onRemoveDraftImage}
+                      onStopThread={props.onStopThread}
+                      onResumeQueue={props.onResumeQueue}
+                      onSendMessage={handleSendMessage}
+                      onShowUsageLimits={showUsageLimits}
+                      canSwitchProvider={props.canSwitchThreadProvider}
+                      onHeightChange={handleComposerHeightChange}
+                      onEditorFocusChange={handleOwnedInputFocusChange}
+                    />
                   )}
                 </View>
               </View>

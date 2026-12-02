@@ -14,6 +14,7 @@ import { cn } from "~/lib/utils";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
+import { useTranslatedUserInputQuestions } from "./ThreadTranslation";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -95,8 +96,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     optionValue: string;
   } | null>(null);
   const [collapsedQuestionId, setCollapsedQuestionId] = useState<string | null>(null);
+  const translated = useTranslatedUserInputQuestions(threadRef, prompt.itemId, prompt.questions);
   // Keep question identity stable for its shortcut listener.
-  const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
+  const progress = derivePendingUserInputProgress(translated.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
   const customAnswerActive = progress.customAnswer.trim().length > 0;
   // Read before later hooks to preserve the question's compiler cache.
@@ -185,7 +187,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   }
 
   const promptDirection = markdownProseDirection(
-    prompt.questions
+    translated.questions
       .flatMap((question) => [
         question.header,
         question.question,
@@ -236,9 +238,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           ) : null}
         </ComposerBanner.Content>
         <ComposerBanner.Actions className="gap-0">
-          {prompt.questions.length > 1 ? (
+          {translated.action}
+          {translated.questions.length > 1 ? (
             <ComposerBanner.Count>
-              {questionIndex + 1}/{prompt.questions.length}
+              {questionIndex + 1}/{translated.questions.length}
             </ComposerBanner.Count>
           ) : null}
           <ComposerBanner.ToggleIcon expanded={!isCollapsed} />

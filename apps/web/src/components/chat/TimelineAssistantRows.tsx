@@ -1,5 +1,5 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts";
+import { MessageId, TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
@@ -353,17 +353,25 @@ export function ProposedPlanTimelineRow({
   row: Extract<TimelineRow, { kind: "proposed-plan" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const translation = useTranslatedText(
+    ctx.turnItemSource ? null : ctx.threadRef,
+    { itemId: TurnItemId.make(row.id) },
+    row.proposedPlan.planMarkdown,
+  );
 
   return (
     <div className="min-w-0 px-1 py-0.5">
       <ProposedPlanCard
-        planMarkdown={row.proposedPlan.planMarkdown}
+        planMarkdown={translation.text}
         environmentId={ctx.activeThreadEnvironmentId}
         threadRef={ctx.threadRef ?? undefined}
         cwd={ctx.markdownCwd}
         workspaceRoot={ctx.workspaceRoot}
         findActive={ctx.findActive}
       />
+      {translation.action ? (
+        <div className="mt-1 flex justify-end">{translation.action}</div>
+      ) : null}
     </div>
   );
 }

@@ -54,6 +54,7 @@ import {
   type GitActionProgressEvent,
   type GitManagerServiceError,
   type MessageId,
+  runtimeRequestAnswerTranslationId,
   type AcpRegistryDeleteSessionInput,
   type AcpRegistryDisableProviderInput,
   type AcpRegistryListProvidersInput,
@@ -2060,12 +2061,27 @@ export const layerWsRpc = (
           creationSource: "creationSource" in command ? command.creationSource : "web",
         });
         const managesProviders = currentSession.scopes.includes(AuthProvidersManageScope);
-        if (incoming.type === "thread.stop") yield* translation.cancelPending(incoming.threadId);
-        if (incoming.type === "message.dispatch" || incoming.type === "queued-run.edit") {
+        if (incoming.type === "thread.stop" || incoming.type === "run.interrupt")
+          yield* translation.cancelPending(incoming.threadId);
+        if (incoming.type === "thread.user-input.dismiss") {
+          yield* translation.cancelPending(
+            incoming.threadId,
+            runtimeRequestAnswerTranslationId(incoming.requestId),
+          );
+        }
+        if (
+          incoming.type === "message.dispatch" ||
+          incoming.type === "queued-run.edit" ||
+          incoming.type === "runtime-request.respond" ||
+          (incoming.type === "thread.create" && incoming.initialMessage !== undefined) ||
+          (incoming.type === "thread.metadata.update" && incoming.continuation !== undefined)
+        ) {
           const translated = yield* translation.dispatch(incoming, managesProviders);
           if (translated !== undefined) return translated;
-          const { manualComposer: _manual, ...message } = incoming;
-          return yield* ThreadMessageIntake.dispatchCommand(message, { managesProviders });
+          if (incoming.type === "message.dispatch" || incoming.type === "queued-run.edit") {
+            const { manualComposer: _manual, ...message } = incoming;
+            return yield* ThreadMessageIntake.dispatchCommand(message, { managesProviders });
+          }
         }
         return yield* ThreadMessageIntake.dispatchCommand(incoming, { managesProviders });
       });

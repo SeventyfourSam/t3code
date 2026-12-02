@@ -35,7 +35,7 @@ import {
 } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { TurnItemId } from "@t3tools/contracts";
-import { useTranslatedText } from "./ThreadTranslation";
+import { useTranslatedQuestionAnswer, useTranslatedText } from "./ThreadTranslation";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { workGroupImageGallery } from "./markdownImageGallery";
@@ -735,7 +735,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </WorkLogDetails>
       ) : null}
       {expanded && workEntry.questionAnswer ? (
-        <QuestionAnswerHistory answer={workEntry.questionAnswer} />
+        <QuestionAnswerHistory
+          answer={workEntry.questionAnswer}
+          itemId={workEntry.projectedItem?.item.id}
+        />
       ) : null}
       {expanded && isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
       {expanded &&
@@ -781,11 +784,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 
 function QuestionAnswerHistory({
   answer,
+  itemId,
 }: {
   answer: import("@t3tools/contracts").UserInputAttachmentAnswerPayload;
+  itemId: TurnItemId | undefined;
 }) {
-  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
-  const attachments = Object.values(answer.attachmentsByQuestionId).flat();
+  const { activeThreadEnvironmentId, threadRef, turnItemSource } = use(TimelineRowCtx);
+  const translated = useTranslatedQuestionAnswer(turnItemSource ? null : threadRef, itemId, answer);
+  const shown = translated.answer;
+  const attachments = Object.values(shown.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
     attachmentId: attachment.id,
@@ -795,24 +802,24 @@ function QuestionAnswerHistory({
     <div className="ms-7 mt-2 space-y-2" onClick={stopRowToggle}>
       {[
         ...new Set([
-          ...Object.keys(answer.questionTextById ?? {}),
-          ...Object.keys(answer.answers),
-          ...Object.keys(answer.attachmentsByQuestionId),
+          ...Object.keys(shown.questionTextById ?? {}),
+          ...Object.keys(shown.answers),
+          ...Object.keys(shown.attachmentsByQuestionId),
         ]),
       ].map((questionId) => (
         <div key={questionId} className="space-y-1">
-          {answer.questionTextById?.[questionId] ? (
+          {shown.questionTextById?.[questionId] ? (
             <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-              {answer.questionTextById[questionId]}
+              {shown.questionTextById[questionId]}
             </p>
           ) : null}
-          {getQuestionAnswerText(answer.answers[questionId]) ? (
+          {getQuestionAnswerText(shown.answers[questionId]) ? (
             <p className="ms-3 whitespace-pre-wrap text-sm text-muted-foreground">
-              {getQuestionAnswerText(answer.answers[questionId])}
+              {getQuestionAnswerText(shown.answers[questionId])}
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            {(answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => {
+            {(shown.attachmentsByQuestionId[questionId] ?? []).map((attachment) => {
               const url = urls[attachments.indexOf(attachment)];
               return (
                 <a
@@ -837,6 +844,7 @@ function QuestionAnswerHistory({
           </div>
         </div>
       ))}
+      {translated.action}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import type {
   ProviderApprovalDecision,
   ProviderRequestKind,
   RuntimeRequestId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
@@ -338,6 +339,7 @@ export interface ThreadUserInputQuestion extends Omit<
 }
 
 export interface ThreadPendingUserInput {
+  readonly itemId?: TurnItemId;
   readonly requestId: RuntimeRequestId;
   readonly createdAt: string;
   readonly questions: ReadonlyArray<ThreadUserInputQuestion>;
@@ -507,6 +509,7 @@ export function derivePendingThreadRequests(
       );
       if (item === undefined || item.type !== "user_input_request") continue;
       userInputs.push({
+        itemId: item.id,
         requestId: request.id,
         createdAt: DateTime.formatIso(request.createdAt),
         questions: item.questions.map((question) => ({

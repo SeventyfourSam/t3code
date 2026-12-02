@@ -37,6 +37,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "../../lib/threadActivity";
+import { useTranslatedUserInputQuestions } from "./ThreadTranslation";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -123,12 +124,18 @@ function QuestionText(props: {
 
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
-  const questionCount = props.pendingUserInput.questions.length;
+  const translated = useTranslatedUserInputQuestions(
+    { environmentId: props.environmentId, threadId: props.threadId },
+    props.pendingUserInput.itemId,
+    props.pendingUserInput.questions,
+  );
+  const questions = translated.questions;
+  const questionCount = questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
   const setDirection = markdownProseDirection(
-    props.pendingUserInput.questions
+    questions
       .flatMap((question) => [
         question.header,
         question.question,
@@ -264,6 +271,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             />
           </View>
         </Pressable>
+        {translated.action}
         {stopButton}
       </View>
       <ScrollView
@@ -283,7 +291,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             </T>
           </Text>
         ) : null}
-        {props.pendingUserInput.questions.map((question) => {
+        {questions.map((question) => {
           const draft = props.drafts[question.id];
           return (
             <View key={question.id} className="gap-2 pt-1">

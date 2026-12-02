@@ -518,12 +518,26 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
   const plan = props.activities[0]?.projectedItem.item;
   if (plan?.type === "proposed_plan") {
     return (
-      <ProposedPlanCard
+      <TranslatedThreadText
+        key={plan.id}
         environmentId={props.environmentId}
-        workspaceRoot={props.workspaceRoot}
-        markdown={plan.markdown}
-        renderMarkdown={props.renderReasoning}
-      />
+        threadId={plan.threadId}
+        itemId={plan.id}
+        original={plan.markdown}
+        streaming={plan.streaming}
+      >
+        {(text, _showingTranslation, action) => (
+          <>
+            <ProposedPlanCard
+              environmentId={props.environmentId}
+              workspaceRoot={props.workspaceRoot}
+              markdown={text}
+              renderMarkdown={props.renderReasoning}
+            />
+            {action}
+          </>
+        )}
+      </TranslatedThreadText>
     );
   }
 
@@ -1298,6 +1312,8 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           {row.workEntry.questionAnswer ? (
             <QuestionAnswerHistory
               environmentId={props.environmentId}
+              threadId={shownItem.threadId}
+              itemId={shownItem.id}
               answer={row.workEntry.questionAnswer}
             />
           ) : null}

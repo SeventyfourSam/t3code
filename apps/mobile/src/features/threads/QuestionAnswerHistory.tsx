@@ -1,5 +1,7 @@
 import type {
   EnvironmentId,
+  ThreadId,
+  TurnItemId,
   UserInputAttachmentAnswerPayload,
   UserInputAttachments,
 } from "@t3tools/contracts";
@@ -10,6 +12,7 @@ import { getQuestionAnswerText } from "@t3tools/client-runtime/work-log/user-inp
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
+import { useTranslatedQuestionAnswer } from "./ThreadTranslation";
 
 function AnswerFile(props: {
   environmentId: EnvironmentId;
@@ -42,29 +45,37 @@ function AnswerFile(props: {
 
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
+  threadId?: ThreadId;
+  itemId?: TurnItemId;
   answer: UserInputAttachmentAnswerPayload;
 }) {
+  const translated = useTranslatedQuestionAnswer(
+    props.threadId ? { environmentId: props.environmentId, threadId: props.threadId } : null,
+    props.itemId,
+    props.answer,
+  );
+  const shown = translated.answer;
   return (
     <View className="gap-2">
       {[
         ...new Set([
-          ...Object.keys(props.answer.questionTextById ?? {}),
-          ...Object.keys(props.answer.answers),
-          ...Object.keys(props.answer.attachmentsByQuestionId),
+          ...Object.keys(shown.questionTextById ?? {}),
+          ...Object.keys(shown.answers),
+          ...Object.keys(shown.attachmentsByQuestionId),
         ]),
       ].map((questionId) => (
         <View key={questionId} className="gap-1">
-          {props.answer.questionTextById?.[questionId] ? (
+          {shown.questionTextById?.[questionId] ? (
             <Text className="text-sm text-foreground-muted">
-              {props.answer.questionTextById[questionId]}
+              {shown.questionTextById[questionId]}
             </Text>
           ) : null}
-          {getQuestionAnswerText(props.answer.answers[questionId]) ? (
+          {getQuestionAnswerText(shown.answers[questionId]) ? (
             <Text className="ml-3 text-sm text-foreground-muted">
-              {getQuestionAnswerText(props.answer.answers[questionId])}
+              {getQuestionAnswerText(shown.answers[questionId])}
             </Text>
           ) : null}
-          {(props.answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => (
+          {(shown.attachmentsByQuestionId[questionId] ?? []).map((attachment) => (
             <AnswerFile
               key={attachment.id}
               environmentId={props.environmentId}
@@ -73,6 +84,7 @@ export function QuestionAnswerHistory(props: {
           ))}
         </View>
       ))}
+      {translated.action}
     </View>
   );
 }

@@ -14,6 +14,7 @@ export interface TranslationJob {
   readonly original: string;
   readonly hash: string;
   readonly text: string | null;
+  readonly payload: string | null;
   readonly request: string | null;
   readonly command: string | null;
   readonly status: Status;
@@ -46,15 +47,14 @@ export class TranslationStore {
       UPDATE translation_jobs SET delivery='pending',revision=revision+1 WHERE delivery='dispatching';
     `);
     // Older jobs and summaries can contain other providers, including in mixed threads.
-    if (
-      !this.database
-        .prepare("PRAGMA table_info(translation_jobs)")
-        .all()
-        .some((column) => column.name === "claude_scope")
-    ) {
+    const columns = this.database.prepare("PRAGMA table_info(translation_jobs)").all();
+    if (!columns.some((column) => column.name === "claude_scope")) {
       this.database.exec(
         "ALTER TABLE translation_jobs ADD COLUMN claude_scope INTEGER NOT NULL DEFAULT 0",
       );
+    }
+    if (!columns.some((column) => column.name === "payload")) {
+      this.database.exec("ALTER TABLE translation_jobs ADD COLUMN payload TEXT");
     }
     this.database.exec(`
       UPDATE translation_jobs SET status='retrying',retry_at=0,revision=revision+1
@@ -158,6 +158,8 @@ export class TranslationStore {
     readonly thread: string;
     readonly id: string;
     readonly source: string;
+    readonly hash?: string;
+    readonly payload?: string | null;
     readonly command: string;
     readonly request: string;
     readonly translate: boolean;
@@ -165,11 +167,12 @@ export class TranslationStore {
   }) {
     this.database
       .prepare(`
-      INSERT INTO translation_jobs(thread,id,role,at,original,hash,text,request,command,status,delivery,claude_scope)
-      VALUES(?,?,'user',?,?,?,?,?,?,?,'pending',1)
+      INSERT INTO translation_jobs(thread,id,role,at,original,hash,text,payload,request,command,status,delivery,claude_scope)
+      VALUES(?,?,'user',?,?,?,?,?,?,?,?,'pending',1)
       ON CONFLICT(thread,id) DO UPDATE SET
         original=excluded.original, hash=excluded.hash, at=excluded.at, text=excluded.text,
-        request=excluded.request, command=excluded.command, status=excluded.status, delivery='pending', claude_scope=1,
+        payload=excluded.payload, request=excluded.request, command=excluded.command,
+        status=excluded.status, delivery='pending', claude_scope=1,
         attempts=0, retry_at=0, revision=translation_jobs.revision+1
       WHERE translation_jobs.status='cancelled' OR translation_jobs.delivery='rejected'
     `)
@@ -178,8 +181,9 @@ export class TranslationStore {
         input.id,
         input.at,
         input.source,
-        sourceHash(input.source),
+        input.hash ?? sourceHash(input.source),
         input.translate ? null : input.source,
+        input.payload ?? null,
         input.request,
         input.command,
         input.translate ? "queued" : "ready",
@@ -192,16 +196,18 @@ export class TranslationStore {
     readonly id: string;
     readonly role: TranslationReference["role"];
     readonly original: string;
+    readonly hash?: string;
+    readonly payload?: string | null;
     readonly at: number;
     readonly translate: boolean;
   }) {
     const result = this.database
       .prepare(`
-      INSERT INTO translation_jobs(thread,id,role,at,original,hash,status,claude_scope)
-      VALUES(?,?,?,?,?,?,?,1)
+      INSERT INTO translation_jobs(thread,id,role,at,original,hash,payload,status,claude_scope)
+      VALUES(?,?,?,?,?,?,?,?,1)
       ON CONFLICT(thread,id) DO UPDATE SET
         original=excluded.original, hash=excluded.hash, at=excluded.at, status=excluded.status,
-        text=NULL, claude_scope=1, attempts=0, retry_at=0, revision=translation_jobs.revision+1
+        text=NULL, payload=excluded.payload, claude_scope=1, attempts=0, retry_at=0, revision=translation_jobs.revision+1
       WHERE translation_jobs.delivery IS NULL AND (
         translation_jobs.claude_scope=0 OR translation_jobs.hash<>excluded.hash OR
         (excluded.status='queued' AND translation_jobs.status='ready' AND translation_jobs.text IS NULL)
@@ -213,7 +219,8 @@ export class TranslationStore {
         input.role,
         input.at,
         input.original,
-        sourceHash(input.original),
+        input.hash ?? sourceHash(input.original),
+        input.payload ?? null,
         input.translate ? "queued" : "ready",
       );
     return result.changes !== 0;
@@ -251,16 +258,18 @@ export class TranslationStore {
     );
   }
 
-  finish(job: TranslationJob, text: string | null, now: number) {
+  finish(job: TranslationJob, text: string | null, now: number, payload?: string | null) {
     return (
       this.database
         .prepare(`
-      UPDATE translation_jobs SET status=?,text=?,retry_at=?,attempts=attempts+?,revision=revision+1
+      UPDATE translation_jobs SET status=?,text=?,payload=CASE WHEN ? IS NOT NULL THEN COALESCE(?,payload) ELSE payload END,retry_at=?,attempts=attempts+?,revision=revision+1
       WHERE thread=? AND id=? AND revision=? AND status='working'
     `)
         .run(
           text !== null ? "ready" : "retrying",
           text,
+          text,
+          payload ?? null,
           text === null ? now + 1000 : 0,
           text === null ? 1 : 0,
           job.thread,
@@ -294,7 +303,7 @@ export class TranslationStore {
     return (
       this.database
         .prepare(`
-      UPDATE translation_jobs SET status='cancelled',delivery=NULL,request=NULL,
+      UPDATE translation_jobs SET status='cancelled',delivery=NULL,request=NULL,payload=NULL,
         retry_at=0,revision=revision+1
       WHERE thread=? AND id=? AND delivery='pending'
     `)
@@ -397,6 +406,7 @@ export class TranslationStore {
         ? { original: job.original }
         : {}),
       ...(job.text !== null && job.text !== job.original ? { text: job.text } : {}),
+      ...(job.status !== "cancelled" && job.payload !== null ? { payload: job.payload } : {}),
       ...(job.status === "retrying" ? { retryAt: job.retry_at } : {}),
     }));
   }

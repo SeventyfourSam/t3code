@@ -1,6 +1,57 @@
 import * as Schema from "effect/Schema";
 import { MessageId, ThreadId, TurnItemId } from "./baseSchemas.ts";
 
+export function runtimeRequestAnswerTranslationId(requestId: string): MessageId {
+  return MessageId.make(`runtime-request:${requestId}`);
+}
+
+export function approvalFeedbackTranslationId(requestId: string): MessageId {
+  return MessageId.make(`approval-feedback:${requestId}`);
+}
+
+export interface TranslatedUserInputOption {
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface TranslatedUserInputQuestion {
+  readonly header: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<TranslatedUserInputOption>;
+}
+
+export type TranslatedUserInputAnswerValue = string | ReadonlyArray<string>;
+
+export type ThreadTranslationPayload =
+  | {
+      readonly kind: "user_input_questions";
+      readonly original: Readonly<Record<string, TranslatedUserInputQuestion>>;
+      readonly translated?: Readonly<Record<string, TranslatedUserInputQuestion>>;
+    }
+  | {
+      readonly kind: "user_input_answers";
+      readonly original: Readonly<Record<string, TranslatedUserInputAnswerValue>>;
+      readonly translated?: Readonly<Record<string, TranslatedUserInputAnswerValue>>;
+      readonly feedbackOriginal?: string;
+      readonly feedbackTranslated?: string;
+    };
+
+export function parseThreadTranslationPayload(
+  raw: string | null | undefined,
+): ThreadTranslationPayload | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || !("kind" in parsed)) return undefined;
+    if (parsed.kind === "user_input_questions" || parsed.kind === "user_input_answers") {
+      return parsed as ThreadTranslationPayload;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function isClaudeTranslationInstance(
   instances: Readonly<Record<string, { readonly driver: string }>>,
   instanceId: string,
@@ -22,6 +73,7 @@ export const ThreadTranslationEntry = Schema.Struct({
   delivery: Schema.NullOr(Schema.Literals(["pending", "dispatching", "sent", "rejected"])),
   original: Schema.optionalKey(Schema.String),
   text: Schema.optionalKey(Schema.String),
+  payload: Schema.optionalKey(Schema.String),
   retryAt: Schema.optionalKey(Schema.Number),
   revision: Schema.Number,
 });
