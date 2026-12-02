@@ -1,6 +1,7 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   AntigravitySettings,
+  defaultInstanceIdForDriver,
   ProviderDriverKind,
   ProviderSetupError,
   RuntimeMode,
@@ -170,8 +171,9 @@ export const AntigravityDriver: ProviderDriver<
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
     const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
+    const platform = yield* HostProcess.Platform;
     const userHome = resolveAntigravityUserHome(
-      yield* HostProcess.Platform,
+      platform,
       processEnvironment,
       yield* HostProcess.HomeDirectory,
     );
@@ -612,6 +614,39 @@ export const AntigravityDriver: ProviderDriver<
       "antigravity-acp",
       "antigravity-oauth-token",
     );
+    // ACP and print mode share the macOS keychain, but use separate file logins.
+    // A named instance must never borrow the default account's limits.
+    const readKeyringQuota =
+      platform === "darwin" && instanceId === defaultInstanceIdForDriver(DRIVER)
+        ? Effect.gen(function* () {
+            const cliLogin = path.join(
+              userHome,
+              ".gemini",
+              "antigravity-cli",
+              "antigravity-oauth-token",
+            );
+            if (yield* fileSystem.exists(cliLogin)) return undefined;
+            const cwd = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: "t3-antigravity-quota-",
+            });
+            const { spawn } = yield* prepareSpawn(cwd, processEnvironment);
+            const result = yield* spawnAndCollect(
+              spawn.command,
+              ChildProcess.make(spawn.command, ["-p", "/usage", "--output-format", "json"], {
+                cwd,
+                env: spawn.env,
+                extendEnv: false,
+              }),
+              { maxStdoutBytes: 65536 },
+            );
+            return result.code === 0 ? result.stdout : undefined;
+          }).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.scoped,
+            Effect.timeout("30 seconds"),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
       stampIdentity: classifyModels,
@@ -635,7 +670,12 @@ export const AntigravityDriver: ProviderDriver<
                   )
                   .pipe(Effect.provideService(Scope.Scope, processScope));
               }).pipe(Effect.scoped, Effect.timeout("40 seconds"), Effect.ignore);
-              return yield* readAntigravityQuota(quotaCredentialPath, renew, quotaVersion);
+              return yield* readAntigravityQuota(
+                quotaCredentialPath,
+                renew,
+                quotaVersion,
+                readKeyringQuota,
+              );
             }).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provide(FetchHttpClient.layer),

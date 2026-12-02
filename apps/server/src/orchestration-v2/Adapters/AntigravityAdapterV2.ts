@@ -39,7 +39,10 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  readAntigravityLatestStepTokenUsage,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravitySwarmAddChildSessionId,
@@ -341,6 +344,14 @@ export function makeAntigravityAcpAdapterFlavor(
           },
           watchPromptOutcome: (sessionId: string) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId),
+          readLiveTokenUsage: ({ sessionId, contextUsage, minTimestampMs, updatedAt }) =>
+            readAntigravityLatestStepTokenUsage({
+              profileDirectory,
+              sessionId,
+              contextUsage,
+              minTimestampMs,
+              updatedAt,
+            }),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,

@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -766,6 +767,13 @@ export interface AcpAdapterV2Flavor {
   readonly reportsPerTurnPromptUsage?: boolean;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
+  /** Reads per-step cache and generation-rate telemetry when ACP `usage_update` only reports context size. */
+  readonly readLiveTokenUsage?: (input: {
+    readonly sessionId: string;
+    readonly contextUsage: ThreadTokenUsageSnapshot | null | undefined;
+    readonly minTimestampMs: number;
+    readonly updatedAt: string;
+  }) => Effect.Effect<OrchestrationV2ProviderTurnTokenUsage | undefined>;
   /**
    * Fails a dispatched prompt after this long with no update for its session while no
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
@@ -1871,6 +1879,7 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  tokenUsage: OrchestrationV2ProviderTurnTokenUsage | undefined;
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -3249,6 +3258,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         let scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void> = () =>
           Effect.void;
+        let refreshLiveTokenUsage: (
+          context: ActiveAcpTurn,
+          options?: { readonly emit?: boolean },
+        ) => Effect.Effect<void> = () => Effect.void;
         let refreshModelSwitchCapability: Effect.Effect<void> = Effect.void;
         let reportStartupPhase: (phase: string | undefined) => Effect.Effect<void> = () =>
           Effect.void;
@@ -6760,6 +6773,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
             }
             yield* publishProviderThreadState(notification.sessionId, context);
+            if (
+              stateEvent._tag === "UsageUpdated" &&
+              context?.nativeThreadId === notification.sessionId
+            ) {
+              yield* refreshLiveTokenUsage(context);
+            }
             return;
           }
           if (yield* followNativeChild(notification, context)) return;
@@ -9430,6 +9449,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           status,
           startedAt: context.startedAt,
           completedAt,
+          ...(context.tokenUsage === undefined ? {} : { tokenUsage: context.tokenUsage }),
           ...(status === "running" || status === "pending"
             ? {}
             : {
@@ -9565,6 +9585,45 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
         });
 
+        refreshLiveTokenUsage = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          options?: { readonly emit?: boolean },
+        ) {
+          if (flavor.readLiveTokenUsage === undefined) return;
+          const updatedAt = DateTime.formatIso(yield* DateTime.now);
+          const next = yield* flavor
+            .readLiveTokenUsage({
+              sessionId: context.nativeThreadId,
+              contextUsage: context.contextUsage,
+              minTimestampMs: context.startedAt.epochMilliseconds - 2_000,
+              updatedAt,
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (next === undefined) return;
+          const previous = context.tokenUsage;
+          if (
+            previous !== undefined &&
+            previous.usedTokens === next.usedTokens &&
+            previous.maxTokens === next.maxTokens &&
+            previous.inputTokens === next.inputTokens &&
+            previous.cachedInputTokens === next.cachedInputTokens &&
+            previous.outputTokens === next.outputTokens &&
+            previous.reasoningOutputTokens === next.reasoningOutputTokens &&
+            previous.outputTokensPerSecond === next.outputTokensPerSecond
+          ) {
+            return;
+          }
+          context.tokenUsage = next;
+          if (options?.emit !== false && !context.finalized) {
+            yield* emitProviderEvent({
+              type: "provider_turn.updated",
+              driver,
+              threadId: context.input.threadId,
+              providerTurn: providerTurnPayload(context, "running", null),
+            });
+          }
+        });
+
         const finalizeTurn = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           status: "completed" | "interrupted" | "failed" | "cancelled",
@@ -9662,6 +9721,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           }
           yield* reportAgentModeChanges(context.input.threadId);
+          yield* refreshLiveTokenUsage(context, { emit: false });
           const turn = providerTurnPayload(context, settledStatus, now);
           yield* emitProviderEvent({
             type: "provider_turn.updated",
@@ -10636,6 +10696,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
+              tokenUsage: undefined,
               backgroundFinalizeGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,

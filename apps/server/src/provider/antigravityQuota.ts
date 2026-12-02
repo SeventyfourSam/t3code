@@ -1,4 +1,5 @@
 import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
@@ -26,20 +27,35 @@ export const antigravityAccountEmail = Effect.fn("Antigravity.accountEmail")(fun
   );
 });
 
-const Summary = Schema.Struct({
-  groups: Schema.Array(
+const Bucket = Schema.Struct({
+  bucketId: Schema.String,
+  remainingFraction: Schema.optional(Schema.Number),
+  resetTime: Schema.optional(Schema.String),
+});
+const Group = Schema.Struct({ displayName: Schema.String, buckets: Schema.Array(Bucket) });
+const Summary = Schema.Struct({ groups: Schema.Array(Group) });
+const CliBucket = Bucket.pipe(
+  Schema.encodeKeys({
+    bucketId: "id",
+    remainingFraction: "remaining_fraction",
+    resetTime: "reset_time",
+  }),
+);
+const CliGroup = Schema.Struct({ ...Group.fields, buckets: Schema.Array(CliBucket) }).pipe(
+  Schema.encodeKeys({ displayName: "name" }),
+);
+const decodeCliUsage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
     Schema.Struct({
-      displayName: Schema.String,
-      buckets: Schema.Array(
-        Schema.Struct({
-          bucketId: Schema.String,
-          remainingFraction: Schema.optional(Schema.Number),
-          resetTime: Schema.optional(Schema.String),
-        }),
-      ),
+      status: Schema.Literal("SUCCESS"),
+      num_turns: Schema.Literal(0),
+      command: Schema.Struct({
+        name: Schema.Literal("usage"),
+        data: Schema.Struct({ groups: Schema.Array(CliGroup) }),
+      }),
     }),
   ),
-});
+);
 
 export function antigravityQuotaWindows(summary: typeof Summary.Type) {
   const windows: ServerProviderUsageWindow[] = [];
@@ -60,7 +76,7 @@ export function antigravityQuotaWindows(summary: typeof Summary.Type) {
         kind: weekly ? "weekly" : "session",
         windowDurationMins: weekly ? 10080 : 300,
         usedPercent: 100 * (1 - remainingFraction),
-        ...(resetTime && Number.isFinite(Date.parse(resetTime)) ? { resetsAt: resetTime } : {}),
+        ...(resetTime && Date.parse(resetTime) > 0 ? { resetsAt: resetTime } : {}),
       });
     }
   }
@@ -71,6 +87,7 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
   credentialPath: string,
   renew: Effect.Effect<void>,
   readVersion: Effect.Effect<string | null>,
+  readKeyringQuota?: Effect.Effect<string | undefined>,
 ) {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fs = yield* FileSystem.FileSystem;
@@ -83,7 +100,8 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
     http
       .execute(
         HttpClientRequest.post(
-          "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+          // Antigravity ACP/CLI serves turns and /usage on daily-cloudcode-pa; prod cloudcode-pa stays at 100%.
+          "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
         ).pipe(
           HttpClientRequest.bearerToken(token),
           HttpClientRequest.setHeader("user-agent", "antigravity/cli/" + version),
@@ -95,10 +113,20 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
         Effect.timeout("10 seconds"),
       );
   return yield* Effect.gen(function* () {
+    if (readKeyringQuota && !(yield* fs.exists(credentialPath))) {
+      // Before 1.1.11 print mode did not implement the read-only /usage command.
+      const version = yield* readVersion;
+      if (!version || !parseSemver(version) || compareSemverVersions(version, "1.1.11") < 0)
+        return [];
+      const output = yield* readKeyringQuota;
+      if (!output) return [];
+      const result = yield* decodeCliUsage(output);
+      return antigravityQuotaWindows(result.command.data);
+    }
     const token = yield* credential;
     // Google omits Gemini allowances when the CLI version in the user agent is unrecognized.
     const version = yield* readVersion;
-    if (!version) return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+    if (!version) return [];
     const fresh = Date.parse(token.expiry) > Date.parse(checkedAt);
     let response = fresh ? yield* query(token.access_token, version) : undefined;
     if (!response || response.status === 401) {
@@ -108,11 +136,13 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
     const summary = yield* HttpClientResponse.schemaBodyJson(Summary)(
       yield* HttpClientResponse.filterStatusOk(response),
     );
-    const windows = antigravityQuotaWindows(summary);
-    return windows.length
-      ? makeUsageLimits({ checkedAt, windows })
-      : makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+    return antigravityQuotaWindows(summary);
   }).pipe(
+    Effect.map((windows) =>
+      windows.length
+        ? makeUsageLimits({ checkedAt, windows })
+        : makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
+    ),
     Effect.orElseSucceed(() => makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })),
   );
 });
