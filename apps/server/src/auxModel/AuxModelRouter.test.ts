@@ -21,35 +21,50 @@ describe("AuxModelRouter & ContextPolicy", () => {
   });
 
   function startMockServer(
-    handler: (body: { model?: string; max_tokens?: number }) => { status: number; json: unknown },
+    handler: (
+      body: { model?: string; max_tokens?: number; system?: unknown; messages?: unknown },
+      headers: NodeHttp.IncomingHttpHeaders,
+    ) => { status: number; json: unknown },
   ) {
-    return new Promise<{ url: string; seen: Array<{ model?: string; max_tokens?: number }> }>(
-      (resolve) => {
-        const seen: Array<{ model?: string; max_tokens?: number }> = [];
-        const server = NodeHttp.createServer((req, res) => {
-          let raw = "";
-          req.on("data", (chunk) => {
-            raw += chunk;
-          });
-          req.on("end", () => {
-            const parsed = JSON.parse(raw) as { model?: string; max_tokens?: number };
-            seen.push(parsed);
-            const reply = handler(parsed);
-            res.writeHead(reply.status, { "content-type": "application/json" });
-            res.end(JSON.stringify(reply.json));
-          });
+    return new Promise<{
+      url: string;
+      seen: Array<{
+        body: { model?: string; max_tokens?: number; system?: unknown; messages?: unknown };
+        headers: NodeHttp.IncomingHttpHeaders;
+      }>;
+    }>((resolve) => {
+      const seen: Array<{
+        body: { model?: string; max_tokens?: number; system?: unknown; messages?: unknown };
+        headers: NodeHttp.IncomingHttpHeaders;
+      }> = [];
+      const server = NodeHttp.createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => {
+          raw += chunk;
         });
-        servers.push(server);
-        server.listen(0, "127.0.0.1", () => {
-          const addr = server.address();
-          const port = typeof addr === "object" && addr ? addr.port : 0;
-          resolve({ url: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`, seen });
+        req.on("end", () => {
+          const parsed = JSON.parse(raw) as {
+            model?: string;
+            max_tokens?: number;
+            system?: unknown;
+            messages?: unknown;
+          };
+          seen.push({ body: parsed, headers: req.headers });
+          const reply = handler(parsed, req.headers);
+          res.writeHead(reply.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(reply.json));
         });
-      },
-    );
+      });
+      servers.push(server);
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        resolve({ url: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`, seen });
+      });
+    });
   }
 
-  it("fails over immediately on 429 without waiting and bumps max_tokens for thinking models", async () => {
+  it("fails over immediately on 429, sends Claude Code headers, and bumps max_tokens for thinking models", async () => {
     const mock = await startMockServer((body) => {
       if (body.model === "m1") {
         return { status: 429, json: { error: "throttled" } };
@@ -62,6 +77,7 @@ describe("AuxModelRouter & ContextPolicy", () => {
 
     const result = await completeAuxText(undefined, {
       profile: "decision",
+      system: "Be concise.",
       messages: [{ role: "user", content: "ping" }],
       maxTokens: 512,
       modelsOverride: ["m1", "m2"],
@@ -77,8 +93,25 @@ describe("AuxModelRouter & ContextPolicy", () => {
 
     expect(result.text).toBe("ok-from-m2");
     expect(result.model).toBe("m2");
-    const m2Call = mock.seen.find((c) => c.model === "m2");
-    expect(m2Call?.max_tokens).toBe(4096);
+    const m1Call = mock.seen.find((c) => c.body.model === "m1");
+    const m2Call = mock.seen.find((c) => c.body.model === "m2");
+    expect(m2Call?.body.max_tokens).toBe(4096);
+    expect(m2Call?.body.system).toEqual([{ type: "text", text: "Be concise." }]);
+    expect(m2Call?.body.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "ping" }] },
+    ]);
+    expect(m2Call?.headers["user-agent"]).toContain("claude-cli/");
+    expect(m2Call?.headers["x-app"]).toBe("cli");
+    expect(m2Call?.headers["anthropic-beta"]).toContain("claude-code-20250219");
+    expect(m2Call?.headers["x-stainless-os"]).toBe("Linux");
+    expect(m2Call?.headers["x-claude-code-session-id"]).toBeTruthy();
+    if (m1Call) {
+      expect(m1Call.headers["x-claude-code-session-id"]).toBe(
+        m2Call?.headers["x-claude-code-session-id"],
+      );
+      expect(m1Call.headers["x-stainless-retry-count"]).toBe("0");
+      expect(m2Call?.headers["x-stainless-retry-count"]).toBe("1");
+    }
   });
 
   it("retries after retryDelayMs when all models return 429 on first pass", async () => {

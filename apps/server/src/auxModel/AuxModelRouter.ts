@@ -1,4 +1,6 @@
 // @effect-diagnostics globalTimers:off globalDate:off -- Plain async HTTP failover helper shared across non-Effect translation and Effect callers.
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generates Claude Code session UUID headers outside Effect.
+import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 import {
   type AuxModelPolicy,
@@ -31,6 +33,7 @@ export interface AuxRequestInput {
   readonly maxTokens?: number;
   readonly stream?: boolean;
   readonly signal?: AbortSignal;
+  readonly sessionId?: string;
   readonly policyOverride?: Partial<AuxModelPolicy>;
   readonly modelsOverride?: ReadonlyArray<string>;
 }
@@ -98,6 +101,7 @@ function resolvePolicy(
     ...override,
     profiles: override.profiles ?? base.profiles,
     thinkingModels: override.thinkingModels ?? base.thinkingModels,
+    headers: override.headers ? { ...base.headers, ...override.headers } : base.headers,
   };
 }
 
@@ -119,6 +123,14 @@ export async function requestAuxMessages(
     });
   }
   const thinkingSet = new Set(policy.thinkingModels);
+  const sessionId = input.sessionId ?? NodeCrypto.randomUUID();
+  const normalizedMessages = input.messages.map((message) => ({
+    role: message.role,
+    content:
+      typeof message.content === "string"
+        ? [{ type: "text" as const, text: message.content }]
+        : message.content,
+  }));
   const deadline = Date.now() + policy.totalTimeoutMs;
   let attempts = 0;
   let lastError = "no response";
@@ -137,6 +149,7 @@ export async function requestAuxMessages(
           message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
         });
       }
+      const retryCount = attempts;
       attempts += 1;
       const requestedMax = input.maxTokens ?? 2048;
       const maxTokens = thinkingSet.has(model) ? Math.max(requestedMax, 4096) : requestedMax;
@@ -152,16 +165,17 @@ export async function requestAuxMessages(
           redirect: "error",
           signal,
           headers: {
-            "content-type": "application/json",
-            "anthropic-version": "2023-06-01",
+            ...policy.headers,
+            "x-stainless-retry-count": String(retryCount),
+            "x-claude-code-session-id": sessionId,
             ...(policy.apiKey ? { "x-api-key": policy.apiKey } : {}),
           },
           body: JSON.stringify({
             model,
             max_tokens: maxTokens,
             ...(input.stream ? { stream: true } : {}),
-            ...(input.system ? { system: input.system } : {}),
-            messages: input.messages,
+            ...(input.system ? { system: [{ type: "text", text: input.system }] } : {}),
+            messages: normalizedMessages,
           }),
         });
 

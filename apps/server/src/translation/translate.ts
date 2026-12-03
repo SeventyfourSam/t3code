@@ -4,6 +4,7 @@ import { collectComposerContextReferences } from "@t3tools/shared/composerContex
 
 import * as Schema from "effect/Schema";
 import { isAuxModelError, requestAuxMessages } from "../auxModel/AuxModelRouter.ts";
+import { DEFAULT_CLAUDE_CODE_HEADERS } from "../auxModel/ContextPolicy.ts";
 
 /** Messages are safe to log without including translated text, credentials, or response bodies. */
 export class TranslationRequestError extends Schema.TaggedError<TranslationRequestError>()(
@@ -253,16 +254,17 @@ async function request(
       redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       headers: {
-        "content-type": "application/json",
-        "anthropic-version": "2023-06-01",
+        ...DEFAULT_CLAUDE_CODE_HEADERS,
+        "x-stainless-retry-count": "0",
+        "x-claude-code-session-id": NodeCrypto.randomUUID(),
         ...(apiKey ? { "x-api-key": apiKey } : {}),
       },
       body: JSON.stringify({
         model: config.model,
         max_tokens: config.maxTokens ?? 8192,
         stream: true,
-        system,
-        messages: [{ role: "user", content: JSON.stringify(data) }],
+        system: [{ type: "text", text: system }],
+        messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(data) }] }],
       }),
     });
     if (!response.ok) {

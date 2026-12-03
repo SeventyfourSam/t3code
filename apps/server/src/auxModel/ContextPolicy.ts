@@ -17,6 +17,7 @@ export interface AuxModelPolicy {
     readonly translation: ReadonlyArray<string>;
   };
   readonly thinkingModels: ReadonlyArray<string>;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 export interface ContextEvaluationPolicy {
@@ -58,6 +59,24 @@ export interface ContextPolicyConfig {
 }
 
 export const CONTEXT_POLICY_FILENAME = "context-policy.json";
+
+export const DEFAULT_CLAUDE_CODE_HEADERS: Readonly<Record<string, string>> = {
+  accept: "application/json",
+  "accept-encoding": "gzip, deflate, br, zstd",
+  "content-type": "application/json",
+  "user-agent": "claude-cli/2.1.328 (external, sdk-cli)",
+  "x-app": "cli",
+  "anthropic-version": "2023-06-01",
+  "anthropic-beta":
+    "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,thinking-token-count-2026-05-13,effort-2025-11-24",
+  "x-stainless-arch": "x64",
+  "x-stainless-lang": "js",
+  "x-stainless-os": "Linux",
+  "x-stainless-package-version": "0.128.0",
+  "x-stainless-runtime": "node",
+  "x-stainless-runtime-version": "v26.12.1",
+  "x-stainless-timeout": "600",
+};
 
 export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
   auxModel: {
@@ -110,6 +129,7 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
       "qwen3.7-plus",
       "qwen3.7-max",
     ],
+    headers: DEFAULT_CLAUDE_CODE_HEADERS,
   },
   context: {
     defaultLimitTokens: 300_000,
@@ -169,6 +189,21 @@ function asStringArray(value: unknown, fallback: ReadonlyArray<string>): Readonl
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
+function asHeadersMap(
+  value: unknown,
+  fallback: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  const merged: Record<string, string> = { ...fallback };
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof entry === "string" && entry.trim().length > 0) {
+        merged[key.toLowerCase()] = entry.trim();
+      }
+    }
+  }
+  return merged;
+}
+
 function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
   const root = asRecord(raw);
   const aux = asRecord(root.auxModel);
@@ -194,6 +229,7 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
         translation: asStringArray(profiles.translation, def.auxModel.profiles.translation),
       },
       thinkingModels: asStringArray(aux.thinkingModels, def.auxModel.thinkingModels),
+      headers: asHeadersMap(aux.headers, def.auxModel.headers),
     },
     context: {
       defaultLimitTokens: asNumber(ctx.defaultLimitTokens, def.context.defaultLimitTokens, 10_000),

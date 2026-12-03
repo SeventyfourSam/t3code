@@ -178,9 +178,12 @@ function startMockTranslationServer(
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
         req.on("end", () => {
           const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-            messages: Array<{ content: string }>;
+            messages: Array<{ content: string | Array<{ type: string; text?: string }> }>;
           };
-          const data = JSON.parse(parsed.messages[0]!.content) as {
+          const rawContent = parsed.messages[0]!.content;
+          const contentText =
+            typeof rawContent === "string" ? rawContent : (rawContent[0]?.text ?? "");
+          const data = JSON.parse(contentText) as {
             targetLanguage: string;
             source: string;
           };
