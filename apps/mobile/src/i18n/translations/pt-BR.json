@@ -2197,11 +2197,8 @@
   "177000bd1643352a": "Ações",
   "b80f965a578b8557": "Copiado",
   "f4a6fe781a07f2aa": "Copiar relatório de falha",
-  "13c5214251f7d058": "Relatórios de falhas",
-  "b3f6c24b0bf18cfb": "Enviar relatórios de falhas",
   "93eb8ae0bf209025": "Lendo log de falhas…",
   "4429ccae147b2b2f": "Cole o relatório em uma issue do GitHub. Ele contém a versão do app, a mensagem de erro do JavaScript e a pilha de componentes. As mensagens de erro podem citar valores do app, então revise antes de compartilhar.",
-  "58df920ec2681250": "Quando o app falha ou encontra um erro, ele envia a mensagem de erro, o stack trace, a versão do app e o modelo e a versão do sistema do dispositivo à equipe do T3 Code. Cada inicialização também envia os tempos de inicialização. Os relatórios levam um ID aleatório desta instalação.",
   "9544305f2964486f": "Não foi possível exibir o diff",
   "a488d0f5de859d6b": "Tente carregar a visualização do diff novamente.",
   "0c72282254a37568": "Tentar o diff novamente",
@@ -5714,5 +5711,12 @@
   "e9335c042b3836f6": "Taxa de acertos do cache de entrada",
   "450cad601b19ffe5": "Velocidade de saída do modelo (tokens/s)",
   "764733a6113927bc": "Cota restante de cinco horas",
-  "d072c094ed23cb48": "Cota semanal restante"
+  "d072c094ed23cb48": "Cota semanal restante",
+  "ea179810633fdece": "Imagens ativas: {count} (~{size}/turno)",
+  "f0a6a7cc6e78acb7": "Imagens ativas: {count}",
+  "e28140eb3c5fed94": "O uso atual de contexto é {range}. A compactação resume turnos anteriores e remove saídas de ferramentas e imagens antigas da janela ativa.",
+  "40e5ec402067344e": "A compactação resume turnos anteriores e remove saídas de ferramentas e imagens antigas da janela ativa.",
+  "40d039d666ed6568": "Nota de avaliação: {reason}",
+  "ebb77ead37088c4d": "Compactar o contexto da conversa?",
+  "0bde867dbbca0798": "Compactar"
 }

@@ -95,7 +95,11 @@ import {
   ToolActivityIcon,
   ToolActivitySource,
 } from "./providerRuntime.ts";
-import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
+import {
+  ContextCompactionAdvice,
+  ContextMetricThresholds,
+  ThreadTokenUsageSnapshot,
+} from "./providerRuntime.ts";
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -269,6 +273,11 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   promptCacheTtlMs: Schema.optional(PositiveInt),
   autoCompactThreshold: Schema.optional(PositiveInt),
   promptCacheExpiresAt: Schema.optional(Schema.String),
+  activeImageCount: Schema.optional(NonNegativeInt),
+  activeImageBytes: Schema.optional(NonNegativeInt),
+  effectiveLimitTokens: Schema.optional(PositiveInt),
+  compactionAdvice: Schema.optional(Schema.NullOr(ContextCompactionAdvice)),
+  metricThresholds: Schema.optional(ContextMetricThresholds),
   updatedAt: Schema.String,
 });
 export type OrchestrationV2ProviderTurnTokenUsage =

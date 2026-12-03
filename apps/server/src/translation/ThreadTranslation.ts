@@ -40,6 +40,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerConfig from "../config.ts";
+import { hasContextPolicyFile, readContextPolicySync } from "../auxModel/ContextPolicy.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -402,8 +403,30 @@ const make = Effect.gen(function* () {
   const waiting = new Map<string, Deferred.Deferred<DeliveryResult, ThreadTranslationError>>();
   const active = new Map<string, AbortController>();
 
+  const sameEndpointOrigin = (a: string, b: string): boolean => {
+    try {
+      return new URL(a).origin === new URL(b).origin;
+    } catch {
+      return false;
+    }
+  };
+
   const open = Effect.fn("ThreadTranslation.open")(function* () {
-    const { translation: endpoint } = yield* serverSettings;
+    const { translation: configured } = yield* serverSettings;
+    let endpoint: TranslationEndpoint | undefined = configured;
+    if (configured !== undefined && hasContextPolicyFile(config.stateDir)) {
+      const aux = readContextPolicySync(config.stateDir).auxModel;
+      if (sameEndpointOrigin(configured.endpoint, aux.endpoint)) {
+        endpoint = {
+          ...configured,
+          models: aux.profiles.translation,
+          ...(configured.apiKeyEnv === undefined ? { apiKey: aux.apiKey } : {}),
+          retryDelayMs: aux.retryDelayMs,
+          thinkingModels: aux.thinkingModels,
+          stateDir: config.stateDir,
+        };
+      }
+    }
     const db = yield* Effect.try({
       try: () => (store ??= new TranslationStore(path)),
       catch: () => fail("Could not open the translation database."),

@@ -1,10 +1,13 @@
 import type {
+  ContextCompactionAdvice,
+  ContextMetricThresholds,
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
+  ProviderThreadId,
 } from "@t3tools/contracts";
 import {
   latestExecutedRun,
@@ -446,6 +449,15 @@ export interface OrchestratorV2Shape {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly limitRecovery: OrchestrationV2LimitRecoveryUpdate;
+  }) => Effect.Effect<void, OrchestratorV2Error>;
+  readonly updateProviderThreadContextTelemetry: (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: ProviderThreadId;
+    readonly activeImageCount?: number;
+    readonly activeImageBytes?: number;
+    readonly effectiveLimitTokens?: number;
+    readonly compactionAdvice?: ContextCompactionAdvice | null;
+    readonly metricThresholds?: ContextMetricThresholds;
   }) => Effect.Effect<void, OrchestratorV2Error>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -17572,6 +17584,115 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   limitRecovery: { ...input.limitRecovery, autoResume: false, snooze: false },
                 }
               : command,
+          );
+        }),
+      );
+    }),
+    updateProviderThreadContextTelemetry: Effect.fn(
+      "OrchestratorV2.updateProviderThreadContextTelemetry",
+    )(function (input) {
+      return threadDispatch.withLock(
+        input.threadId,
+        Effect.gen(function* () {
+          const records = yield* projectionStore
+            .getThreadRecords(input.threadId, ["providerThreads", "providerTurns"], {
+              providerThreadIds: [input.providerThreadId],
+              providerTurnThreadIds: [input.providerThreadId],
+              latestProviderTurnUsageOnly: true,
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+              ),
+            );
+          const providerThread = records.providerThreads.find(
+            (candidate) => candidate.id === input.providerThreadId,
+          );
+          if (!providerThread) return;
+          const latestTurnTokens = records.providerTurns
+            .filter((turn) => turn.tokenUsage !== undefined)
+            .map((turn) => turn.tokenUsage!)
+            .toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]?.usedTokens;
+          const prev = providerThread.contextUsage;
+          if (
+            prev == null &&
+            latestTurnTokens === undefined &&
+            (input.activeImageCount ?? 0) === 0 &&
+            input.compactionAdvice == null
+          ) {
+            return;
+          }
+          const nextUsage = {
+            ...(prev ?? { usedTokens: latestTurnTokens ?? 0 }),
+            ...(input.activeImageCount !== undefined
+              ? { activeImageCount: input.activeImageCount }
+              : {}),
+            ...(input.activeImageBytes !== undefined
+              ? { activeImageBytes: input.activeImageBytes }
+              : {}),
+            ...(input.effectiveLimitTokens !== undefined
+              ? { effectiveLimitTokens: input.effectiveLimitTokens }
+              : {}),
+            ...(input.compactionAdvice !== undefined
+              ? { compactionAdvice: input.compactionAdvice }
+              : {}),
+            ...(input.metricThresholds !== undefined
+              ? { metricThresholds: input.metricThresholds }
+              : {}),
+          };
+          const sameThresholds = (
+            a: typeof nextUsage.metricThresholds,
+            b: typeof nextUsage.metricThresholds,
+          ) =>
+            a === b ||
+            (a != null &&
+              b != null &&
+              a.defaultLimitTokens === b.defaultLimitTokens &&
+              a.tokenWarn === b.tokenWarn &&
+              a.tokenDanger === b.tokenDanger &&
+              a.imageCountWarn === b.imageCountWarn &&
+              a.imageCountDanger === b.imageCountDanger &&
+              a.imageBytesWarn === b.imageBytesWarn &&
+              a.imageBytesDanger === b.imageBytesDanger &&
+              a.cacheWarn === b.cacheWarn &&
+              a.cacheDanger === b.cacheDanger &&
+              a.speedWarn === b.speedWarn &&
+              a.speedDanger === b.speedDanger &&
+              a.quotaWarn === b.quotaWarn &&
+              a.quotaDanger === b.quotaDanger);
+          const sameAdvice =
+            prev?.compactionAdvice === nextUsage.compactionAdvice ||
+            (prev?.compactionAdvice != null &&
+              nextUsage.compactionAdvice != null &&
+              prev.compactionAdvice.decision === nextUsage.compactionAdvice.decision &&
+              prev.compactionAdvice.reason === nextUsage.compactionAdvice.reason &&
+              prev.compactionAdvice.updatedAt === nextUsage.compactionAdvice.updatedAt);
+          if (
+            prev != null &&
+            prev.activeImageCount === nextUsage.activeImageCount &&
+            prev.activeImageBytes === nextUsage.activeImageBytes &&
+            prev.effectiveLimitTokens === nextUsage.effectiveLimitTokens &&
+            sameAdvice &&
+            sameThresholds(prev.metricThresholds, nextUsage.metricThresholds)
+          ) {
+            return;
+          }
+          const now = yield* DateTime.now;
+          yield* writeSystemEvents([
+            {
+              type: "provider-thread.updated",
+              threadId: input.threadId,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                contextUsage: nextUsage,
+                updatedAt: now,
+              },
+            },
+          ]).pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
+            ),
           );
         }),
       );

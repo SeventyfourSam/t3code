@@ -2197,11 +2197,8 @@
   "177000bd1643352a": "Actions",
   "b80f965a578b8557": "Copié",
   "f4a6fe781a07f2aa": "Copier le rapport de plantage",
-  "13c5214251f7d058": "Rapports de plantage",
-  "b3f6c24b0bf18cfb": "Envoyer les rapports de plantage",
   "93eb8ae0bf209025": "Lecture du journal des plantages…",
   "4429ccae147b2b2f": "Collez le rapport dans une issue GitHub. Il contient la version de l’app, le message d’erreur JavaScript et la pile des composants. Les messages d’erreur peuvent citer des valeurs de l’app, relisez-le donc avant de le partager.",
-  "58df920ec2681250": "Quand l’app plante ou rencontre une erreur, elle envoie à l’équipe T3 Code le message d’erreur, la trace de pile, la version de l’app, ainsi que le modèle et la version du système de l’appareil. Chaque lancement envoie aussi les temps de démarrage. Les rapports portent un ID aléatoire propre à cette installation.",
   "9544305f2964486f": "Impossible d’afficher le diff",
   "a488d0f5de859d6b": "Essayez de recharger la vue du diff.",
   "0c72282254a37568": "Recharger le diff",
@@ -5714,5 +5711,12 @@
   "e9335c042b3836f6": "Taux de lecture du cache en entrée",
   "450cad601b19ffe5": "Vitesse de sortie du modèle (jetons/s)",
   "764733a6113927bc": "Quota restant sur cinq heures",
-  "d072c094ed23cb48": "Quota hebdomadaire restant"
+  "d072c094ed23cb48": "Quota hebdomadaire restant",
+  "ea179810633fdece": "Images actives : {count} (~{size}/tour)",
+  "f0a6a7cc6e78acb7": "Images actives : {count}",
+  "e28140eb3c5fed94": "L'utilisation actuelle du contexte est de {range}. Le compactage résume les tours précédents et supprime les anciennes sorties d'outils et images de la fenêtre active.",
+  "40e5ec402067344e": "Le compactage résume les tours précédents et supprime les anciennes sorties d'outils et images de la fenêtre active.",
+  "40d039d666ed6568": "Note d'évaluation : {reason}",
+  "ebb77ead37088c4d": "Compacter le contexte de la conversation ?",
+  "0bde867dbbca0798": "Compacter"
 }

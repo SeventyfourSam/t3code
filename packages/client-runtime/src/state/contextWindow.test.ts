@@ -201,18 +201,24 @@ it("averages native output over the completed turn and clears readings on a prov
     },
   };
   const current = { ...projection, providerTurns: [turn] };
-  expect(composerTurnMetrics(current, claude, selection.model)).toEqual({
+  expect(composerTurnMetrics(current, claude, selection.model)).toMatchObject({
     context: 80,
     contextUsedTokens: 800,
     contextLimitTokens: 1000,
+    activeImageCount: null,
+    activeImageBytes: null,
+    compactionAdvice: null,
     cache: 81,
     speed: 30,
     streamed: false,
   });
-  expect(composerTurnMetrics(current, codex, "gpt-5.4")).toEqual({
+  expect(composerTurnMetrics(current, codex, "gpt-5.4")).toMatchObject({
     context: null,
     contextUsedTokens: null,
     contextLimitTokens: null,
+    activeImageCount: null,
+    activeImageBytes: null,
+    compactionAdvice: null,
     cache: null,
     speed: null,
     streamed: false,

@@ -13018,5 +13018,16 @@
   "e9335c042b3836f6": "Input cache hit rate",
   "450cad601b19ffe5": "Model output speed (tokens/s)",
   "764733a6113927bc": "Five-hour quota remaining",
-  "d072c094ed23cb48": "Weekly quota remaining"
+  "d072c094ed23cb48": "Weekly quota remaining",
+  "ea179810633fdece": "Active images: {count} (~{size}/turn)",
+  "f0a6a7cc6e78acb7": "Active images: {count}",
+  "2e9f57833d777427": "New thread suggested: {reason}",
+  "38285cd5d6c21f4f": "Compact suggested: {reason}",
+  "71d0d17ea1d1d789": "Click to compact context",
+  "179812d745477882": "Wait for the current turn to finish before compacting",
+  "0bde867dbbca0798": "Compact",
+  "ebb77ead37088c4d": "Compact conversation context?",
+  "e28140eb3c5fed94": "Current context usage is {range}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
+  "40e5ec402067344e": "Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
+  "40d039d666ed6568": "Evaluation note: {reason}"
 }

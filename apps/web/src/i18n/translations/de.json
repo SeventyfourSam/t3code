@@ -13009,5 +13009,16 @@
   "e9335c042b3836f6": "Cache-Trefferquote der Eingabe",
   "450cad601b19ffe5": "Ausgabegeschwindigkeit des Modells (Tokens/s)",
   "764733a6113927bc": "Verbleibendes Fünf-Stunden-Kontingent",
-  "d072c094ed23cb48": "Verbleibendes Wochenkontingent"
+  "d072c094ed23cb48": "Verbleibendes Wochenkontingent",
+  "ea179810633fdece": "Aktive Bilder: {count} (~{size}/Runde)",
+  "f0a6a7cc6e78acb7": "Aktive Bilder: {count}",
+  "2e9f57833d777427": "Neuer Thread empfohlen: {reason}",
+  "38285cd5d6c21f4f": "Komprimierung empfohlen: {reason}",
+  "71d0d17ea1d1d789": "Klicken, um Kontext zu komprimieren",
+  "179812d745477882": "Warte, bis die aktuelle Runde abgeschlossen ist, bevor du komprimierst",
+  "0bde867dbbca0798": "Komprimieren",
+  "ebb77ead37088c4d": "Konversationskontext komprimieren?",
+  "e28140eb3c5fed94": "Aktuelle Kontextnutzung: {range}. Die Komprimierung fasst frühere Runden zusammen und entfernt alte Tool-Ausgaben und Bilder aus dem aktiven Fenster.",
+  "40e5ec402067344e": "Die Komprimierung fasst frühere Runden zusammen und entfernt alte Tool-Ausgaben und Bilder aus dem aktiven Fenster.",
+  "40d039d666ed6568": "Bewertungshinweis: {reason}"
 }

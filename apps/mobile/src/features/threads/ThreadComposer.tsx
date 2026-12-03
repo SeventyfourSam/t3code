@@ -1054,6 +1054,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   threadRef={props.metricsThreadRef}
                   selection={currentModelSelection}
                   config={props.serverConfig}
+                  canOperateThread={props.canOperateThread}
+                  isRunning={showStopAction}
                 />
                 {modelControl}
                 <ComposerDictationStartAction

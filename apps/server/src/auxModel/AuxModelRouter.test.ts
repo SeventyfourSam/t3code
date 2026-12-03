@@ -1,0 +1,133 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Local mock HTTP server and temp policy fixture for router tests.
+import * as NodeHttp from "node:http";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "@effect/vitest";
+import { completeAuxText, extractJsonObject } from "./AuxModelRouter.ts";
+import { CONTEXT_POLICY_FILENAME, readContextPolicySync } from "./ContextPolicy.ts";
+
+describe("AuxModelRouter & ContextPolicy", () => {
+  const servers: NodeHttp.Server[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const s of servers.splice(0)) {
+      await new Promise<void>((resolve) => s.close(() => resolve()));
+    }
+    for (const dir of tempDirs.splice(0)) {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function startMockServer(
+    handler: (body: { model?: string; max_tokens?: number }) => { status: number; json: unknown },
+  ) {
+    return new Promise<{ url: string; seen: Array<{ model?: string; max_tokens?: number }> }>(
+      (resolve) => {
+        const seen: Array<{ model?: string; max_tokens?: number }> = [];
+        const server = NodeHttp.createServer((req, res) => {
+          let raw = "";
+          req.on("data", (chunk) => {
+            raw += chunk;
+          });
+          req.on("end", () => {
+            const parsed = JSON.parse(raw) as { model?: string; max_tokens?: number };
+            seen.push(parsed);
+            const reply = handler(parsed);
+            res.writeHead(reply.status, { "content-type": "application/json" });
+            res.end(JSON.stringify(reply.json));
+          });
+        });
+        servers.push(server);
+        server.listen(0, "127.0.0.1", () => {
+          const addr = server.address();
+          const port = typeof addr === "object" && addr ? addr.port : 0;
+          resolve({ url: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`, seen });
+        });
+      },
+    );
+  }
+
+  it("fails over immediately on 429 without waiting and bumps max_tokens for thinking models", async () => {
+    const mock = await startMockServer((body) => {
+      if (body.model === "m1") {
+        return { status: 429, json: { error: "throttled" } };
+      }
+      return {
+        status: 200,
+        json: { content: [{ type: "text", text: `ok-from-${body.model}` }] },
+      };
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "decision",
+      messages: [{ role: "user", content: "ping" }],
+      maxTokens: 512,
+      modelsOverride: ["m1", "m2"],
+      policyOverride: {
+        endpoint: mock.url,
+        apiKey: "test",
+        retryDelayMs: 50,
+        perRequestTimeoutMs: 5000,
+        totalTimeoutMs: 5000,
+        thinkingModels: ["m2"],
+      },
+    });
+
+    expect(result.text).toBe("ok-from-m2");
+    expect(result.model).toBe("m2");
+    const m2Call = mock.seen.find((c) => c.model === "m2");
+    expect(m2Call?.max_tokens).toBe(4096);
+  });
+
+  it("retries after retryDelayMs when all models return 429 on first pass", async () => {
+    let count = 0;
+    const mock = await startMockServer((body) => {
+      count += 1;
+      if (count <= 2) {
+        return { status: 429, json: { error: "busy" } };
+      }
+      return {
+        status: 200,
+        json: { content: [{ type: "text", text: `recovered-${body.model}` }] },
+      };
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "vision",
+      messages: [{ role: "user", content: "ping" }],
+      modelsOverride: ["a", "b"],
+      policyOverride: {
+        endpoint: mock.url,
+        apiKey: "test",
+        retryDelayMs: 100,
+        perRequestTimeoutMs: 5000,
+        totalTimeoutMs: 5000,
+      },
+    });
+
+    expect(result.attempts).toBe(3);
+    expect(result.text).toMatch(/^recovered-/);
+  });
+
+  it("hot-reloads context-policy.json when modified", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-policy-"));
+    tempDirs.push(dir);
+    const filePath = NodePath.join(dir, CONTEXT_POLICY_FILENAME);
+    NodeFS.writeFileSync(filePath, JSON.stringify({ context: { tokenWarn: 180000 } }));
+    expect(readContextPolicySync(dir).context.tokenWarn).toBe(180000);
+
+    NodeFS.writeFileSync(filePath, JSON.stringify({ context: { tokenWarn: 210000 } }));
+    const nextSec = Math.floor(NodeFS.statSync(filePath).mtimeMs / 1000) + 5;
+    NodeFS.utimesSync(filePath, nextSec, nextSec);
+    expect(readContextPolicySync(dir).context.tokenWarn).toBe(210000);
+  });
+
+  it("extracts JSON objects from fenced or prose responses", () => {
+    expect(extractJsonObject('```json\n{"decision":"wait","confidence":0.6}\n```')).toEqual({
+      decision: "wait",
+      confidence: 0.6,
+    });
+  });
+});

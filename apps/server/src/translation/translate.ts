@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 
 import * as Schema from "effect/Schema";
+import { isAuxModelError, requestAuxMessages } from "../auxModel/AuxModelRouter.ts";
 
 /** Messages are safe to log without including translated text, credentials, or response bodies. */
 export class TranslationRequestError extends Schema.TaggedError<TranslationRequestError>()(
@@ -15,7 +16,12 @@ export interface TranslationEndpoint {
   readonly endpoint: string;
   readonly model: string;
   readonly apiKeyEnv?: string;
+  readonly apiKey?: string;
   readonly maxTokens?: number;
+  readonly models?: ReadonlyArray<string>;
+  readonly retryDelayMs?: number;
+  readonly thinkingModels?: ReadonlyArray<string>;
+  readonly stateDir?: string;
 }
 
 export interface TranslationReference {
@@ -206,35 +212,65 @@ async function request(
       message: "The translation endpoint must be an HTTP or HTTPS URL without credentials.",
     });
   }
-  const apiKey = config.apiKeyEnv === undefined ? undefined : process.env[config.apiKeyEnv];
+  const apiKey = config.apiKeyEnv !== undefined ? process.env[config.apiKeyEnv] : config.apiKey;
   if (config.apiKeyEnv !== undefined && !apiKey) {
     throw new TranslationRequestError({
       message: "The translation API key environment variable is unset.",
     });
   }
-  // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
-  const response = await fetch(endpoint, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
-    headers: {
-      "content-type": "application/json",
-      "anthropic-version": "2023-06-01",
-      ...(apiKey ? { "x-api-key": apiKey } : {}),
-    },
-    body: JSON.stringify({
-      model: config.model,
-      max_tokens: config.maxTokens ?? 8192,
-      stream: true,
-      system,
-      messages: [{ role: "user", content: JSON.stringify(data) }],
-    }),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new TranslationRequestError({
-      message: `The translation API returned HTTP ${response.status}.`,
+  let response: Response;
+  if (config.models && config.models.length > 0) {
+    try {
+      const routed = await requestAuxMessages(config.stateDir, {
+        profile: "translation",
+        system,
+        messages: [{ role: "user", content: JSON.stringify(data) }],
+        maxTokens: config.maxTokens ?? 8192,
+        stream: true,
+        signal,
+        modelsOverride: config.models,
+        policyOverride: {
+          endpoint: config.endpoint,
+          apiKey: apiKey ?? "",
+          ...(config.retryDelayMs !== undefined ? { retryDelayMs: config.retryDelayMs } : {}),
+          ...(config.thinkingModels !== undefined ? { thinkingModels: config.thinkingModels } : {}),
+        },
+      });
+      response = routed.response;
+    } catch (error) {
+      throw new TranslationRequestError({
+        message: isAuxModelError(error)
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "The translation API request failed.",
+      });
+    }
+  } else {
+    // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
+    response = await fetch(endpoint, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+      headers: {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model,
+        max_tokens: config.maxTokens ?? 8192,
+        stream: true,
+        system,
+        messages: [{ role: "user", content: JSON.stringify(data) }],
+      }),
     });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new TranslationRequestError({
+        message: `The translation API returned HTTP ${response.status}.`,
+      });
+    }
   }
   if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
     await response.body?.cancel();

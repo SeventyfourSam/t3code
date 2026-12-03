@@ -1,4 +1,6 @@
 import type {
+  ContextCompactionAdvice,
+  ContextMetricThresholds,
   ProviderInstanceId,
   ServerProvider,
   ServerProviderUsageWindow,
@@ -23,6 +25,23 @@ export const composerMetricLabels = {
 
 export type ComposerMetric = keyof typeof composerMetricLabels;
 export const composerMetricOrder = ["context", "cache", "speed", "fiveHour", "weekly"] as const;
+export type ComposerMetricTone = "normal" | "warning" | "danger" | "suggest";
+
+export const DEFAULT_COMPOSER_METRIC_THRESHOLDS: ContextMetricThresholds = {
+  defaultLimitTokens: 300_000,
+  tokenWarn: 200_000,
+  tokenDanger: 250_000,
+  imageCountWarn: 12,
+  imageCountDanger: 25,
+  imageBytesWarn: 2 * 1024 * 1024,
+  imageBytesDanger: 4 * 1024 * 1024,
+  cacheWarn: 95,
+  cacheDanger: 90,
+  speedWarn: 50,
+  speedDanger: 30,
+  quotaWarn: 30,
+  quotaDanger: 10,
+};
 
 export function composerTurnMetrics(
   projection: ThreadStructure | null | undefined,
@@ -30,11 +49,15 @@ export function composerTurnMetrics(
   model: string | null,
 ) {
   const empty = {
-    context: null,
-    contextUsedTokens: null,
-    contextLimitTokens: null,
-    cache: null,
-    speed: null,
+    context: null as number | null,
+    contextUsedTokens: null as number | null,
+    contextLimitTokens: null as number | null,
+    activeImageCount: null as number | null,
+    activeImageBytes: null as number | null,
+    compactionAdvice: null as ContextCompactionAdvice | null,
+    thresholds: DEFAULT_COMPOSER_METRIC_THRESHOLDS,
+    cache: null as number | null,
+    speed: null as number | null,
     streamed: false,
   };
   if (!projection || !instanceId) return empty;
@@ -79,15 +102,34 @@ export function composerTurnMetrics(
       : context?.inputTokens != null
         ? context.cachedInputTokens
         : usage?.cachedInputTokens;
+  const thresholds = context?.metricThresholds ?? DEFAULT_COMPOSER_METRIC_THRESHOLDS;
   const contextUsedTokens = context?.usedTokens ?? null;
-  const contextLimitTokens =
+  const configuredLimit =
+    (context?.effectiveLimitTokens != null && context.effectiveLimitTokens > 0
+      ? context.effectiveLimitTokens
+      : null) ??
     (context?.autoCompactThreshold != null && context.autoCompactThreshold > 0
       ? context.autoCompactThreshold
-      : null) ?? (context?.maxTokens != null && context.maxTokens > 0 ? context.maxTokens : null);
+      : null) ??
+    thresholds.defaultLimitTokens;
+  const contextLimitTokens =
+    contextUsedTokens !== null
+      ? context?.maxTokens != null && context.maxTokens > 0
+        ? Math.min(context.maxTokens, configuredLimit)
+        : configuredLimit
+      : null;
+  const contextPct =
+    contextUsedTokens != null && contextLimitTokens != null && contextLimitTokens > 0
+      ? Math.min(100, (contextUsedTokens / contextLimitTokens) * 100)
+      : (context?.usedPercentage ?? null);
   return {
-    context: context?.usedPercentage ?? null,
+    context: contextPct,
     contextUsedTokens,
     contextLimitTokens,
+    activeImageCount: context?.activeImageCount ?? null,
+    activeImageBytes: context?.activeImageBytes ?? null,
+    compactionAdvice: context?.compactionAdvice ?? null,
+    thresholds,
     cache:
       input != null && input > 0 && cached != null && cached <= input
         ? (100 * cached) / input
@@ -233,7 +275,72 @@ export function formatComposerContextRange(
   return limit !== null ? `${used} / ${limit}` : used;
 }
 
+export function formatComposerByteSize(bytes: number | null | undefined): string | null {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+export function resolveComposerMetricTone(
+  metric: ComposerMetric,
+  metrics: {
+    readonly contextUsedTokens: number | null;
+    readonly activeImageCount: number | null;
+    readonly activeImageBytes: number | null;
+    readonly compactionAdvice: ContextCompactionAdvice | null;
+    readonly thresholds: ContextMetricThresholds;
+    readonly cache: number | null;
+    readonly speed: number | null;
+    readonly fiveHour: number | null;
+    readonly weekly: number | null;
+  },
+): ComposerMetricTone {
+  const t = metrics.thresholds;
+  if (metric === "context") {
+    if (metrics.compactionAdvice !== null) return "suggest";
+    const tokens = metrics.contextUsedTokens;
+    const imgCount = metrics.activeImageCount ?? 0;
+    const imgBytes = metrics.activeImageBytes ?? 0;
+    if (
+      (tokens !== null && tokens >= t.tokenDanger) ||
+      imgCount >= t.imageCountDanger ||
+      imgBytes >= t.imageBytesDanger
+    ) {
+      return "danger";
+    }
+    if (
+      (tokens !== null && tokens >= t.tokenWarn) ||
+      imgCount >= t.imageCountWarn ||
+      imgBytes >= t.imageBytesWarn
+    ) {
+      return "warning";
+    }
+    return "normal";
+  }
+  if (metric === "cache") {
+    if (metrics.cache === null) return "normal";
+    if (metrics.cache < t.cacheDanger) return "danger";
+    if (metrics.cache < t.cacheWarn) return "warning";
+    return "normal";
+  }
+  if (metric === "speed") {
+    if (metrics.speed === null) return "normal";
+    if (metrics.speed < t.speedDanger) return "danger";
+    if (metrics.speed < t.speedWarn) return "warning";
+    return "normal";
+  }
+  const quota = metric === "fiveHour" ? metrics.fiveHour : metrics.weekly;
+  if (quota === null) return "normal";
+  if (quota < t.quotaDanger) return "danger";
+  if (quota < t.quotaWarn) return "warning";
+  return "normal";
+}
+
 export function formatComposerMetric(metric: ComposerMetric, value: number | null) {
+  if (metric === "context") {
+    return formatComposerTokenCount(value) ?? "–";
+  }
   const number =
     value === null
       ? "–"

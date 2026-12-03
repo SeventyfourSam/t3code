@@ -13004,5 +13004,16 @@
   "e9335c042b3836f6": "Tasa de aciertos de la caché de entrada",
   "450cad601b19ffe5": "Velocidad de salida del modelo (tokens/s)",
   "764733a6113927bc": "Cuota restante de cinco horas",
-  "d072c094ed23cb48": "Cuota semanal restante"
+  "d072c094ed23cb48": "Cuota semanal restante",
+  "ea179810633fdece": "Imágenes activas: {count} (~{size}/turno)",
+  "f0a6a7cc6e78acb7": "Imágenes activas: {count}",
+  "2e9f57833d777427": "Se sugiere un nuevo hilo: {reason}",
+  "38285cd5d6c21f4f": "Se sugiere compactar: {reason}",
+  "71d0d17ea1d1d789": "Haz clic para compactar el contexto",
+  "179812d745477882": "Espera a que termine el turno actual antes de compactar",
+  "0bde867dbbca0798": "Compactar",
+  "ebb77ead37088c4d": "¿Compactar el contexto de la conversación?",
+  "e28140eb3c5fed94": "El uso actual del contexto es {range}. La compactación resume turnos anteriores y limpia salidas de herramientas e imágenes antiguas de la ventana activa.",
+  "40e5ec402067344e": "La compactación resume turnos anteriores y limpia salidas de herramientas e imágenes antiguas de la ventana activa.",
+  "40d039d666ed6568": "Nota de evaluación: {reason}"
 }

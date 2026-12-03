@@ -13009,5 +13009,16 @@
   "e9335c042b3836f6": "Taxa de acertos do cache de entrada",
   "450cad601b19ffe5": "Velocidade de saída do modelo (tokens/s)",
   "764733a6113927bc": "Cota restante de cinco horas",
-  "d072c094ed23cb48": "Cota semanal restante"
+  "d072c094ed23cb48": "Cota semanal restante",
+  "ea179810633fdece": "Imagens ativas: {count} (~{size}/turno)",
+  "f0a6a7cc6e78acb7": "Imagens ativas: {count}",
+  "2e9f57833d777427": "Novo tópico sugerido: {reason}",
+  "38285cd5d6c21f4f": "Compactação sugerida: {reason}",
+  "71d0d17ea1d1d789": "Clique para compactar o contexto",
+  "179812d745477882": "Aguarde o turno atual terminar antes de compactar",
+  "0bde867dbbca0798": "Compactar",
+  "ebb77ead37088c4d": "Compactar o contexto da conversa?",
+  "e28140eb3c5fed94": "O uso atual de contexto é {range}. A compactação resume turnos anteriores e remove saídas de ferramentas e imagens antigas da janela ativa.",
+  "40e5ec402067344e": "A compactação resume turnos anteriores e remove saídas de ferramentas e imagens antigas da janela ativa.",
+  "40d039d666ed6568": "Nota de avaliação: {reason}"
 }

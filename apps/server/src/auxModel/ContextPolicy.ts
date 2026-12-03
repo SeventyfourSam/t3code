@@ -1,0 +1,306 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Hot-reloading policy config uses sync stat/read with mtime caching.
+import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolves policy path relative to server stateDir.
+import * as NodePath from "node:path";
+
+export type AuxModelProfile = "decision" | "vision" | "translation";
+
+export interface AuxModelPolicy {
+  readonly endpoint: string;
+  readonly apiKey: string;
+  readonly retryDelayMs: number;
+  readonly perRequestTimeoutMs: number;
+  readonly totalTimeoutMs: number;
+  readonly profiles: {
+    readonly decision: ReadonlyArray<string>;
+    readonly vision: ReadonlyArray<string>;
+    readonly translation: ReadonlyArray<string>;
+  };
+  readonly thinkingModels: ReadonlyArray<string>;
+}
+
+export interface ContextEvaluationPolicy {
+  readonly enabled: boolean;
+  readonly minConfidenceAutoCompact: number;
+  readonly cooldownMinutes: number;
+  readonly shortIdleMinutes: number;
+  readonly longIdleMinutes: number;
+  readonly shortIdleMinTokens: number;
+  readonly shortIdleMinImages: number;
+  readonly shortIdleMinImageBytes: number;
+  readonly immediateMinImages: number;
+  readonly immediateMinImageBytes: number;
+  readonly longIdleMinTokens: number;
+  readonly longIdleMinImages: number;
+}
+
+export interface ContextThresholdsPolicy {
+  readonly defaultLimitTokens: number;
+  readonly hardAutoCompactTokens: number;
+  readonly tokenWarn: number;
+  readonly tokenDanger: number;
+  readonly imageCountWarn: number;
+  readonly imageCountDanger: number;
+  readonly imageBytesWarn: number;
+  readonly imageBytesDanger: number;
+  readonly cacheWarn: number;
+  readonly cacheDanger: number;
+  readonly speedWarn: number;
+  readonly speedDanger: number;
+  readonly quotaWarn: number;
+  readonly quotaDanger: number;
+  readonly evaluation: ContextEvaluationPolicy;
+}
+
+export interface ContextPolicyConfig {
+  readonly auxModel: AuxModelPolicy;
+  readonly context: ContextThresholdsPolicy;
+}
+
+export const CONTEXT_POLICY_FILENAME = "context-policy.json";
+
+export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
+  auxModel: {
+    endpoint: "http://127.0.0.1:58597/v1/anthropic/v1/messages",
+    apiKey: "devix-local",
+    retryDelayMs: 1_000,
+    perRequestTimeoutMs: 20_000,
+    totalTimeoutMs: 35_000,
+    profiles: {
+      decision: [
+        "deepseek-v4.1-flash-1017",
+        "qwen3.8-max",
+        "qwen3.8-flash",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-6-sol",
+        "gpt-5.6-sol",
+        "gpt-6-luna",
+        "qwen3.7-plus",
+        "qwen3.7-max",
+      ],
+      vision: [
+        "deepseek-v4.1-flash-1017",
+        "qwen3.8-max",
+        "qwen3.8-flash",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-6-sol",
+        "gpt-5.6-sol",
+        "gpt-6-luna",
+        "qwen3.7-plus",
+      ],
+      translation: [
+        "deepseek-v4.1-flash-1017",
+        "qwen3.8-flash",
+        "qwen3.8-max",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6.2-sol",
+        "qwen3.7-plus",
+        "qwen3.7-max",
+      ],
+    },
+    thinkingModels: [
+      "deepseek-v4.1-flash-1017",
+      "qwen3.8-max",
+      "qwen3.8-flash",
+      "qwen3.7-plus",
+      "qwen3.7-max",
+    ],
+  },
+  context: {
+    defaultLimitTokens: 300_000,
+    hardAutoCompactTokens: 300_000,
+    tokenWarn: 200_000,
+    tokenDanger: 250_000,
+    imageCountWarn: 12,
+    imageCountDanger: 25,
+    imageBytesWarn: 2 * 1024 * 1024,
+    imageBytesDanger: 4 * 1024 * 1024,
+    cacheWarn: 95,
+    cacheDanger: 90,
+    speedWarn: 50,
+    speedDanger: 30,
+    quotaWarn: 30,
+    quotaDanger: 10,
+    evaluation: {
+      enabled: true,
+      minConfidenceAutoCompact: 0.85,
+      cooldownMinutes: 10,
+      shortIdleMinutes: 5,
+      longIdleMinutes: 30,
+      shortIdleMinTokens: 150_000,
+      shortIdleMinImages: 12,
+      shortIdleMinImageBytes: 2 * 1024 * 1024,
+      immediateMinImages: 25,
+      immediateMinImageBytes: 4 * 1024 * 1024,
+      longIdleMinTokens: 150_000,
+      longIdleMinImages: 10,
+    },
+  },
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asString(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function asNumber(value: unknown, fallback: number, min = 0): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min ? value : fallback;
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+function asStringArray(value: unknown, fallback: ReadonlyArray<string>): ReadonlyArray<string> {
+  if (!Array.isArray(value)) return fallback;
+  const cleaned = value
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .map((entry) => entry.trim());
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
+  const root = asRecord(raw);
+  const aux = asRecord(root.auxModel);
+  const profiles = asRecord(aux.profiles);
+  const ctx = asRecord(root.context);
+  const ev = asRecord(ctx.evaluation);
+  const def = DEFAULT_CONTEXT_POLICY;
+
+  return {
+    auxModel: {
+      endpoint: asString(aux.endpoint, def.auxModel.endpoint),
+      apiKey: asString(aux.apiKey, def.auxModel.apiKey),
+      retryDelayMs: asNumber(aux.retryDelayMs, def.auxModel.retryDelayMs, 200),
+      perRequestTimeoutMs: asNumber(
+        aux.perRequestTimeoutMs,
+        def.auxModel.perRequestTimeoutMs,
+        2000,
+      ),
+      totalTimeoutMs: asNumber(aux.totalTimeoutMs, def.auxModel.totalTimeoutMs, 5000),
+      profiles: {
+        decision: asStringArray(profiles.decision, def.auxModel.profiles.decision),
+        vision: asStringArray(profiles.vision, def.auxModel.profiles.vision),
+        translation: asStringArray(profiles.translation, def.auxModel.profiles.translation),
+      },
+      thinkingModels: asStringArray(aux.thinkingModels, def.auxModel.thinkingModels),
+    },
+    context: {
+      defaultLimitTokens: asNumber(ctx.defaultLimitTokens, def.context.defaultLimitTokens, 10_000),
+      hardAutoCompactTokens: asNumber(
+        ctx.hardAutoCompactTokens,
+        def.context.hardAutoCompactTokens,
+        10_000,
+      ),
+      tokenWarn: asNumber(ctx.tokenWarn, def.context.tokenWarn, 1_000),
+      tokenDanger: asNumber(ctx.tokenDanger, def.context.tokenDanger, 1_000),
+      imageCountWarn: asNumber(ctx.imageCountWarn, def.context.imageCountWarn, 1),
+      imageCountDanger: asNumber(ctx.imageCountDanger, def.context.imageCountDanger, 1),
+      imageBytesWarn: asNumber(ctx.imageBytesWarn, def.context.imageBytesWarn, 1024),
+      imageBytesDanger: asNumber(ctx.imageBytesDanger, def.context.imageBytesDanger, 1024),
+      cacheWarn: asNumber(ctx.cacheWarn, def.context.cacheWarn, 0),
+      cacheDanger: asNumber(ctx.cacheDanger, def.context.cacheDanger, 0),
+      speedWarn: asNumber(ctx.speedWarn, def.context.speedWarn, 0),
+      speedDanger: asNumber(ctx.speedDanger, def.context.speedDanger, 0),
+      quotaWarn: asNumber(ctx.quotaWarn, def.context.quotaWarn, 0),
+      quotaDanger: asNumber(ctx.quotaDanger, def.context.quotaDanger, 0),
+      evaluation: {
+        enabled: asBoolean(ev.enabled, def.context.evaluation.enabled),
+        minConfidenceAutoCompact: Math.min(
+          1,
+          asNumber(ev.minConfidenceAutoCompact, def.context.evaluation.minConfidenceAutoCompact, 0),
+        ),
+        cooldownMinutes: asNumber(ev.cooldownMinutes, def.context.evaluation.cooldownMinutes, 0),
+        shortIdleMinutes: asNumber(ev.shortIdleMinutes, def.context.evaluation.shortIdleMinutes, 0),
+        longIdleMinutes: asNumber(ev.longIdleMinutes, def.context.evaluation.longIdleMinutes, 1),
+        shortIdleMinTokens: asNumber(
+          ev.shortIdleMinTokens,
+          def.context.evaluation.shortIdleMinTokens,
+          0,
+        ),
+        shortIdleMinImages: asNumber(
+          ev.shortIdleMinImages,
+          def.context.evaluation.shortIdleMinImages,
+          1,
+        ),
+        shortIdleMinImageBytes: asNumber(
+          ev.shortIdleMinImageBytes,
+          def.context.evaluation.shortIdleMinImageBytes,
+          0,
+        ),
+        immediateMinImages: asNumber(
+          ev.immediateMinImages,
+          def.context.evaluation.immediateMinImages,
+          1,
+        ),
+        immediateMinImageBytes: asNumber(
+          ev.immediateMinImageBytes,
+          def.context.evaluation.immediateMinImageBytes,
+          0,
+        ),
+        longIdleMinTokens: asNumber(
+          ev.longIdleMinTokens,
+          def.context.evaluation.longIdleMinTokens,
+          0,
+        ),
+        longIdleMinImages: asNumber(
+          ev.longIdleMinImages,
+          def.context.evaluation.longIdleMinImages,
+          1,
+        ),
+      },
+    },
+  };
+}
+
+interface CacheEntry {
+  readonly mtimeMs: number;
+  readonly policy: ContextPolicyConfig;
+}
+
+const policyCache = new Map<string, CacheEntry>();
+
+function contextPolicyPath(stateDir: string): string {
+  return NodePath.join(stateDir, CONTEXT_POLICY_FILENAME);
+}
+
+/**
+ * Hot-reloads `<stateDir>/context-policy.json` using mtime caching so edits take effect
+ * immediately without rebuilding or restarting the server.
+ */
+export function readContextPolicySync(stateDir: string | undefined): ContextPolicyConfig {
+  if (!stateDir) return DEFAULT_CONTEXT_POLICY;
+  const filePath = contextPolicyPath(stateDir);
+  try {
+    const stat = NodeFS.statSync(filePath);
+    const cached = policyCache.get(filePath);
+    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs) {
+      return cached.policy;
+    }
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(filePath, "utf8"));
+    const policy = normalizeContextPolicy(parsed);
+    policyCache.set(filePath, { mtimeMs: stat.mtimeMs, policy });
+    return policy;
+  } catch {
+    return DEFAULT_CONTEXT_POLICY;
+  }
+}
+
+export function hasContextPolicyFile(stateDir: string | undefined): boolean {
+  if (!stateDir) return false;
+  try {
+    return NodeFS.existsSync(contextPolicyPath(stateDir));
+  } catch {
+    return false;
+  }
+}
