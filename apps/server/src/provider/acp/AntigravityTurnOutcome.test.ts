@@ -479,4 +479,50 @@ describe("readAntigravityLatestStepTokenUsage", () => {
       assert.isUndefined(stale);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("excludes TTFT using metadata field 6 when computing output token speed", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped();
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      const sessionId = "9fc9995a-c007-4143-84e4-466872a16e6b";
+      const metadata = Buffer.concat([
+        encodeBytesField(1, encodeTimestamp(1_796_216_400, 0)),
+        encodeBytesField(6, encodeTimestamp(1_796_216_406, 0)),
+        encodeBytesField(8, encodeTimestamp(1_796_216_410, 0)),
+        encodeBytesField(
+          9,
+          Buffer.concat([
+            encodeVarintField(2, 5_000),
+            encodeVarintField(3, 1_000),
+            encodeVarintField(5, 95_000),
+            encodeVarintField(9, 400),
+            encodeVarintField(10, 600),
+          ]),
+        ),
+      ]);
+      const database = new NodeSqlite.DatabaseSync(path.join(conversations, `${sessionId}.db`));
+      try {
+        database.exec(
+          "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)",
+        );
+        database
+          .prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)")
+          .run(1, PLANNER_RESPONSE, metadata);
+      } finally {
+        database.close();
+      }
+
+      const usage = yield* readAntigravityLatestStepTokenUsage({
+        profileDirectory,
+        sessionId,
+        contextUsage: { usedTokens: 101_000, maxTokens: 1_048_576 },
+        minTimestampMs: 1_796_216_398_000,
+        updatedAt: "2026-12-02T13:00:10.000Z",
+      });
+      assert.equal(usage?.outputTokensPerSecond, 250);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

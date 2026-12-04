@@ -444,6 +444,8 @@ function parseAntigravityStepTokenUsage(input: {
     return undefined;
   }
   const createdAtMs = protoTimestampMs(root, 1);
+  // Field 6 marks the first streamed chunk (end of TTFT); exclude prefill/queue wait like Claude.
+  const firstChunkAtMs = protoTimestampMs(root, 6);
   const completedAtMs = protoTimestampMs(root, 8) ?? createdAtMs;
   if (
     input.minTimestampMs !== undefined &&
@@ -460,9 +462,18 @@ function parseAntigravityStepTokenUsage(input: {
   const outputTokens = Math.max(protoNumberAt(usage, 3), reasoningRaw + protoNumberAt(usage, 10));
   const reasoningOutputTokens = Math.min(outputTokens, reasoningRaw);
   if (inputTokens <= 0 && outputTokens <= 0) return undefined;
+  const decodeStartedAtMs =
+    firstChunkAtMs !== undefined &&
+    completedAtMs !== undefined &&
+    firstChunkAtMs < completedAtMs &&
+    (createdAtMs === undefined || firstChunkAtMs >= createdAtMs)
+      ? firstChunkAtMs
+      : createdAtMs;
   const durationMs =
-    createdAtMs !== undefined && completedAtMs !== undefined && completedAtMs > createdAtMs
-      ? completedAtMs - createdAtMs
+    decodeStartedAtMs !== undefined &&
+    completedAtMs !== undefined &&
+    completedAtMs > decodeStartedAtMs
+      ? completedAtMs - decodeStartedAtMs
       : undefined;
   const outputTokensPerSecond =
     outputTokens > 0 && durationMs !== undefined && durationMs > 0
