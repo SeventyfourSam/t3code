@@ -104,7 +104,9 @@ it("opens the compact confirmation dialog when idle and clickable", async () => 
   await expect.element(contextButton).not.toHaveAttribute("aria-disabled");
 
   await userEvent.hover(contextButton);
-  await expect.element(page.getByText(/Click to compact context/)).toBeVisible();
+  const idleTooltip = page.getByText(/120K \/ 300K \(40%\).*Active images: 3 \(~1\.4 MB\/turn\)/);
+  await expect.element(idleTooltip).toBeVisible();
+  await expect.element(page.getByText(/Click to compact context/)).not.toBeInTheDocument();
 
   await userEvent.click(contextButton);
   await expect.element(page.getByText("Compact conversation context?")).toBeVisible();

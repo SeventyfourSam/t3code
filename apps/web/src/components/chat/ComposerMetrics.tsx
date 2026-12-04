@@ -167,9 +167,7 @@ export function ComposerMetrics(props: {
                     }),
               );
             }
-            if (contextClickable) {
-              parts.push(gt("Click to compact context"));
-            } else if (contextDisabledWhileRunning) {
+            if (contextDisabledWhileRunning) {
               parts.push(gt("Wait for the current turn to finish before compacting"));
             }
             tooltipLabel = parts.join(" · ");
