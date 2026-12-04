@@ -151,6 +151,7 @@ export interface ThreadFeedMessage {
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender;
   readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
+  readonly rolloverKind?: import("@t3tools/contracts").OrchestrationV2RolloverKind;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
   readonly sourceThreadId: ThreadId;
   readonly createdAt: string;
@@ -1807,13 +1808,14 @@ export function deriveThreadFeedPresentation(
   // compaction it asked for.
   const compactionCommandRunIds = new Set<RunId>();
   const compactionItemRunIds = new Set<RunId>();
+  const rolloverRunIds = new Set<RunId>();
   for (const entry of feed) {
-    if (
-      entry.type === "message" &&
-      entry.message.runId !== null &&
-      isCompactionCommandMessage(entry.message)
-    ) {
-      compactionCommandRunIds.add(entry.message.runId);
+    if (entry.type === "message" && entry.message.runId !== null) {
+      if (entry.message.rolloverKind !== undefined) {
+        rolloverRunIds.add(entry.message.runId);
+      } else if (isCompactionCommandMessage(entry.message)) {
+        compactionCommandRunIds.add(entry.message.runId);
+      }
     } else if (
       entry.type === "activity-group" &&
       entry.runId !== null &&
@@ -1911,6 +1913,9 @@ export function deriveThreadFeedPresentation(
       result.push(row);
     }
     if (
+      (entry.type === "message" &&
+        entry.message.runId !== null &&
+        rolloverRunIds.has(entry.message.runId)) ||
       (entry.type === "message" &&
         entry.message.runId !== null &&
         compactionItemRunIds.has(entry.message.runId) &&
@@ -2684,6 +2689,7 @@ export function buildThreadFeed(
                 ...(item.senderThreadId ? { senderThreadId: item.senderThreadId } : {}),
                 ...(item.linkedSender ? { linkedSender: item.linkedSender } : {}),
                 ...(item.idleCompaction ? { idleCompaction: item.idleCompaction } : {}),
+                ...(item.rolloverKind ? { rolloverKind: item.rolloverKind } : {}),
               }
             : {}),
           visibility: row.visibility,

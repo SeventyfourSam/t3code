@@ -872,6 +872,8 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
+  /** Internal transparent session-rollover plumbing run (excluded from formal user turn quotas). */
+  rolloverKind: Schema.optional(Schema.Literals(["summary_request", "anchor"])),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
   /**
@@ -1315,6 +1317,12 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
   goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** True once this core compacted and should roll over transparently on the next formal turn. */
+  pendingRollover: Schema.optional(Schema.Boolean),
+  /** Set once this retired core's native session files have been deleted; blocks cross-core rollback. */
+  nativeHistoryPrunedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** Exact native file bytes deleted when this core was pruned. */
+  freedNativeBytes: Schema.optional(Schema.NullOr(NonNegativeInt)),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
 });
@@ -1551,6 +1559,9 @@ export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Typ
 export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
+export const OrchestrationV2RolloverKind = Schema.Literals(["summary_request", "anchor"]);
+export type OrchestrationV2RolloverKind = typeof OrchestrationV2RolloverKind.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
@@ -1560,6 +1571,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+  rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
    * the workflow's opening instead and keep the script behind a disclosure.
@@ -1948,6 +1960,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
     workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -2853,6 +2866,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
     workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -3644,6 +3658,7 @@ export const OrchestrationV2Command = Schema.Union([
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
@@ -4147,6 +4162,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
+  getThreadSessionMetrics: "orchestration.getThreadSessionMetrics",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -4671,6 +4687,91 @@ export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<O
   }
 }
 
+export const OrchestrationV2GetThreadSessionMetricsInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetThreadSessionMetricsInput =
+  typeof OrchestrationV2GetThreadSessionMetricsInput.Type;
+
+export const OrchestrationV2ThreadSessionCoreMetrics = Schema.Struct({
+  providerThreadId: ProviderThreadId,
+  coreIndex: PositiveInt,
+  driver: ProviderDriverKind,
+  model: Schema.NullOr(Schema.String),
+  nativeSessionId: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["active", "hot_retained", "retired", "pruned"]),
+  pendingRollover: Schema.Boolean,
+  firstRunOrdinal: Schema.NullOr(PositiveInt),
+  lastRunOrdinal: Schema.NullOr(PositiveInt),
+  compactionCount: NonNegativeInt,
+  createdAt: Schema.DateTimeUtc,
+  nativeHistoryPrunedAt: Schema.NullOr(Schema.DateTimeUtc),
+  nativeStorageBytes: Schema.NullOr(NonNegativeInt),
+  nativeFileCount: NonNegativeInt,
+  freedNativeBytes: Schema.NullOr(NonNegativeInt),
+  rollbackable: Schema.Boolean,
+});
+export type OrchestrationV2ThreadSessionCoreMetrics =
+  typeof OrchestrationV2ThreadSessionCoreMetrics.Type;
+
+export const OrchestrationV2HotZoneFormalTurn = Schema.Struct({
+  runId: RunId,
+  ordinal: PositiveInt,
+  providerThreadId: Schema.NullOr(ProviderThreadId),
+  coreIndex: Schema.NullOr(PositiveInt),
+  userMessagePreview: Schema.String,
+});
+export type OrchestrationV2HotZoneFormalTurn = typeof OrchestrationV2HotZoneFormalTurn.Type;
+
+export const OrchestrationV2ThreadSessionSqliteMetrics = Schema.Struct({
+  totalBytes: NonNegativeInt,
+  qaBytes: NonNegativeInt,
+  qaRunCount: NonNegativeInt,
+  workItemBytes: NonNegativeInt,
+  workItemCount: NonNegativeInt,
+  prunedRunCount: NonNegativeInt,
+});
+export type OrchestrationV2ThreadSessionSqliteMetrics =
+  typeof OrchestrationV2ThreadSessionSqliteMetrics.Type;
+
+export const OrchestrationV2GetThreadSessionMetricsResult = Schema.Struct({
+  threadId: ThreadId,
+  measuredAt: Schema.DateTimeUtc,
+  pendingRollover: Schema.Boolean,
+  rolloverEnabled: Schema.Boolean,
+  hotRollbackFormalTurns: NonNegativeInt,
+  activeProviderSupportsRollback: Schema.Boolean,
+  cores: Schema.Array(OrchestrationV2ThreadSessionCoreMetrics),
+  hotZoneTurns: Schema.Array(OrchestrationV2HotZoneFormalTurn),
+  turnsUntilNextCoreRetire: Schema.NullOr(PositiveInt),
+  nextRetireCoreIndex: Schema.NullOr(PositiveInt),
+  nextRetireCoreBytes: Schema.NullOr(NonNegativeInt),
+  sqlite: OrchestrationV2ThreadSessionSqliteMetrics,
+  totals: Schema.Struct({
+    nativeBytes: NonNegativeInt,
+    sqliteBytes: NonNegativeInt,
+    totalBytes: NonNegativeInt,
+    activeCoreCount: NonNegativeInt,
+    retainedCoreCount: NonNegativeInt,
+    prunedCoreCount: NonNegativeInt,
+    freedNativeBytes: NonNegativeInt,
+  }),
+});
+export type OrchestrationV2GetThreadSessionMetricsResult =
+  typeof OrchestrationV2GetThreadSessionMetricsResult.Type;
+
+export class OrchestrationV2GetThreadSessionMetricsError extends Schema.TaggedError<OrchestrationV2GetThreadSessionMetricsError>()(
+  "OrchestrationV2GetThreadSessionMetricsError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Failed to read thread session metrics.";
+  }
+}
+
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",
   "root-unavailable": "Workflow file root unavailable.",
@@ -4862,6 +4963,10 @@ export const OrchestrationV2RpcSchemas = {
   getNativeChildWork: {
     input: OrchestrationV2GetNativeChildWorkInput,
     output: OrchestrationV2GetNativeChildWorkResult,
+  },
+  getThreadSessionMetrics: {
+    input: OrchestrationV2GetThreadSessionMetricsInput,
+    output: OrchestrationV2GetThreadSessionMetricsResult,
   },
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,

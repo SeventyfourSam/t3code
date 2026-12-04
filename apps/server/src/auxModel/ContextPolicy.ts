@@ -53,9 +53,19 @@ export interface ContextThresholdsPolicy {
   readonly evaluation: ContextEvaluationPolicy;
 }
 
+export interface ContextRolloverPolicy {
+  readonly enabled: boolean;
+  readonly afterCompactions: number;
+  readonly hotRollbackFormalTurns: number;
+  readonly maxRetainedRetiredCores: number;
+  readonly pruneWorkItemsOutsideHotZone: boolean;
+  readonly keepPlanItems: boolean;
+}
+
 export interface ContextPolicyConfig {
   readonly auxModel: AuxModelPolicy;
   readonly context: ContextThresholdsPolicy;
+  readonly rollover: ContextRolloverPolicy;
 }
 
 export const CONTEXT_POLICY_FILENAME = "context-policy.json";
@@ -161,6 +171,14 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
       longIdleMinImages: 10,
     },
   },
+  rollover: {
+    enabled: true,
+    afterCompactions: 1,
+    hotRollbackFormalTurns: 5,
+    maxRetainedRetiredCores: 5,
+    pruneWorkItemsOutsideHotZone: true,
+    keepPlanItems: true,
+  },
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -210,6 +228,7 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
   const profiles = asRecord(aux.profiles);
   const ctx = asRecord(root.context);
   const ev = asRecord(ctx.evaluation);
+  const ro = asRecord(root.rollover);
   const def = DEFAULT_CONTEXT_POLICY;
 
   return {
@@ -295,6 +314,26 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
           1,
         ),
       },
+    },
+    rollover: {
+      enabled: asBoolean(ro.enabled, def.rollover.enabled),
+      afterCompactions: Math.max(
+        1,
+        Math.floor(asNumber(ro.afterCompactions, def.rollover.afterCompactions, 1)),
+      ),
+      hotRollbackFormalTurns: Math.max(
+        1,
+        Math.floor(asNumber(ro.hotRollbackFormalTurns, def.rollover.hotRollbackFormalTurns, 1)),
+      ),
+      maxRetainedRetiredCores: Math.max(
+        0,
+        Math.floor(asNumber(ro.maxRetainedRetiredCores, def.rollover.maxRetainedRetiredCores, 0)),
+      ),
+      pruneWorkItemsOutsideHotZone: asBoolean(
+        ro.pruneWorkItemsOutsideHotZone,
+        def.rollover.pruneWorkItemsOutsideHotZone,
+      ),
+      keepPlanItems: asBoolean(ro.keepPlanItems, def.rollover.keepPlanItems),
     },
   };
 }

@@ -26,6 +26,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import * as ContextRolloverService from "./ContextRolloverService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
@@ -111,6 +112,7 @@ export const layerExecutor: Layer.Layer<
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const nativeHistory = yield* NativeHistoryDeletion.NativeHistoryDeletion;
+    const contextRollover = yield* ContextRolloverService.ContextRolloverService;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const providerTurnControl = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
@@ -583,6 +585,23 @@ export const layerExecutor: Layer.Layer<
                           ),
                         ),
                 ),
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
+          case "provider-thread.rollover":
+            return contextRollover
+              .executeRollover({
+                threadId: effect.threadId,
+                sourceProviderThreadId: effect.request.sourceProviderThreadId,
+                heldRunId: effect.request.heldRunId,
+              })
+              .pipe(
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({

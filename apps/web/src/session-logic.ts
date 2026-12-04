@@ -652,6 +652,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
               ...(item.senderThreadId !== undefined ? { senderThreadId: item.senderThreadId } : {}),
               ...(item.linkedSender !== undefined ? { linkedSender: item.linkedSender } : {}),
               ...(item.idleCompaction !== undefined ? { idleCompaction: item.idleCompaction } : {}),
+              ...(item.rolloverKind !== undefined ? { rolloverKind: item.rolloverKind } : {}),
               ...(item.scheduledTaskId !== undefined
                 ? { scheduledTaskId: item.scheduledTaskId }
                 : {}),
@@ -1123,6 +1124,7 @@ export function deriveRevertTurnCountByUserMessageId(input: {
     const projectedItem =
       entry.kind === "message" ? entry.projectedItem : entry.entry.projectedItem;
     if (projectedItem?.visibility === "inherited") continue;
+    if (entry.kind === "message" && entry.message.rolloverKind === "summary_request") continue;
     const runId =
       entry.kind === "message"
         ? entry.message.runId
@@ -1143,7 +1145,12 @@ export function deriveRevertTurnCountByUserMessageId(input: {
     }
     if (entry.kind !== "message") continue;
     const { message } = entry;
-    if (message.role !== "user" || message.runId === input.unsettledRunId) continue;
+    if (
+      message.role !== "user" ||
+      message.rolloverKind !== undefined ||
+      message.runId === input.unsettledRunId
+    )
+      continue;
     if (message.inputIntent !== "turn_start" && message.inputIntent !== "queued_turn") continue;
     const target = targetByRunId.get(runId);
     if (

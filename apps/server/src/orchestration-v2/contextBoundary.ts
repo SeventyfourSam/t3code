@@ -31,6 +31,11 @@ export function contextBoundaryOrdinal(
     if (
       run.freshContext === true &&
       run.status !== "queued" &&
+      run.status !== "rolled_back" &&
+      !(
+        run.rolloverKind === "anchor" &&
+        (run.status === "failed" || run.status === "cancelled" || run.status === "interrupted")
+      ) &&
       !cancelledBeforeStart(run) &&
       run.ordinal > boundary &&
       !isScheduledFreshRun(run, projection.turnItems)

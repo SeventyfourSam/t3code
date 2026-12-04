@@ -1695,11 +1695,36 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
   );
   if (
-    !providerThread?.providerSessionId ||
+    !providerThread ||
+    (providerThread.providerSessionId === null &&
+      providerThread.nativeThreadRef?.strength !== "strong") ||
     providerThread.providerInstanceId !== projection?.thread.modelSelection.instanceId
   )
     return available;
-  available.add(0);
+  // Allow same-instance rollback across unpruned retired cores in the hot rollback zone.
+  const rollbackableCoreIds = new Set<string>([providerThread.id]);
+  for (const candidate of projection.providerThreads) {
+    if (
+      candidate.ownerNodeId === null &&
+      candidate.providerInstanceId === providerThread.providerInstanceId &&
+      candidate.driver === providerThread.driver &&
+      candidate.nativeHistoryPrunedAt == null &&
+      (candidate.providerSessionId !== null || candidate.nativeThreadRef?.strength === "strong")
+    ) {
+      rollbackableCoreIds.add(candidate.id);
+    }
+  }
+  const earliestCore = projection.providerThreads
+    .filter(
+      (candidate) =>
+        candidate.ownerNodeId === null &&
+        candidate.providerInstanceId === providerThread.providerInstanceId &&
+        candidate.firstRunOrdinal !== null,
+    )
+    .toSorted((a, b) => (a.firstRunOrdinal ?? 0) - (b.firstRunOrdinal ?? 0))[0];
+  if (earliestCore === undefined || earliestCore.nativeHistoryPrunedAt == null) {
+    available.add(0);
+  }
   const attemptsById = new Map(projection.attempts.map((attempt) => [attempt.id, attempt]));
   const providerTurnsById = new Map<
     OrchestrationV2ProviderTurn["id"],
@@ -1721,7 +1746,9 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
       latestTurnByAttempt.get(run.activeAttemptId) ??
       (attempt?.providerTurnId == null ? undefined : providerTurnsById.get(attempt.providerTurnId));
     // A ready file checkpoint alone cannot restore the provider conversation.
-    if (providerTurn?.providerThreadId === providerThread.id) available.add(run.ordinal);
+    if (providerTurn !== undefined && rollbackableCoreIds.has(providerTurn.providerThreadId)) {
+      available.add(run.ordinal);
+    }
   }
   return available;
 }

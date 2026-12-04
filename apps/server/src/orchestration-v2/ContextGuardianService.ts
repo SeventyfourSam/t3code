@@ -103,7 +103,7 @@ function isThreadIdleAndCompactable(
   if (!isListedThreadLineage(thread.lineage)) return null;
 
   const latestRun = resolveLatestCompletedRun(runs);
-  if (!latestRun) return null;
+  if (!latestRun || latestRun.rolloverKind !== undefined) return null;
 
   if (
     runs.some(

@@ -59,6 +59,7 @@ import {
   isOrchestrationV2WorkActive,
   type MessageId,
   type OrchestrationV2IdleCompaction,
+  type OrchestrationV2RolloverKind,
   type WorktreeSetupSnapshot,
   type OrchestrationV2ProjectedTurnItem,
   type RunAttemptId,
@@ -1815,16 +1816,17 @@ export function deriveMessagesTimelineRows(
   // and working indicator, from the moment the turn starts. Likewise an answered "compact before
   // continuing?" question folds into the compaction it asked for.
   const compactionRuns = new Map<RunId, OrchestrationV2IdleCompaction | undefined>();
+  const rolloverRuns = new Map<RunId, OrchestrationV2RolloverKind>();
   const compactedRunIds = new Set<RunId>();
   const pendingResumeCompactionAgeByRunId = new Map<RunId, string>();
   const resumeCompactionAgeByEntryId = new Map<string, string>();
   for (const entry of timelineEntries) {
-    if (
-      entry.kind === "message" &&
-      entry.message.runId !== null &&
-      isCompactionCommandMessage(entry.message)
-    ) {
-      compactionRuns.set(entry.message.runId, idleCompactionOf(entry.message));
+    if (entry.kind === "message" && entry.message.runId !== null) {
+      if (entry.message.rolloverKind !== undefined) {
+        rolloverRuns.set(entry.message.runId, entry.message.rolloverKind);
+      } else if (isCompactionCommandMessage(entry.message)) {
+        compactionRuns.set(entry.message.runId, idleCompactionOf(entry.message));
+      }
     } else if (entry.kind === "work" && entry.entry.runId) {
       if (timelineEntryIsCompaction(entry)) {
         compactedRunIds.add(entry.entry.runId);
@@ -2276,6 +2278,35 @@ export function deriveMessagesTimelineRows(
     }
 
     const compactionRunId = timelineEntry.message.runId;
+    if (compactionRunId !== null && rolloverRuns.has(compactionRunId)) {
+      const rolloverKind = rolloverRuns.get(compactionRunId);
+      if (timelineEntry.message.role === "user") {
+        const pending = input.isWorking && compactionRunId === unsettledRunId;
+        if (rolloverKind === "anchor") {
+          nextRows.push({
+            kind: "context-compaction",
+            id: `rollover-anchor:${compactionRunId}`,
+            createdAt: timelineEntry.createdAt,
+            label: pending
+              ? resolve(msg("Rolling over session"))
+              : resolve(msg("Session rolled over · context carried over")),
+            tokenCounts: null,
+            active: pending,
+          });
+        } else if (rolloverKind === "summary_request" && pending) {
+          nextRows.push({
+            kind: "context-compaction",
+            id: `rollover-summary:${compactionRunId}`,
+            createdAt: timelineEntry.createdAt,
+            label: resolve(msg("Preparing session handoff")),
+            tokenCounts: null,
+            active: true,
+          });
+        }
+      }
+      // Hide both the raw internal prompt and the short ack/summary reply from chat bubbles.
+      continue;
+    }
     const compactionRun =
       compactionRunId !== null && isCompactionCommandMessage(timelineEntry.message);
     if (compactionRun) {

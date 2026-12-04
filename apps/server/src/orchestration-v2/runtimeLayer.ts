@@ -1,4 +1,7 @@
 import * as NativeHistoryDeletion from "./NativeHistoryDeletion.ts";
+import * as ContextRolloverService from "./ContextRolloverService.ts";
+import * as ThreadRetentionService from "./ThreadRetentionService.ts";
+import * as ThreadSessionMetricsQuery from "./ThreadSessionMetricsQuery.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -377,23 +380,47 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
     ),
   ),
 );
-const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
+const layerNativeHistoryDeletionProvided = NativeHistoryDeletion.layer.pipe(
   Layer.provide(
-    NativeHistoryDeletion.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
-          ProjectStore.layer,
-          layerThreadManagementProvided,
-          IdAllocator.layer,
-          layerEventSink,
-          ThreadCommandExecutor.layer,
-          ProjectionStore.layer,
-          EffectOutbox.layer,
-        ),
-      ),
+    Layer.mergeAll(
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+      ProjectStore.layer,
+      layerThreadManagementProvided,
+      IdAllocator.layer,
+      layerEventSink,
+      ThreadCommandExecutor.layer,
+      ProjectionStore.layer,
+      EffectOutbox.layer,
     ),
   ),
+);
+const layerThreadRetentionProvided = ThreadRetentionService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerOrchestratorProvided,
+      ProjectionStore.layer,
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+      layerNativeHistoryDeletionProvided,
+      layerCheckpointServiceProvided,
+    ),
+  ),
+);
+const layerContextRolloverProvided = ContextRolloverService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(layerOrchestratorProvided, ProjectionStore.layer, layerThreadRetentionProvided),
+  ),
+);
+const layerThreadSessionMetricsQueryProvided = ThreadSessionMetricsQuery.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ProjectionStore.layer,
+      ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+    ),
+  ),
+);
+const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
+  Layer.provide(layerNativeHistoryDeletionProvided),
+  Layer.provide(layerContextRolloverProvided),
   Layer.provide(
     Layer.mergeAll(
       layerRunFinalizationServiceProvided,
@@ -450,6 +477,9 @@ export const layer = Layer.mergeAll(
   layerProviderAuthServiceProvided,
   layerProviderRuntimeRecoveryProvided,
   layerProjectionMaintenanceProvided,
+  layerThreadRetentionProvided,
+  layerContextRolloverProvided,
+  layerThreadSessionMetricsQueryProvided,
   layerLegacyV1ThreadImporterProvided,
 );
 

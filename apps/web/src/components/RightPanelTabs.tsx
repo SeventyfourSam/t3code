@@ -47,6 +47,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Database,
   FileDiff,
   Files,
   Globe2,
@@ -160,6 +161,8 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where session details are not offered. */
+  onAddSession?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -168,6 +171,7 @@ export interface RightPanelTabsProps {
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
   sideChatAvailable?: boolean;
+  sessionAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
@@ -197,6 +201,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
   sideChat: msg("Side chats start after the first message."),
+  session: msg("Session details are only available for server threads."),
 } as const;
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
@@ -222,6 +227,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
   sideChat: msg("Available after the first message."),
+  session: msg("Available for server threads."),
 } as const;
 
 type TabContextMenuAction =
@@ -341,6 +347,7 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  onAddSession?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -350,6 +357,7 @@ function RightPanelEmptyState(props: {
   deviceAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
+  sessionAvailable: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -413,6 +421,19 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddSession
+      ? [
+          {
+            label: msg("Session"),
+            description: msg("Inspect session cores, hot rollback zone, and local storage."),
+            icon: Database,
+            shortcut: "I",
+            available: props.sessionAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.session),
+            onClick: props.onAddSession,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -598,6 +619,8 @@ function surfaceTitle(
   switch (surface.kind) {
     case "diff":
       return resolve(msg("Diff"));
+    case "session":
+      return resolve(msg("Session"));
     case "files":
       return resolve(msg("Files"));
     case "file":
@@ -691,6 +714,8 @@ function SurfaceIcon({
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
       return <FileDiff className="size-3 shrink-0" />;
+    case "session":
+      return <Database className="size-3 shrink-0" />;
     case "files":
       return <Files className="size-3 shrink-0" />;
     case "file":
@@ -1213,6 +1238,18 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddSession
+      ? [
+          {
+            label: msg("Session"),
+            icon: Database,
+            shortcut: "I",
+            available: props.sessionAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.session),
+            onClick: props.onAddSession,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -1688,6 +1725,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSideChat={props.onAddSideChat}
+            onAddSession={props.onAddSession}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}
@@ -1697,6 +1735,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             deviceAvailable={props.deviceAvailable}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
+            sessionAvailable={props.sessionAvailable === true}
           />
         ) : (
           props.children

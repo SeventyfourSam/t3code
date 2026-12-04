@@ -192,8 +192,9 @@ export const layer: Layer.Layer<
       ) {
         return yield* invalidTarget();
       }
+      const isCrossCoreRollback = providerThread.id !== context.thread.activeProviderThreadId;
       if (
-        providerThread.id !== context.thread.activeProviderThreadId ||
+        (isCrossCoreRollback && providerThread.nativeHistoryPrunedAt != null) ||
         providerThread.providerInstanceId !== context.thread.modelSelection.instanceId
       ) {
         return yield* new CheckpointRollbackExecutionError({
@@ -396,6 +397,27 @@ export const layer: Layer.Layer<
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
 
+      if (isCrossCoreRollback && context.thread.activeProviderThreadId !== null) {
+        const { providerThreads: allCores } = yield* projections
+          .getThreadRecords(input.threadId, ["providerThreads"], {})
+          .pipe(Effect.orElseSucceed(() => ({ providerThreads: [] })));
+        const supersededActive = allCores.find(
+          (candidate) => candidate.id === context.thread.activeProviderThreadId,
+        );
+        if (
+          supersededActive?.providerSessionId != null &&
+          supersededActive.providerSessionId !== providerThread.providerSessionId
+        ) {
+          yield* sessions
+            .detach({
+              providerSessionId: supersededActive.providerSessionId,
+              threadId: input.threadId,
+              detail: "Rolled back to an earlier conversation core.",
+            })
+            .pipe(Effect.ignore);
+        }
+      }
+
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
         thread: context.thread,
@@ -434,8 +456,11 @@ export const layer: Layer.Layer<
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
       );
 
+      const targetCoreHasRunsToRollback = runsToRollback.some(
+        (run) => run.providerThreadId === providerThread.id,
+      );
       const snapshot =
-        runsToRollback.length === 0
+        runsToRollback.length === 0 || (isCrossCoreRollback && !targetCoreHasRunsToRollback)
           ? { providerThread }
           : yield* session.rollbackThread({
               providerThread,
@@ -471,7 +496,7 @@ export const layer: Layer.Layer<
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
           // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestorable.length > 0) {
+          if ((input.requestId !== undefined && unrestorable.length > 0) || isCrossCoreRollback) {
             const thread = yield* projections.getThread(input.threadId);
             events.push(
               yield* makeEvent({
@@ -481,16 +506,52 @@ export const layer: Layer.Layer<
                 occurredAt: now,
                 payload: {
                   ...thread,
-                  rollbackUnrestored: {
-                    requestId: input.requestId,
-                    repositories: unrestorable.map(
-                      (repository) => repository.label ?? path.basename(repository.cwd),
-                    ),
-                  },
+                  ...(isCrossCoreRollback ? { activeProviderThreadId: providerThread.id } : {}),
+                  ...(input.requestId !== undefined && unrestorable.length > 0
+                    ? {
+                        rollbackUnrestored: {
+                          requestId: input.requestId,
+                          repositories: unrestorable.map(
+                            (repository) => repository.label ?? path.basename(repository.cwd),
+                          ),
+                        },
+                      }
+                    : {}),
                   updatedAt: now,
                 },
               }),
             );
+          }
+          if (isCrossCoreRollback) {
+            const { providerThreads: allCores } = yield* projections.getThreadRecords(
+              input.threadId,
+              ["providerThreads"],
+              {},
+            );
+            for (const core of allCores) {
+              if (
+                core.id !== providerThread.id &&
+                core.ownerNodeId === null &&
+                (core.firstRunOrdinal ?? 0) > targetOrdinal &&
+                core.status !== "closed"
+              ) {
+                events.push(
+                  yield* makeEvent({
+                    type: "provider-thread.updated",
+                    threadId: input.threadId,
+                    driver: core.driver,
+                    providerInstanceId: core.providerInstanceId,
+                    occurredAt: now,
+                    payload: {
+                      ...core,
+                      status: "closed",
+                      pendingRollover: false,
+                      updatedAt: now,
+                    },
+                  }),
+                );
+              }
+            }
           }
           events.push(
             yield* makeEvent({
@@ -501,6 +562,7 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                pendingRollover: false,
                 lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
                 updatedAt: now,
               },

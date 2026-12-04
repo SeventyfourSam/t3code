@@ -6553,14 +6553,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               rootNodes: [],
               staleCheckpoints: [],
             };
+            const hasRollbackHandle =
+              providerThread !== undefined &&
+              (providerThread.providerSessionId !== null ||
+                providerThread.nativeThreadRef?.strength === "strong");
+            const matchesActiveOrUnprunedCore =
+              providerThread !== undefined &&
+              (providerThread.id === thread.activeProviderThreadId ||
+                (providerThread.nativeHistoryPrunedAt == null &&
+                  providerThread.providerInstanceId === thread.modelSelection.instanceId));
             if (
               providerThread === undefined ||
-              providerThread.providerSessionId === null ||
+              !hasRollbackHandle ||
               checkpoint === undefined ||
               scope === undefined ||
               checkpoint.scopeId !== scope.id ||
               checkpoint.status === "stale" ||
-              providerThread.id !== thread.activeProviderThreadId ||
+              !matchesActiveOrUnprunedCore ||
               providerThread.providerInstanceId !== thread.modelSelection.instanceId
             )
               return context;
@@ -6578,7 +6587,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WHERE thread_id = ${threadId} AND ordinal > ${targetOrdinal}
               AND status IN ('completed', 'interrupted', 'failed', 'cancelled')
             ORDER BY ordinal ASC`,
-                sql<PayloadRow>`SELECT session.payload_json
+                providerThread.providerSessionId === null
+                  ? Effect.succeed([] as ReadonlyArray<PayloadRow>)
+                  : sql<PayloadRow>`SELECT session.payload_json
             FROM orchestration_v2_projection_provider_sessions AS session
             JOIN orchestration_v2_projection_provider_session_bindings AS binding
               ON binding.provider_session_id = session.provider_session_id

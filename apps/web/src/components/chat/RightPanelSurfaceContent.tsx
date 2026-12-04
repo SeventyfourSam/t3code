@@ -23,6 +23,7 @@ import {
   type PersistentThreadTerminalPanelProps,
 } from "../PersistentThreadTerminals";
 import { IssueDetailPanel } from "../issue/IssueDetailPanel";
+import { SessionDetailsPanel } from "./SessionDetailsPanel";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
@@ -124,6 +125,14 @@ export function RightPanelSurfaceContent(props: {
             visible={visible}
           />
         </Suspense>
+      );
+    case "session":
+      return (
+        <SessionDetailsPanel
+          environmentId={props.environmentId}
+          threadId={threadRef.threadId}
+          visible={visible && props.activeSurfaceId === surface.id}
+        />
       );
     case "pull-request": {
       const pullRequest = props.pullRequest;
