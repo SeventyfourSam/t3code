@@ -45,14 +45,17 @@ const icons = {
   weekly: CalendarDaysIcon,
 };
 
-function toneClassName(tone: ComposerMetricTone): string | undefined {
+function toneClassName(tone: ComposerMetricTone, interactive = true): string | undefined {
   switch (tone) {
     case "warning":
       return "text-warning";
     case "danger":
       return "text-destructive font-medium";
     case "suggest":
-      return "rounded-full bg-destructive px-1.5 py-0.5 font-semibold text-destructive-foreground shadow-xs hover:bg-destructive/90";
+      return cn(
+        "rounded-full bg-destructive px-1.5 py-0.5 font-semibold text-destructive-foreground shadow-xs",
+        interactive && "hover:bg-destructive/90",
+      );
     default:
       return undefined;
   }
@@ -196,6 +199,16 @@ export function ComposerMetrics(props: {
                 : ` · ${gt("Compact")}`
               : "";
 
+          const isButtonDisabled = isContextButton ? !contextClickable : pending;
+          const handleButtonClick = () => {
+            if (isButtonDisabled) return;
+            if (isContextButton) {
+              setCompactDialogOpen(true);
+            } else {
+              void onRefresh();
+            }
+          };
+
           return (
             <SharedTooltipTrigger
               key={metric}
@@ -204,20 +217,21 @@ export function ComposerMetrics(props: {
                 actionable ? (
                   <button
                     type="button"
-                    disabled={isContextButton ? !contextClickable : pending}
-                    aria-busy={isQuotaRefresh ? pending : undefined}
-                    onClick={isContextButton ? () => setCompactDialogOpen(true) : onRefresh}
+                    aria-disabled={isButtonDisabled || undefined}
+                    aria-busy={isQuotaRefresh && pending ? true : undefined}
+                    onClick={handleButtonClick}
                     className={cn(
-                      "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60",
-                      tone !== "suggest" && "hover:text-foreground",
-                      toneClassName(tone),
+                      "inline-flex items-center gap-1 whitespace-nowrap rounded-sm focus-visible:outline-ring",
+                      isButtonDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                      !isButtonDisabled && tone !== "suggest" && "hover:text-foreground",
+                      toneClassName(tone, !isButtonDisabled),
                     )}
                   />
                 ) : (
                   <span
                     className={cn(
                       "inline-flex items-center gap-1 whitespace-nowrap",
-                      toneClassName(tone),
+                      toneClassName(tone, false),
                     )}
                   />
                 )
