@@ -13021,12 +13021,15 @@
   "d072c094ed23cb48": "Weekly quota remaining",
   "ea179810633fdece": "Active images: {count} (~{size}/turn)",
   "f0a6a7cc6e78acb7": "Active images: {count}",
-  "2e9f57833d777427": "New thread suggested: {reason}",
-  "38285cd5d6c21f4f": "Compact suggested: {reason}",
   "179812d745477882": "Wait for the current turn to finish before compacting",
   "0bde867dbbca0798": "Compact",
   "ebb77ead37088c4d": "Compact conversation context?",
   "e28140eb3c5fed94": "Current context usage is {range}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
   "40e5ec402067344e": "Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
-  "40d039d666ed6568": "Evaluation note: {reason}"
+  "40d039d666ed6568": "Evaluation note: {reason}",
+  "90d2a920295fd159": "Context usage",
+  "4c7a2aa69358d125": "Active images",
+  "d4c22b6d22fe95a0": "{count} · ~{size}/turn",
+  "86cc6576b8c2594f": "New thread suggested",
+  "39d0039df08411ce": "Compact suggested"
 }

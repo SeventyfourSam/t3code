@@ -13007,12 +13007,15 @@
   "d072c094ed23cb48": "Cuota semanal restante",
   "ea179810633fdece": "Imágenes activas: {count} (~{size}/turno)",
   "f0a6a7cc6e78acb7": "Imágenes activas: {count}",
-  "2e9f57833d777427": "Se sugiere un nuevo hilo: {reason}",
-  "38285cd5d6c21f4f": "Se sugiere compactar: {reason}",
   "179812d745477882": "Espera a que termine el turno actual antes de compactar",
   "0bde867dbbca0798": "Compactar",
   "ebb77ead37088c4d": "¿Compactar el contexto de la conversación?",
   "e28140eb3c5fed94": "El uso actual del contexto es {range}. La compactación resume turnos anteriores y limpia salidas de herramientas e imágenes antiguas de la ventana activa.",
   "40e5ec402067344e": "La compactación resume turnos anteriores y limpia salidas de herramientas e imágenes antiguas de la ventana activa.",
-  "40d039d666ed6568": "Nota de evaluación: {reason}"
+  "40d039d666ed6568": "Nota de evaluación: {reason}",
+  "90d2a920295fd159": "Uso de contexto",
+  "4c7a2aa69358d125": "Imágenes activas",
+  "d4c22b6d22fe95a0": "{count} · ~{size}/turno",
+  "86cc6576b8c2594f": "Se sugiere nuevo hilo",
+  "39d0039df08411ce": "Se sugiere compactar"
 }

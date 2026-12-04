@@ -19,7 +19,7 @@ import type {
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CalendarDaysIcon, ChartPieIcon, Clock5Icon, DatabaseIcon, GaugeIcon } from "lucide-react";
@@ -48,13 +48,13 @@ const icons = {
 function toneClassName(tone: ComposerMetricTone, interactive = true): string | undefined {
   switch (tone) {
     case "warning":
-      return "text-warning";
+      return "text-warning-foreground";
     case "danger":
-      return "text-destructive font-medium";
+      return "text-destructive-foreground font-medium";
     case "suggest":
       return cn(
-        "rounded-full bg-destructive px-1.5 py-0.5 font-semibold text-destructive-foreground shadow-xs",
-        interactive && "hover:bg-destructive/90",
+        "rounded-full bg-destructive px-2 py-0.5 font-medium text-white shadow-xs dark:bg-destructive/80",
+        interactive && "hover:bg-destructive/90 dark:hover:bg-destructive/90",
       );
     default:
       return undefined;
@@ -144,33 +144,129 @@ export function ComposerMetrics(props: {
           const actionable = isQuotaRefresh || isContextButton;
           const label = m(composerMetricLabels[metric]);
 
-          let tooltipLabel: string;
+          let tooltipLabel: ReactNode;
+          let tooltipKey: string;
           if (metric === "context") {
-            const parts: string[] = [];
-            if (contextRange !== null) {
-              const pct = metrics.context !== null ? ` (${Math.round(metrics.context)}%)` : "";
-              parts.push(`${label} · ${contextRange}${pct}`);
-            } else {
-              parts.push(label);
-            }
-            if (activeImagesSummary !== null) {
-              parts.push(activeImagesSummary);
-            }
-            if (metrics.compactionAdvice !== null) {
-              parts.push(
-                metrics.compactionAdvice.decision === "suggest_new_thread"
-                  ? gt("New thread suggested: {reason}", {
-                      reason: metrics.compactionAdvice.reason,
-                    })
-                  : gt("Compact suggested: {reason}", {
-                      reason: metrics.compactionAdvice.reason,
-                    }),
-              );
-            }
-            if (contextDisabledWhileRunning) {
-              parts.push(gt("Wait for the current turn to finish before compacting"));
-            }
-            tooltipLabel = parts.join(" · ");
+            const pct = metrics.context !== null ? Math.round(metrics.context) : null;
+            const imageCount = metrics.activeImageCount ?? 0;
+            const imageBytes = metrics.activeImageBytes ?? 0;
+            const imageTone =
+              imageCount >= metrics.thresholds.imageCountDanger ||
+              imageBytes >= metrics.thresholds.imageBytesDanger
+                ? "danger"
+                : imageCount >= metrics.thresholds.imageCountWarn ||
+                    imageBytes >= metrics.thresholds.imageBytesWarn
+                  ? "warning"
+                  : "normal";
+            const pctClass =
+              tone === "danger" || tone === "suggest"
+                ? "text-destructive-foreground"
+                : tone === "warning"
+                  ? "text-warning-foreground"
+                  : "text-muted-foreground";
+            const barClass =
+              tone === "danger" || tone === "suggest"
+                ? "bg-destructive"
+                : tone === "warning"
+                  ? "bg-warning"
+                  : "bg-muted-foreground";
+            const hasRichDetails =
+              contextRange !== null ||
+              imageCount > 0 ||
+              metrics.compactionAdvice !== null ||
+              contextDisabledWhileRunning;
+
+            tooltipKey = [
+              contextRange ?? "",
+              pct ?? "",
+              imageCount,
+              imageSizeLabel ?? "",
+              metrics.compactionAdvice?.decision ?? "",
+              metrics.compactionAdvice?.reason ?? "",
+              contextDisabledWhileRunning ? "running" : "idle",
+              tone,
+            ].join("|");
+
+            tooltipLabel = hasRichDetails ? (
+              <div className="flex min-w-52 max-w-72 flex-col gap-1.5 py-0.5 text-left">
+                {contextRange !== null ? (
+                  <div>
+                    <div className="flex items-baseline justify-between gap-4">
+                      <span className="text-2xs text-muted-foreground">{gt("Context usage")}</span>
+                      <span className="inline-flex items-baseline gap-1.5 font-semibold tabular-nums text-popover-foreground">
+                        <span>{contextRange}</span>
+                        {pct !== null ? (
+                          <span className={cn("text-2xs font-medium", pctClass)}>{pct}%</span>
+                        ) : null}
+                      </span>
+                    </div>
+                    {pct !== null ? (
+                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-foreground/10">
+                        <div
+                          className={cn("h-full rounded-full", barClass)}
+                          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="text-popover-foreground">{label}</div>
+                )}
+
+                {imageCount > 0 ? (
+                  <div className="flex items-center justify-between gap-3 text-2xs tabular-nums">
+                    <span className="text-muted-foreground">{gt("Active images")}</span>
+                    <span
+                      className={cn(
+                        imageTone === "danger"
+                          ? "font-medium text-destructive-foreground"
+                          : imageTone === "warning"
+                            ? "text-warning-foreground"
+                            : "text-popover-foreground",
+                      )}
+                    >
+                      {imageSizeLabel !== null
+                        ? gt("{count} · ~{size}/turn", {
+                            count: imageCount,
+                            size: imageSizeLabel,
+                          })
+                        : String(imageCount)}
+                    </span>
+                  </div>
+                ) : null}
+
+                {metrics.compactionAdvice !== null ? (
+                  <>
+                    <div className="h-px bg-border" />
+                    <div className="flex flex-col gap-0.5">
+                      <div className="inline-flex items-center gap-1.5 text-2xs font-semibold text-destructive-foreground">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-destructive"
+                        />
+                        {metrics.compactionAdvice.decision === "suggest_new_thread"
+                          ? gt("New thread suggested")
+                          : gt("Compact suggested")}
+                      </div>
+                      <div className="text-xs leading-relaxed text-popover-foreground/90">
+                        {metrics.compactionAdvice.reason}
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+
+                {contextDisabledWhileRunning ? (
+                  <>
+                    <div className="h-px bg-border" />
+                    <div className="text-2xs text-muted-foreground">
+                      {gt("Wait for the current turn to finish before compacting")}
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : (
+              label
+            );
           } else {
             const detail =
               metric === "fiveHour"
@@ -178,24 +274,20 @@ export function ComposerMetrics(props: {
                 : metric === "weekly"
                   ? formatQuotaResetTime(metrics.weeklyResetsAt)
                   : null;
-            tooltipLabel =
+            const textLabel =
               detail !== null
                 ? `${label} · ${detail}`
                 : isQuotaRefresh
                   ? `${label} · ${gt("Refresh")}`
                   : label;
+            tooltipLabel = textLabel;
+            tooltipKey = textLabel;
           }
 
           const displayValue =
             metric === "context"
               ? formatComposerMetric("context", metrics.contextUsedTokens)
               : formatComposerMetric(metric, metrics[metric]);
-          const suggestSuffix =
-            metric === "context" && tone === "suggest"
-              ? metrics.compactionAdvice?.decision === "suggest_new_thread"
-                ? ` · ${gt("New thread")}`
-                : ` · ${gt("Compact")}`
-              : "";
 
           const isButtonDisabled = isContextButton ? !contextClickable : pending;
           const handleButtonClick = () => {
@@ -211,6 +303,7 @@ export function ComposerMetrics(props: {
             <SharedTooltipTrigger
               key={metric}
               label={tooltipLabel}
+              contentKey={tooltipKey}
               render={
                 actionable ? (
                   <button
@@ -238,7 +331,6 @@ export function ComposerMetrics(props: {
               <Icon aria-hidden="true" className="size-3 shrink-0" />
               <span className="sr-only">{label} </span>
               {displayValue}
-              {suggestSuffix}
             </SharedTooltipTrigger>
           );
         })}

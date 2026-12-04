@@ -13012,12 +13012,15 @@
   "d072c094ed23cb48": "Quota hebdomadaire restant",
   "ea179810633fdece": "Images actives : {count} (~{size}/tour)",
   "f0a6a7cc6e78acb7": "Images actives : {count}",
-  "2e9f57833d777427": "Nouveau fil suggéré : {reason}",
-  "38285cd5d6c21f4f": "Compactage suggéré : {reason}",
   "179812d745477882": "Attendez la fin du tour en cours avant de compacter",
   "0bde867dbbca0798": "Compacter",
   "ebb77ead37088c4d": "Compacter le contexte de la conversation ?",
   "e28140eb3c5fed94": "L'utilisation actuelle du contexte est de {range}. Le compactage résume les tours précédents et supprime les anciennes sorties d'outils et images de la fenêtre active.",
   "40e5ec402067344e": "Le compactage résume les tours précédents et supprime les anciennes sorties d'outils et images de la fenêtre active.",
-  "40d039d666ed6568": "Note d'évaluation : {reason}"
+  "40d039d666ed6568": "Note d'évaluation : {reason}",
+  "90d2a920295fd159": "Utilisation du contexte",
+  "4c7a2aa69358d125": "Images actives",
+  "d4c22b6d22fe95a0": "{count} · ~{size}/tour",
+  "86cc6576b8c2594f": "Nouveau fil conseillé",
+  "39d0039df08411ce": "Compactage conseillé"
 }

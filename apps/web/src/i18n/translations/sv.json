@@ -13019,12 +13019,15 @@
   "d072c094ed23cb48": "Återstående veckokvot",
   "ea179810633fdece": "Aktiva bilder: {count} (~{size}/tur)",
   "f0a6a7cc6e78acb7": "Aktiva bilder: {count}",
-  "2e9f57833d777427": "Ny tråd rekommenderas: {reason}",
-  "38285cd5d6c21f4f": "Komprimering rekommenderas: {reason}",
   "179812d745477882": "Vänta tills aktuell tur är klar innan du komprimerar",
   "0bde867dbbca0798": "Komprimera",
   "ebb77ead37088c4d": "Komprimera konversationskontexten?",
   "e28140eb3c5fed94": "Aktuell kontextanvändning är {range}. Komprimering sammanfattar tidigare turer och rensar gamla verktygsutdata och bilder från det aktiva fönstret.",
   "40e5ec402067344e": "Komprimering sammanfattar tidigare turer och rensar gamla verktygsutdata och bilder från det aktiva fönstret.",
-  "40d039d666ed6568": "Utvärderingsnotering: {reason}"
+  "40d039d666ed6568": "Utvärderingsnotering: {reason}",
+  "90d2a920295fd159": "Kontextanvändning",
+  "4c7a2aa69358d125": "Aktiva bilder",
+  "d4c22b6d22fe95a0": "{count} · ~{size}/tur",
+  "86cc6576b8c2594f": "Ny tråd rekommenderas",
+  "39d0039df08411ce": "Komprimering rekommenderas"
 }

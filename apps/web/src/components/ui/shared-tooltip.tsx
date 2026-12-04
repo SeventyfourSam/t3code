@@ -334,6 +334,7 @@ export function SharedTooltipTrigger({
   render,
   children,
   label,
+  contentKey,
   side = "top",
   align,
   sideOffset,
@@ -344,6 +345,7 @@ export function SharedTooltipTrigger({
   render: ReactElement;
   children?: ReactNode;
   label: ReactNode;
+  contentKey?: unknown;
   side?: SharedTooltipContent["side"];
   align?: SharedTooltipContent["align"];
   sideOffset?: SharedTooltipContent["sideOffset"];
@@ -355,7 +357,7 @@ export function SharedTooltipTrigger({
   const tooltip = useSharedTooltip(
     {
       render: () => label,
-      contentKey: label,
+      contentKey: contentKey ?? label,
       side,
       ...(align ? { align } : {}),
       ...(sideOffset === undefined ? {} : { sideOffset }),
