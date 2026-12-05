@@ -43,7 +43,8 @@ export class TranslationStore {
       );
       CREATE INDEX IF NOT EXISTS translation_queue ON translation_jobs(delivery,status,retry_at);
       CREATE INDEX IF NOT EXISTS translation_context ON translation_jobs(thread,at,id);
-      UPDATE translation_jobs SET status='queued',revision=revision+1 WHERE status='working';
+      UPDATE translation_jobs SET status='queued',retry_at=0,revision=revision+1 WHERE status='working';
+      UPDATE translation_jobs SET retry_at=0,revision=revision+1 WHERE status='retrying';
       UPDATE translation_jobs SET delivery='pending',revision=revision+1 WHERE delivery='dispatching';
     `);
     // Older jobs and summaries can contain other providers, including in mixed threads.
@@ -423,7 +424,7 @@ export class TranslationStore {
     const views = new Map(rows.map((job) => [job.view_id, job]));
     return [...views.values()].map((job) => ({
       id: job.view_id,
-      status: job.status,
+      status: job.status === "working" && job.attempts > 0 ? "retrying" : job.status,
       delivery: job.delivery,
       revision: job.revision,
       ...(job.status !== "cancelled" &&

@@ -18,6 +18,7 @@ import { T, useGT } from "gt-react";
 import { LanguagesIcon } from "lucide-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useState } from "react";
+import { cn } from "~/lib/utils";
 import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -82,6 +83,35 @@ function restoreTranslatedAnswerValue(
   return current;
 }
 
+function TranslationOrbitBadge({ retrying, label }: { retrying: boolean; label: string }) {
+  return (
+    <SharedTooltipTrigger
+      label={label}
+      render={
+        <span
+          role="status"
+          aria-label={label}
+          className={cn(
+            "relative inline-flex size-5 shrink-0 items-center justify-center rounded-full shadow-xs",
+            retrying ? "bg-warning-surface text-warning" : "bg-info/15 text-info",
+          )}
+        />
+      }
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute inset-0 animate-spin rounded-full border-2",
+          retrying
+            ? "border-warning/20 border-t-warning border-r-warning/50"
+            : "border-info/20 border-t-info border-r-info/50",
+        )}
+      />
+      <LanguagesIcon className="size-2.5 animate-pulse" />
+    </SharedTooltipTrigger>
+  );
+}
+
 export function useTranslatedText(
   target: ThreadTarget | null,
   source: { readonly messageId: MessageId } | { readonly itemId: TurnItemId },
@@ -105,6 +135,15 @@ export function useTranslatedText(
   const showTranslated = preferTranslation ?? (!sent && state?.enabled === true);
   const text = showTranslated ? (translated ?? original) : (sentOriginal ?? original);
   const toggleLabel = showTranslated ? gt("Show original") : gt("Show translation");
+  const isTranslating = Boolean(
+    !translated &&
+    entry &&
+    (entry.status === "queued" ||
+      entry.status === "working" ||
+      entry.status === "retrying" ||
+      entry.status === "failed"),
+  );
+  const isRetrying = entry?.status === "retrying" || entry?.status === "failed";
   const action = translated ? (
     <SharedTooltipTrigger
       label={toggleLabel}
@@ -120,10 +159,19 @@ export function useTranslatedText(
     >
       <LanguagesIcon className="size-3" />
     </SharedTooltipTrigger>
-  ) : target && entry?.status === "failed" && !sent ? (
-    <RetryTranslation target={target} id={entry.id} />
+  ) : isTranslating ? (
+    <TranslationOrbitBadge
+      retrying={isRetrying}
+      label={isRetrying ? gt("Retrying translation…") : gt("Translating…")}
+    />
   ) : null;
-  return { text, action, isClaude, showingTranslation: Boolean(showTranslated && translated) };
+  return {
+    text,
+    action,
+    isClaude,
+    showingTranslation: Boolean(showTranslated && translated),
+    isTranslating,
+  };
 }
 
 export function useTranslatedUserInputQuestions(
@@ -285,27 +333,6 @@ export function useTranslatedQuestionAnswer(
   };
 }
 
-function RetryTranslation({ target, id }: { target: ThreadTarget; id: string }) {
-  const control = orchestrationEnvironment.v2.controlTranslation;
-  const canOperate = useAtomValue(control.permissionAtom(target.environmentId));
-  const run = useAtomCommand(control);
-  if (!canOperate) return null;
-  return (
-    <Button
-      size="xs"
-      variant="ghost"
-      onClick={() =>
-        void run({
-          environmentId: target.environmentId,
-          input: { threadId: target.threadId, action: { type: "retry", id } },
-        })
-      }
-    >
-      <T>Retry translation</T>
-    </Button>
-  );
-}
-
 export function useThreadTranslationToggle(target: ThreadTarget) {
   const { state } = useThreadTranslation(target);
   const control = orchestrationEnvironment.v2.controlTranslation;
@@ -325,7 +352,8 @@ export function useThreadTranslationToggle(target: ThreadTarget) {
   };
 }
 
-export function ThreadTranslationControls({ target }: { target: ThreadTarget }) {
+export function PendingTranslationMessages({ target }: { target: ThreadTarget }) {
+  const gt = useGT();
   const { state } = useThreadTranslation(target);
   const control = orchestrationEnvironment.v2.controlTranslation;
   const canOperate = useAtomValue(control.permissionAtom(target.environmentId));
@@ -336,40 +364,47 @@ export function ThreadTranslationControls({ target }: { target: ThreadTarget }) 
   );
   if (pending.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-col items-start gap-1 pb-1">
-      {pending.map((entry) => (
-        <div
-          key={entry.id}
-          className="flex w-full min-w-0 items-center gap-2 text-xs"
-          role="status"
-        >
-          <span className="shrink-0 text-muted-foreground">
-            {entry.status === "retrying" ? (
-              <T>Retrying translation…</T>
-            ) : (
-              <T>Translating before sending…</T>
-            )}
-          </span>
-          <span className="min-w-0 truncate">{entry.original}</span>
-          {canOperate && entry.delivery === "pending" ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                void run({
-                  environmentId: target.environmentId,
-                  input: {
-                    threadId: target.threadId,
-                    action: { type: "cancel", messageId: MessageKey.make(entry.id) },
-                  },
-                })
-              }
-            >
-              <T>Cancel send</T>
-            </Button>
-          ) : null}
-        </div>
-      ))}
+    <div className="messages-timeline-row-frame">
+      <div className="chat-content-lane flex flex-col gap-3 py-2">
+        {pending.map((entry) => {
+          const retrying = entry.status === "retrying" || entry.status === "failed";
+          return (
+            <div key={entry.id} className="flex flex-col items-end gap-1.5">
+              <div
+                className={cn(
+                  "max-w-[80%] min-w-0 rounded-2xl rounded-br-md border border-dashed bg-message p-3 text-sm leading-relaxed whitespace-pre-wrap break-words text-message-foreground opacity-80",
+                  retrying ? "border-warning/50" : "border-info/45",
+                )}
+              >
+                {entry.original}
+              </div>
+              <div className="flex items-center justify-end gap-1.5">
+                <TranslationOrbitBadge
+                  retrying={retrying}
+                  label={retrying ? gt("Retrying translation…") : gt("Translating…")}
+                />
+                {canOperate && entry.delivery === "pending" ? (
+                  <button
+                    type="button"
+                    className="inline-flex h-4.5 cursor-pointer items-center rounded-full border border-border/80 px-1.5 text-2xs leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() =>
+                      void run({
+                        environmentId: target.environmentId,
+                        input: {
+                          threadId: target.threadId,
+                          action: { type: "cancel", messageId: MessageKey.make(entry.id) },
+                        },
+                      })
+                    }
+                  >
+                    <T>Cancel</T>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

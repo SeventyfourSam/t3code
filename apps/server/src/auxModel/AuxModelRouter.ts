@@ -176,16 +176,25 @@ export async function requestAuxMessages(
         sawRateLimit || consecutiveRateLimitPasses > 0
           ? policy.perRequestTimeoutMs
           : Math.min(Math.max(1, remainingMs), policy.perRequestTimeoutMs);
-      const signal = input.signal
-        ? AbortSignal.any([input.signal, AbortSignal.timeout(perTimeout)])
-        : AbortSignal.timeout(perTimeout);
+      // @effect-diagnostics-next-line abortControllerInEffect:off -- Connect-only timeout cleared once SSE headers arrive.
+      const attemptController = new AbortController();
+      const onOuterAbort = () => attemptController.abort(input.signal?.reason);
+      if (input.signal) {
+        if (input.signal.aborted) {
+          throw new AuxModelError({ message: "Aux model request was aborted." });
+        }
+        input.signal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+      const timeoutHandle = setTimeout(() => {
+        attemptController.abort(new DOMException("The request timed out.", "TimeoutError"));
+      }, perTimeout);
 
       try {
         // @effect-diagnostics-next-line globalFetch:off -- Consumes streaming/non-streaming response bodies with AbortSignal.
         const response = await fetch(endpoint, {
           method: "POST",
           redirect: "error",
-          signal,
+          signal: attemptController.signal,
           headers: {
             ...policy.headers,
             "x-stainless-retry-count": String(retryCount),
@@ -202,8 +211,13 @@ export async function requestAuxMessages(
         });
 
         if (response.ok) {
+          if (input.stream) {
+            clearTimeout(timeoutHandle);
+          }
           return { response, model, attempts };
         }
+        clearTimeout(timeoutHandle);
+        input.signal?.removeEventListener("abort", onOuterAbort);
 
         const retryAfter =
           response.status === 429 ? parseRetryAfterMs(response.headers.get("retry-after")) : null;
@@ -221,6 +235,8 @@ export async function requestAuxMessages(
         }
         // On non-retryable 4xx (e.g. model does not support images), skip this model and try next.
       } catch (error) {
+        clearTimeout(timeoutHandle);
+        input.signal?.removeEventListener("abort", onOuterAbort);
         if (input.signal?.aborted) {
           throw new AuxModelError({ message: "Aux model request was aborted." });
         }

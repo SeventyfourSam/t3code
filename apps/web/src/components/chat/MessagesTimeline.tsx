@@ -126,6 +126,7 @@ import {
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
+import { PendingTranslationMessages } from "./ThreadTranslation";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
@@ -1430,6 +1431,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onGrow={onFooterGrow}
     >
       {footer}
+      {citationThreadRef ? <PendingTranslationMessages target={citationThreadRef} /> : null}
       {unmatchedPendingApprovals.length > 0 ? (
         <TimelineRowCtx value={sharedState}>
           <div className="messages-timeline-row-frame">

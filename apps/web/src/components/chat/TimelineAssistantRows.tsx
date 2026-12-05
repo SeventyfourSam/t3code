@@ -94,6 +94,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           <AssistantMessageMeta
             className="mt-1.5"
             translationAction={revealingCitation ? null : translation.action}
+            alwaysVisible={!revealingCitation && translation.isTranslating}
             projectedItem={row.projectedItem}
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}

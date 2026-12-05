@@ -849,7 +849,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
 
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
-  const floatActions = row.groupedWithNext === true && !coarsePointer && !translation.action;
+  const floatActions = row.groupedWithNext === true && !coarsePointer && !translation.isTranslating;
   const messageActions = (
     <div
       className={cn(
