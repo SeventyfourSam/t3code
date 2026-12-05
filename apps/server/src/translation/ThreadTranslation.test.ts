@@ -20,15 +20,18 @@ import {
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadRetentionService from "../orchestration-v2/ThreadRetentionService.ts";
 import { DocumentText } from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Translation from "./ThreadTranslation.ts";
@@ -695,6 +698,230 @@ it.effect(
               });
             }
           }
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.live(
+  "drops pruned reasoning translations via retention stream and skips internal rollover messages",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-rollover-prune");
+        const normalRunId = RunId.make("run-normal");
+        const rolloverRunId = RunId.make("run-rollover");
+        const answerMessageId = MessageId.make("msg-answer");
+        const rolloverMessageId = MessageId.make("msg-rollover-anchor");
+        const reasoningItemId = TurnItemId.make("ti-reasoning-pruned");
+        const now = DateTime.makeUnsafe("2026-12-05T00:00:00.000Z");
+        const prunedPubSub =
+          yield* PubSub.unbounded<ThreadRetentionService.ThreadRetentionPrunedItemsEvent>();
+        const retentionSubscribed = yield* Deferred.make<void>();
+
+        const answerMessage = {
+          id: answerMessageId,
+          threadId,
+          runId: normalRunId,
+          nodeId: NodeId.make("node-normal"),
+          role: "assistant" as const,
+          text: "可见助手回复",
+          attachments: [],
+          streaming: false,
+          createdBy: "agent" as const,
+          creationSource: "provider" as const,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const rolloverMessage = {
+          id: rolloverMessageId,
+          threadId,
+          runId: rolloverRunId,
+          nodeId: NodeId.make("node-rollover"),
+          role: "assistant" as const,
+          text: "内部换芯确认",
+          attachments: [],
+          streaming: false,
+          rolloverKind: "anchor" as const,
+          createdBy: "agent" as const,
+          creationSource: "provider" as const,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const reasoningItem = {
+          id: reasoningItemId,
+          threadId,
+          runId: normalRunId,
+          nodeId: NodeId.make("node-normal"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "reasoning" as const,
+          text: "待剪枝的内部思考",
+          streaming: false,
+        };
+
+        const claudeShell = {
+          id: threadId,
+          projectId: ProjectId.make("proj-1"),
+          title: "Rollover translation test",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          },
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+          forkedFrom: null,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        };
+
+        const layer = Translation.layer.pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-translation-prune-" })),
+          Layer.provide(
+            ServerSettings.layerTest({
+              translation: {
+                endpoint: "https://example.invalid/messages",
+                model: "test-model",
+              },
+            }),
+          ),
+          Layer.provide(Layer.mock(DocumentText)({})),
+          Layer.provide(Layer.mock(ThreadLaunchService)({})),
+          Layer.provide(
+            Layer.succeed(ThreadRetentionService.ThreadRetentionService, {
+              streamPrunedItems: Stream.unwrap(
+                PubSub.subscribe(prunedPubSub).pipe(
+                  Effect.tap(() => Deferred.succeed(retentionSubscribed, undefined)),
+                  Effect.map(Stream.fromSubscription),
+                ),
+              ),
+              pruneArchivedWorkItems: () =>
+                Effect.succeed({ deletedItemCount: 0, deletedNodeCount: 0 }),
+              reconcileThreadRetention: () =>
+                Effect.succeed({
+                  prunedNativeCoreCount: 0,
+                  deletedWorkItemCount: 0,
+                  deletedNodeCount: 0,
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadManagementService)({
+              streamDomainEvents: Stream.empty,
+              getThreadShell: () => Effect.succeed(claudeShell as never),
+              getMessagesById: (_threadId, ids) =>
+                Effect.succeed(
+                  new Map(
+                    [answerMessage, rolloverMessage]
+                      .filter((m) => ids.includes(m.id))
+                      .map((m) => [m.id, m]),
+                  ) as never,
+                ),
+              getTurnItem: ({ itemId }) =>
+                Effect.succeed({
+                  item: itemId === reasoningItemId ? reasoningItem : null,
+                } as never),
+              getThreadRecords: (_id, _fields, options) =>
+                Effect.succeed({
+                  thread: claudeShell,
+                  runs: options?.runStatuses?.includes("rolled_back")
+                    ? []
+                    : [
+                        {
+                          id: normalRunId,
+                          status: "completed",
+                          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                          modelSelection: claudeShell.modelSelection,
+                        },
+                        {
+                          id: rolloverRunId,
+                          status: "completed",
+                          rolloverKind: "anchor",
+                          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                          modelSelection: claudeShell.modelSelection,
+                        },
+                      ],
+                  nodes: [],
+                  runtimeRequests: [],
+                  turnItems: [reasoningItem],
+                  messages: [answerMessage, rolloverMessage],
+                } as never),
+              getThreadSnapshotWindow: (id) =>
+                Effect.fail(new OrchestratorProjectionError({ threadId: id })),
+            }),
+          ),
+          Layer.provide(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const translation = yield* Translation.ThreadTranslation;
+          yield* Deferred.await(retentionSubscribed);
+
+          const initial = yield* translation
+            .observe(
+              {
+                threadId,
+                messageIds: [answerMessageId, rolloverMessageId],
+                itemIds: [reasoningItemId],
+              },
+              true,
+            )
+            .pipe(
+              Stream.filter(
+                (frame) =>
+                  frame.entries.some((e) => e.id === answerMessageId) &&
+                  frame.entries.some((e) => e.id === reasoningItemId),
+              ),
+              Stream.runHead,
+            );
+          const initialFrame = Option.getOrThrow(initial);
+          // Internal rollover message must never be indexed for translation.
+          expect(initialFrame.entries.some((e) => e.id === rolloverMessageId)).toBe(false);
+
+          const afterPruneFiber = yield* translation
+            .observe(
+              {
+                threadId,
+                messageIds: [answerMessageId],
+                itemIds: [reasoningItemId],
+              },
+              false,
+            )
+            .pipe(
+              Stream.filter(
+                (frame) =>
+                  frame.entries.some((e) => e.id === answerMessageId) &&
+                  !frame.entries.some((e) => e.id === reasoningItemId),
+              ),
+              Stream.runHead,
+              Effect.forkChild,
+            );
+
+          yield* Effect.yieldNow;
+          yield* PubSub.publish(prunedPubSub, { threadId, itemIds: [reasoningItemId] });
+
+          const afterPrune = Option.getOrThrow(yield* Fiber.join(afterPruneFiber));
+          expect(afterPrune.entries.map((e) => e.id)).toEqual([answerMessageId]);
         }).pipe(Effect.provide(layer));
       }),
     ),

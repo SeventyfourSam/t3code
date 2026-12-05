@@ -279,6 +279,38 @@ describe("translation queue", () => {
       db.close();
     }
   });
+
+  it("removes pruned read-side items without deleting Q&A messages, outbound entries, or rolling memory", () => {
+    const db = new TranslationStore(":memory:");
+    try {
+      for (let i = 1; i <= 24; i += 1) {
+        db.observe({
+          thread: "thread",
+          id: i === 2 ? "ti:reason:1" : `msg:${i}`,
+          at: i * 10,
+          original: `English content ${i}`,
+          role: "assistant",
+          translate: false,
+        });
+      }
+      db.checkpoint("thread");
+      const sent = submit(db, "user-1", 300, false);
+      expect(db.takeForDelivery(sent)).toBe(true);
+      db.settleDelivery(sent, true);
+
+      expect(db.readIds("thread")).toContain("ti:reason:1");
+      expect(db.readIds("thread")).not.toContain("user-1");
+
+      const removed = db.removeItems("thread", ["ti:reason:1", "user-1", "~memory:msg:24"]);
+      expect(removed.map((row) => row.id)).toEqual(["ti:reason:1"]);
+      expect(db.get("thread", "ti:reason:1")).toBeUndefined();
+      expect(db.get("thread", "msg:1")).toBeDefined();
+      expect(db.get("thread", "user-1")).toBeDefined();
+      expect(db.get("thread", "~memory:msg:24")).toBeDefined();
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("translation endpoint", () => {

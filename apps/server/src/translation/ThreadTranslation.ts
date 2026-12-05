@@ -45,6 +45,7 @@ import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../orchestration-v2/ThreadMessageIntake.ts";
+import * as ThreadRetentionService from "../orchestration-v2/ThreadRetentionService.ts";
 import { remoteView } from "./remoteView.ts";
 import { verifiedGuestSource } from "./guest.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -211,6 +212,7 @@ function observeAssistant(
     message.role !== "assistant" ||
     message.streaming ||
     message.notification ||
+    message.rolloverKind !== undefined ||
     !message.text.trim()
   )
     return;
@@ -682,6 +684,20 @@ const make = Effect.gen(function* () {
     yield* PubSub.publish(remoteChanges, threadId);
   });
 
+  const removePrunedItems = Effect.fn("ThreadTranslation.removePrunedItems")(function* (
+    db: TranslationStore,
+    threadId: ThreadId,
+    itemIds: ReadonlyArray<string>,
+  ) {
+    const removed = db.removeItems(threadId, itemIds);
+    if (removed.length === 0) return;
+    for (const job of removed) {
+      active.get(jobKey(threadId, job.id))?.abort();
+    }
+    yield* notify(threadId);
+    yield* PubSub.publish(remoteChanges, threadId);
+  });
+
   const reconcileHistory = Effect.fn("ThreadTranslation.reconcileHistory")(function* () {
     const { store: db } = yield* open();
     for (const key of db.threadIds()) {
@@ -694,12 +710,31 @@ const make = Effect.gen(function* () {
         .pipe(Effect.option);
       if (records._tag === "None") continue;
       if (records.value.thread.deletedAt !== null) yield* removeHistory(db, threadId);
-      else if (records.value.runs.length > 0)
-        yield* removeHistory(
-          db,
-          threadId,
-          records.value.runs.map((run) => run.id),
-        );
+      else {
+        if (records.value.runs.length > 0) {
+          yield* removeHistory(
+            db,
+            threadId,
+            records.value.runs.map((run) => run.id),
+          );
+        }
+        const readIds = db.readIds(threadId);
+        if (readIds.length > 0) {
+          const existing = yield* threads
+            .getThreadRecords(threadId, ["messages", "turnItems"], {})
+            .pipe(Effect.option);
+          if (existing._tag === "Some") {
+            const liveIds = new Set<string>([
+              ...existing.value.messages.map((message) => message.id),
+              ...existing.value.turnItems.map((item) => item.id),
+            ]);
+            const orphanIds = readIds.filter((id) => !liveIds.has(id));
+            if (orphanIds.length > 0) {
+              yield* removePrunedItems(db, threadId, orphanIds);
+            }
+          }
+        }
+      }
     }
   });
 
@@ -974,6 +1009,21 @@ const make = Effect.gen(function* () {
       Effect.retry({ schedule: Schedule.spaced("1 second") }),
     ),
   );
+  const retention = yield* Effect.serviceOption(ThreadRetentionService.ThreadRetentionService);
+  if (Option.isSome(retention)) {
+    yield* forkParked(
+      retention.value.streamPrunedItems.pipe(
+        Stream.runForEach((event) => {
+          if (!store || event.itemIds.length === 0) return Effect.void;
+          return removePrunedItems(store, event.threadId, event.itemIds);
+        }),
+        Effect.tapError((cause) =>
+          Effect.logWarning("Translation pruned-item subscription failed", { cause }),
+        ),
+        Effect.retry({ schedule: Schedule.spaced("1 second") }),
+      ),
+    );
+  }
   yield* forkParked(
     reconcileHistory().pipe(
       Effect.retry({ schedule: Schedule.spaced("1 second") }),
@@ -1135,12 +1185,14 @@ const make = Effect.gen(function* () {
         .filter(
           (run) =>
             run.status !== "rolled_back" &&
+            run.rolloverKind === undefined &&
             isClaudeTranslationInstance(providerInstances, run.providerInstanceId),
         )
         .map((run) => run.id),
     );
     for (const message of messages) {
       if (!message.runId || !claudeRuns.has(message.runId)) continue;
+      if (message.rolloverKind !== undefined) continue;
       if (message.role === "user") db.verifyUser(threadId, message.id);
       else observeAssistant(db, threadId, message, shouldTranslate);
     }
@@ -1493,7 +1545,8 @@ const make = Effect.gen(function* () {
         if (!(yield* isClaudeThread(threadId))) return [];
         const { store: db, endpoint } = yield* open();
         if (!endpoint || !db.enabled(threadId)) return [];
-        const ids = new Set<string>(messages.map((m) => m.id));
+        const visibleMessages = messages.filter((message) => message.rolloverKind === undefined);
+        const ids = new Set<string>(visibleMessages.map((m) => m.id));
         const translatableItems: OrchestrationV2TurnItem[] = [];
         const missing = new Set<MessageId>();
         for (const item of items) {
@@ -1507,7 +1560,10 @@ const make = Effect.gen(function* () {
             if (item.type === "user_input_request") {
               ids.add(runtimeRequestAnswerTranslationId(item.requestId));
             }
-          } else if (item.type === "assistant_message" || item.type === "user_message") {
+          } else if (
+            item.type === "assistant_message" ||
+            (item.type === "user_message" && item.rolloverKind === undefined)
+          ) {
             if (!ids.has(item.messageId)) missing.add(item.messageId);
             ids.add(item.messageId);
           }
@@ -1516,7 +1572,13 @@ const make = Effect.gen(function* () {
           const extra = missing.size
             ? [...(yield* threads.getMessagesById(threadId, [...missing])).values()]
             : [];
-          yield* indexClaudeSources(db, threadId, [...messages, ...extra], translatableItems, true);
+          yield* indexClaudeSources(
+            db,
+            threadId,
+            [...visibleMessages, ...extra],
+            translatableItems,
+            true,
+          );
           yield* Queue.offer(readWake, undefined);
         }
         const keys = [...ids, ...translatableItems.map((i) => i.id)];
@@ -1562,7 +1624,8 @@ const make = Effect.gen(function* () {
       if (
         value.type === "message.dispatch" &&
         value.guestMessageId === undefined &&
-        ((value.idleCompaction !== undefined && value.text.trim() === "/compact") ||
+        (value.rolloverKind !== undefined ||
+          (value.idleCompaction !== undefined && value.text.trim() === "/compact") ||
           ((value.manualContinuationOfRunId !== undefined ||
             value.usageLimitContinuationOfRunId !== undefined) &&
             !value.text.trim()))

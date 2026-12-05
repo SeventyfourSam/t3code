@@ -15,8 +15,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -413,6 +416,12 @@ it.layer(layerTest)("ThreadRetentionService", (it) => {
 
         yield* sink.write({ events });
 
+        const prunedEventFiber = yield* retention.streamPrunedItems.pipe(
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+
         const pruned = yield* retention.pruneArchivedWorkItems({
           threadId,
           runIds: [runId],
@@ -421,6 +430,14 @@ it.layer(layerTest)("ThreadRetentionService", (it) => {
 
         assert.strictEqual(pruned.deletedItemCount, 3);
         assert.strictEqual(pruned.deletedNodeCount, 1);
+
+        const prunedEvent = Option.getOrThrow(yield* Fiber.join(prunedEventFiber));
+        assert.strictEqual(prunedEvent.threadId, threadId);
+        assert.deepStrictEqual(prunedEvent.itemIds.toSorted(), [
+          "ti:cmd:1",
+          "ti:reason:1",
+          "ti:tool:1",
+        ]);
 
         const after = yield* projections.getThreadRecords(
           threadId,

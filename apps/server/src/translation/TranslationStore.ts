@@ -82,6 +82,31 @@ export class TranslationStore {
       .map((row) => String(row.thread));
   }
 
+  readIds(thread: string) {
+    return this.database
+      .prepare(
+        "SELECT id FROM translation_jobs WHERE thread=? AND role='assistant' AND delivery IS NULL",
+      )
+      .all(thread)
+      .map((row) => String(row.id));
+  }
+
+  /** Drops read-side observed entries (e.g. pruned reasoning items) without wiping rolling memory. */
+  removeItems(thread: string, ids: ReadonlyArray<string>) {
+    if (ids.length === 0) return [];
+    return this.database
+      .prepare(`
+        WITH removed(id) AS (SELECT value FROM json_each(?))
+        DELETE FROM translation_jobs
+        WHERE thread=? AND role<>'memory' AND delivery IS NULL AND id IN (SELECT id FROM removed)
+        RETURNING id, command, delivery, NULL AS request
+      `)
+      .all(JSON.stringify(ids), thread) as unknown as Pick<
+      TranslationJob,
+      "id" | "command" | "delivery" | "request"
+    >[];
+  }
+
   removeHistory(thread: string, ids?: ReadonlyArray<string>) {
     this.database.exec("BEGIN IMMEDIATE");
     try {

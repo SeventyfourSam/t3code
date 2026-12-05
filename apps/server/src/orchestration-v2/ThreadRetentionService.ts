@@ -6,8 +6,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import { readContextPolicySync, type ContextPolicyConfig } from "../auxModel/ContextPolicy.ts";
 import * as ServerConfig from "../config.ts";
@@ -37,7 +39,14 @@ export interface ThreadRetentionReconcileResult {
   readonly deletedNodeCount: number;
 }
 
+export interface ThreadRetentionPrunedItemsEvent {
+  readonly threadId: ThreadId;
+  readonly itemIds: ReadonlyArray<string>;
+}
+
 export interface ThreadRetentionServiceShape {
+  /** Emits pruned turn-item IDs so downstream stores (e.g. translations) can drop orphan entries. */
+  readonly streamPrunedItems: Stream.Stream<ThreadRetentionPrunedItemsEvent>;
   /** Deletes archived work items and orphan completed leaf nodes for specified runs in batches. */
   readonly pruneArchivedWorkItems: (input: {
     readonly threadId: ThreadId;
@@ -84,6 +93,11 @@ export const layer: Layer.Layer<
     const checkpoints = yield* CheckpointService.CheckpointServiceV2;
     const maybeFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
     const maybePath = yield* Effect.serviceOption(Path.Path);
+    const prunedItemsPubSub = yield* PubSub.unbounded<ThreadRetentionPrunedItemsEvent>();
+
+    const streamPrunedItems: Stream.Stream<ThreadRetentionPrunedItemsEvent> = Stream.unwrap(
+      PubSub.subscribe(prunedItemsPubSub).pipe(Effect.map(Stream.fromSubscription)),
+    );
 
     const pruneArchivedWorkItems: ThreadRetentionServiceShape["pruneArchivedWorkItems"] = Effect.fn(
       "ThreadRetentionService.pruneArchivedWorkItems",
@@ -93,11 +107,12 @@ export const layer: Layer.Layer<
           return { deletedItemCount: 0, deletedNodeCount: 0 };
         }
         const types = prunableWorkItemTypes(input.keepPlanItems);
+        const deletedItemIds: string[] = [];
         let deletedItemCount = 0;
         let deletedNodeCount = 0;
 
         while (true) {
-          const batchDeleted = yield* sql.withTransaction(
+          const batchIds = yield* sql.withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql<{ readonly turn_item_id: string }>`
                 SELECT turn_item_id
@@ -107,7 +122,7 @@ export const layer: Layer.Layer<
                   AND ${sql.in("type", types)}
                 LIMIT ${PRUNE_BATCH_SIZE}
               `;
-              if (rows.length === 0) return 0;
+              if (rows.length === 0) return [] as ReadonlyArray<string>;
               const itemIds = rows.map((row) => row.turn_item_id);
               yield* sql`
                 DELETE FROM orchestration_v2_turn_item_positions
@@ -119,11 +134,14 @@ export const layer: Layer.Layer<
                 WHERE thread_id = ${input.threadId}
                   AND ${sql.in("turn_item_id", itemIds)}
               `;
-              return itemIds.length;
+              return itemIds;
             }),
           );
-          deletedItemCount += batchDeleted;
-          if (batchDeleted < PRUNE_BATCH_SIZE) break;
+          if (batchIds.length > 0) {
+            deletedItemIds.push(...batchIds);
+            deletedItemCount += batchIds.length;
+          }
+          if (batchIds.length < PRUNE_BATCH_SIZE) break;
           yield* Effect.yieldNow;
         }
 
@@ -174,6 +192,13 @@ export const layer: Layer.Layer<
           deletedNodeCount += batchNodes;
           if (batchNodes < PRUNE_BATCH_SIZE) break;
           yield* Effect.yieldNow;
+        }
+
+        if (deletedItemIds.length > 0) {
+          yield* PubSub.publish(prunedItemsPubSub, {
+            threadId: input.threadId,
+            itemIds: deletedItemIds,
+          });
         }
 
         if (deletedItemCount > 0 || deletedNodeCount > 0) {
@@ -372,6 +397,7 @@ export const layer: Layer.Layer<
       );
 
     return ThreadRetentionService.of({
+      streamPrunedItems,
       pruneArchivedWorkItems,
       reconcileThreadRetention,
     });
