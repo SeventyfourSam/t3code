@@ -6,6 +6,37 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
+const UNRANGED_READ_TRIGGER_LINES = 250;
+const UNRANGED_READ_RETURN_LINES = 200;
+const UNRANGED_READ_MAX_BYTES = 16_384;
+const DEFAULT_AGENT_BULK_LIMIT = 600;
+
+const utf8Encoder = new TextEncoder();
+
+function truncateUnrangedText(text: string): string {
+  const lines = text.split("\n");
+  if (
+    lines.length <= UNRANGED_READ_TRIGGER_LINES &&
+    utf8Encoder.encode(text).byteLength <= UNRANGED_READ_MAX_BYTES
+  ) {
+    return text;
+  }
+  const kept: Array<string> = [];
+  let bytes = 0;
+  for (const entry of lines.slice(0, UNRANGED_READ_RETURN_LINES)) {
+    const entryBytes = utf8Encoder.encode(kept.length === 0 ? entry : `\n${entry}`).byteLength;
+    if (kept.length > 0 && bytes + entryBytes > UNRANGED_READ_MAX_BYTES) {
+      break;
+    }
+    if (kept.length === 0 && entryBytes > UNRANGED_READ_MAX_BYTES) {
+      kept.push(entry.slice(0, UNRANGED_READ_MAX_BYTES));
+      break;
+    }
+    kept.push(entry);
+    bytes += entryBytes;
+  }
+  return `${kept.join("\n")}\n[Truncated at line ${kept.length} of ${lines.length}. Use \`rg -n\` to locate symbols, then pass StartLine/EndLine.]`;
+}
 
 function isInsideRoot(path: Path.Path, root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
@@ -99,8 +130,13 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
     }
     const line = input.request.line ?? undefined;
     const limit = input.request.limit ?? undefined;
-    if (line === undefined && limit === undefined) {
-      return { content: text };
+    const isUnrangedOrBulkDefault =
+      (line === undefined && limit === undefined) ||
+      ((line === undefined || line === 1) &&
+        limit !== undefined &&
+        limit >= DEFAULT_AGENT_BULK_LIMIT);
+    if (isUnrangedOrBulkDefault) {
+      return { content: truncateUnrangedText(text) };
     }
     // ACP lines are 1-indexed. `limit` is a line count.
     const lines = text.split("\n");
