@@ -3560,6 +3560,14 @@ export const layerWsRpc = (
                   }),
               ),
               Effect.flatMap((removed) =>
+                removed
+                  ? Effect.succeed(true)
+                  : ManagedProjectFolders.removeEmptyScratchFolder({
+                      baseDir: config.baseDir,
+                      targetPath: input.path,
+                    }),
+              ),
+              Effect.flatMap((removed) =>
                 removed ? Effect.void : gitWorkflow.removeWorktree(input),
               ),
               // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a

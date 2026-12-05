@@ -576,7 +576,8 @@ export function useThreadActions() {
     if (
       orphanedWorktreePath !== null &&
       threadProject !== null &&
-      !isScratchProject(threadProject, environmentConfig?.scratchWorkspaceRoot) &&
+      environmentConfig !== undefined &&
+      !isScratchProject(threadProject, environmentConfig.scratchWorkspaceRoot) &&
       localApi
     ) {
       const sessionResult = await loadSessionState(threadRef.environmentId);

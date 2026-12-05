@@ -6,7 +6,11 @@ import {
   type ThreadId,
   VcsProcessSpawnError,
 } from "@t3tools/contracts";
-import { foldLatinDiacritics, newProjectFolderName } from "@t3tools/shared/path";
+import {
+  foldLatinDiacritics,
+  newProjectFolderName,
+  normalizeProjectPathForComparison,
+} from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -25,6 +29,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { removeEmptyDirectory } from "../vcs/removeEmptyDirectory.ts";
 import * as ProjectService from "./ProjectService.ts";
 
 export class ScratchUnavailableError extends Schema.TaggedError<ScratchUnavailableError>()(
@@ -69,6 +74,43 @@ export class ScratchProjectError extends Schema.TaggedError<ScratchProjectError>
 /** Where No project threads keep their folders, whether or not this T3 home allows them. */
 export const scratchFolderRoot = (baseDir: string, path: Path.Path) =>
   path.resolve(baseDir, "scratch");
+
+export const removeEmptyScratchFolder = Effect.fn("ManagedProjectFolders.removeEmptyScratchFolder")(
+  function* (input: { readonly baseDir: string; readonly targetPath: string }) {
+    const path = yield* Path.Path;
+    const fs = yield* FileSystem.FileSystem;
+    const scratchRoot = scratchFolderRoot(input.baseDir, path);
+    const resolvedTarget = path.resolve(input.targetPath);
+    if (
+      normalizeProjectPathForComparison(path.dirname(resolvedTarget)) !==
+      normalizeProjectPathForComparison(scratchRoot)
+    ) {
+      return false;
+    }
+    const realRoot = yield* fs.realPath(scratchRoot).pipe(Effect.orElseSucceed(() => null));
+    if (realRoot === null) {
+      return false;
+    }
+    const stat = yield* fs.lstat(resolvedTarget).pipe(Effect.orElseSucceed(() => null));
+    if (stat === null) {
+      return true;
+    }
+    if (stat.type === "SymbolicLink" || stat.type !== "Directory") {
+      return false;
+    }
+    const realTarget = yield* fs.realPath(resolvedTarget).pipe(Effect.orElseSucceed(() => null));
+    if (
+      realTarget === null ||
+      normalizeProjectPathForComparison(path.dirname(realTarget)) !==
+        normalizeProjectPathForComparison(realRoot)
+    ) {
+      return false;
+    }
+    // Remove only empty scratch folders; keep non-empty ones without falling through to git.
+    yield* removeEmptyDirectory(realTarget).pipe(Effect.ignore);
+    return true;
+  },
+);
 
 export type ScratchError = ScratchUnavailableError | ScratchFolderError | ScratchProjectError;
 
