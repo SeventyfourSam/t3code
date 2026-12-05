@@ -5724,5 +5724,7 @@
   "40e5ec402067344e": "Die Komprimierung fasst frühere Runden zusammen und entfernt alte Tool-Ausgaben und Bilder aus dem aktiven Fenster.",
   "40d039d666ed6568": "Bewertungshinweis: {reason}",
   "ebb77ead37088c4d": "Konversationskontext komprimieren?",
-  "0bde867dbbca0798": "Komprimieren"
+  "0bde867dbbca0798": "Komprimieren",
+  "3942aca05a4634e0": "{count, plural, one {{count} Bild analysiert} other {{count} Bilder analysiert}}",
+  "e3a1f52c4575d208": "{count, plural, one {Versucht, {count} Bild zu analysieren} other {Versucht, {count} Bilder zu analysieren}}"
 }

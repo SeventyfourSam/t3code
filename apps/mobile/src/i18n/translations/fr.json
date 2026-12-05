@@ -5718,5 +5718,7 @@
   "40e5ec402067344e": "Le compactage résume les tours précédents et supprime les anciennes sorties d'outils et images de la fenêtre active.",
   "40d039d666ed6568": "Note d'évaluation : {reason}",
   "ebb77ead37088c4d": "Compacter le contexte de la conversation ?",
-  "0bde867dbbca0798": "Compacter"
+  "0bde867dbbca0798": "Compacter",
+  "3942aca05a4634e0": "{count, plural, one {{count} image analysée} other {{count} images analysées}}",
+  "e3a1f52c4575d208": "{count, plural, one {Tentative d’analyse de {count} image} other {Tentative d’analyse de {count} images}}"
 }

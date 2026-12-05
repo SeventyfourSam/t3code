@@ -13074,5 +13074,7 @@
   "5ab7b504bff3c69e": "Política de retenção",
   "bad7e6b9e95fb993": "Somente núcleo ativo",
   "8da2bcde47d53cb5": "O provedor não oferece suporte a retrocesso; núcleos antigos são limpos automaticamente",
-  "2a61f0918aae6849": "Armazenamento: {total} (Nativo {native} · BD {db})"
+  "2a61f0918aae6849": "Armazenamento: {total} (Nativo {native} · BD {db})",
+  "3942aca05a4634e0": "{count, plural, one {{count} imagem inspecionada} other {{count} imagens inspecionadas}}",
+  "e3a1f52c4575d208": "{count, plural, one {Tentou inspecionar {count} imagem} other {Tentou inspecionar {count} imagens}}"
 }

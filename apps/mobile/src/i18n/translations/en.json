@@ -5726,5 +5726,7 @@
   "40e5ec402067344e": "Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
   "40d039d666ed6568": "Evaluation note: {reason}",
   "ebb77ead37088c4d": "Compact conversation context?",
-  "0bde867dbbca0798": "Compact"
+  "0bde867dbbca0798": "Compact",
+  "3942aca05a4634e0": "{count, plural, one {Inspected {count} image} other {Inspected {count} images}}",
+  "e3a1f52c4575d208": "{count, plural, one {Tried to inspect {count} image} other {Tried to inspect {count} images}}"
 }

@@ -5724,5 +5724,7 @@
   "40e5ec402067344e": "Komprimering sammanfattar tidigare turer och rensar gamla verktygsutdata och bilder från det aktiva fönstret.",
   "40d039d666ed6568": "Utvärderingsnotering: {reason}",
   "ebb77ead37088c4d": "Komprimera konversationskontexten?",
-  "0bde867dbbca0798": "Komprimera"
+  "0bde867dbbca0798": "Komprimera",
+  "3942aca05a4634e0": "{count, plural, one {Granskade {count} bild} other {Granskade {count} bilder}}",
+  "e3a1f52c4575d208": "{count, plural, one {Försökte granska {count} bild} other {Försökte granska {count} bilder}}"
 }

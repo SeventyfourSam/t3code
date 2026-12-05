@@ -881,6 +881,28 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "peek-image": {
+      const count = selected.reduce((total, call) => {
+        const reported = call.output?.imageCount;
+        if (typeof reported === "number" && reported > 0) return total + reported;
+        const paths = call.input?.paths;
+        if (Array.isArray(paths) && paths.length > 0) return total + paths.length;
+        return total + 1;
+      }, 0);
+      label = done
+        ? resolve(
+            msg("{count, plural, one {Inspected {count} image} other {Inspected {count} images}}", {
+              count,
+            }),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to inspect {count} image} other {Tried to inspect {count} images}}",
+              { count },
+            ),
+          );
+      break;
+    }
     case "thread-list": {
       const count = selected.length;
       label = done

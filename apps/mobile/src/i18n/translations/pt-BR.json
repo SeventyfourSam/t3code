@@ -5718,5 +5718,7 @@
   "40e5ec402067344e": "A compactação resume turnos anteriores e remove saídas de ferramentas e imagens antigas da janela ativa.",
   "40d039d666ed6568": "Nota de avaliação: {reason}",
   "ebb77ead37088c4d": "Compactar o contexto da conversa?",
-  "0bde867dbbca0798": "Compactar"
+  "0bde867dbbca0798": "Compactar",
+  "3942aca05a4634e0": "{count, plural, one {{count} imagem inspecionada} other {{count} imagens inspecionadas}}",
+  "e3a1f52c4575d208": "{count, plural, one {Tentou inspecionar {count} imagem} other {Tentou inspecionar {count} imagens}}"
 }

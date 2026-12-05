@@ -13074,5 +13074,7 @@
   "5ab7b504bff3c69e": "Politique de conservation",
   "bad7e6b9e95fb993": "Cœur actif uniquement",
   "8da2bcde47d53cb5": "Le fournisseur ne prend pas en charge le retour arrière ; les anciens cœurs sont purgés automatiquement",
-  "2a61f0918aae6849": "Stockage : {total} (Natif {native} · BD {db})"
+  "2a61f0918aae6849": "Stockage : {total} (Natif {native} · BD {db})",
+  "3942aca05a4634e0": "{count, plural, one {{count} image analysée} other {{count} images analysées}}",
+  "e3a1f52c4575d208": "{count, plural, one {Tentative d’analyse de {count} image} other {Tentative d’analyse de {count} images}}"
 }
