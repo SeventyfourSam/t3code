@@ -5720,5 +5720,7 @@
   "ebb77ead37088c4d": "Compactar o contexto da conversa?",
   "0bde867dbbca0798": "Compactar",
   "3942aca05a4634e0": "{count, plural, one {{count} imagem inspecionada} other {{count} imagens inspecionadas}}",
-  "e3a1f52c4575d208": "{count, plural, one {Tentou inspecionar {count} imagem} other {Tentou inspecionar {count} imagens}}"
+  "e3a1f52c4575d208": "{count, plural, one {Tentou inspecionar {count} imagem} other {Tentou inspecionar {count} imagens}}",
+  "5cf194e68cea0eb2": "{count, plural, one {Ferramentas T3 pesquisadas {count} vez} other {Ferramentas T3 pesquisadas {count} vezes}}",
+  "062ff57ed9ac49bc": "{count, plural, one {Tentativa de pesquisar ferramentas T3 {count} vez} other {Tentativa de pesquisar ferramentas T3 {count} vezes}}"
 }

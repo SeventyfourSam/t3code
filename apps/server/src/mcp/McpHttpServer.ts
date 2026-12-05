@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1571,21 +1572,43 @@ export const layerTools = Layer.mergeAll(
   layerVisionToolkit,
 );
 
+const isPreviewTool = (name: string) =>
+  name.startsWith("preview_") || name === "t3_preview_list" || name === "t3_preview_close";
+
+const isDeviceTool = (name: string) => name.startsWith("device_");
+
+const isListedForCapabilities = (
+  scope: McpInvocationContext.McpInvocationScope | undefined,
+  toolName: string,
+): boolean => {
+  if (scope?.thread === undefined) return true;
+  if (isDeviceTool(toolName) && !scope.capabilities.has("device")) return false;
+  if (isPreviewTool(toolName) && !scope.capabilities.has("preview")) return false;
+  return true;
+};
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     return McpToolExposure.make(
-      () =>
-        server.tools
-          // Search finds only what this caller could list; these predicates read the request's scope.
-          .filter(({ annotations }) => {
-            const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-            return (
-              enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
-            );
-          })
-          .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
+      () => {
+        const fiber = Fiber.getCurrent();
+        const scope =
+          fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+        return (
+          server.tools
+            // Search finds only what this caller could list; these predicates read the request's scope.
+            .filter(({ tool, annotations }) => {
+              if (!isListedForCapabilities(scope, tool.name)) return false;
+              const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+              return (
+                enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
+              );
+            })
+            .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" }))
+        );
+      },
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
   }),
@@ -1602,8 +1625,11 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
-      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const scope = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      );
+      if (!isListedForCapabilities(scope, target)) return false;
+      const providerSessionId = scope?.thread?.providerSessionId;
       if (headers[MCP_TOOL_EXPOSURE_HEADER] !== "deferred" || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH;
       }

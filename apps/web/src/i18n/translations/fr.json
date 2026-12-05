@@ -13076,5 +13076,7 @@
   "8da2bcde47d53cb5": "Le fournisseur ne prend pas en charge le retour arrière ; les anciens cœurs sont purgés automatiquement",
   "2a61f0918aae6849": "Stockage : {total} (Natif {native} · BD {db})",
   "3942aca05a4634e0": "{count, plural, one {{count} image analysée} other {{count} images analysées}}",
-  "e3a1f52c4575d208": "{count, plural, one {Tentative d’analyse de {count} image} other {Tentative d’analyse de {count} images}}"
+  "e3a1f52c4575d208": "{count, plural, one {Tentative d’analyse de {count} image} other {Tentative d’analyse de {count} images}}",
+  "5cf194e68cea0eb2": "{count, plural, one {Outils T3 recherchés {count} fois} other {Outils T3 recherchés {count} fois}}",
+  "062ff57ed9ac49bc": "{count, plural, one {Tentative de recherche d’outils T3 {count} fois} other {Tentative de recherche d’outils T3 {count} fois}}"
 }

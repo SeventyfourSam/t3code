@@ -13076,5 +13076,7 @@
   "8da2bcde47d53cb5": "Der Anbieter unterstützt kein Zurückspulen; alte Kerne werden automatisch bereinigt",
   "2a61f0918aae6849": "Speicher: {total} (Nativ {native} · DB {db})",
   "3942aca05a4634e0": "{count, plural, one {{count} Bild analysiert} other {{count} Bilder analysiert}}",
-  "e3a1f52c4575d208": "{count, plural, one {Versucht, {count} Bild zu analysieren} other {Versucht, {count} Bilder zu analysieren}}"
+  "e3a1f52c4575d208": "{count, plural, one {Versucht, {count} Bild zu analysieren} other {Versucht, {count} Bilder zu analysieren}}",
+  "5cf194e68cea0eb2": "{count, plural, one {T3-Tools {count} Mal durchsucht} other {T3-Tools {count} Mal durchsucht}}",
+  "062ff57ed9ac49bc": "{count, plural, one {Versucht, T3-Tools {count} Mal zu durchsuchen} other {Versucht, T3-Tools {count} Mal zu durchsuchen}}"
 }

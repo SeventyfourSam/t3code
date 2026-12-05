@@ -499,11 +499,10 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
 
   it("pins Claude's auto tool search on through flag settings", () => {
     const override = ClaudeAdapterV2.claudeToolSearchOverride;
-    for (const value of ["auto", "auto:10", "auto:99.5", "auto:x", "auto:Infinity"]) {
-      assert.equal(override(value), "true", value);
+    for (const value of [undefined, "auto", "auto:10", "auto:99.5", "auto:x", "auto:Infinity"]) {
+      assert.equal(override(value), "true", String(value));
     }
     for (const value of [
-      undefined,
       "true",
       "false",
       "auto:0",
@@ -5842,7 +5841,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           );
         assert.equal(yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"auto"}}'), "true");
         assert.isUndefined(yield* openedToolSearch('{"env":{"ENABLE_TOOL_SEARCH":"false"}}'));
-        assert.isUndefined(yield* openedToolSearch("{}"));
+        assert.equal(yield* openedToolSearch("{}"), "true");
         // --settings beats local, project, and user settings.
         assert.equal(
           yield* openedToolSearch(
@@ -5876,10 +5875,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const platform = yield* HostProcess.Platform;
         yield* rootLocal("auto");
         assert.equal(yield* openedToolSearch("{}", repo), "true");
-        assert.equal(
-          yield* openedToolSearch("{}", worktree),
-          platform === "win32" ? undefined : "true",
-        );
+        assert.equal(yield* openedToolSearch("{}", worktree), "true");
         yield* rootLocal("false");
         assert.isUndefined(yield* openedToolSearch(userAuto, repo));
         assert.equal(

@@ -71,6 +71,8 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools?: boolean;
+  readonly hasNativeHttpMcp?: boolean;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -81,10 +83,18 @@ export function t3AcpPromptWithInstructions(input: {
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
+  const hasBrowserTools = input.state.hasBrowserTools !== false;
+  const previousHasBrowserTools =
+    input.previousState === undefined ? undefined : input.previousState.hasBrowserTools !== false;
+  const hasNativeHttpMcp = input.state.hasNativeHttpMcp === true;
+  const previousHasNativeHttpMcp =
+    input.previousState === undefined ? undefined : input.previousState.hasNativeHttpMcp === true;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
-    input.previousState.hasDeviceTools === input.state.hasDeviceTools
+    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    previousHasBrowserTools === hasBrowserTools &&
+    previousHasNativeHttpMcp === hasNativeHttpMcp
   ) {
     return input.prompt;
   }
@@ -94,10 +104,10 @@ export function t3AcpPromptWithInstructions(input: {
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          ...(hasNativeHttpMcp ? [] : [T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]),
         ]
       : []),
   ];

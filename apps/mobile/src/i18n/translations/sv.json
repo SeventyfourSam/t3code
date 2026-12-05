@@ -5726,5 +5726,7 @@
   "ebb77ead37088c4d": "Komprimera konversationskontexten?",
   "0bde867dbbca0798": "Komprimera",
   "3942aca05a4634e0": "{count, plural, one {Granskade {count} bild} other {Granskade {count} bilder}}",
-  "e3a1f52c4575d208": "{count, plural, one {Försökte granska {count} bild} other {Försökte granska {count} bilder}}"
+  "e3a1f52c4575d208": "{count, plural, one {Försökte granska {count} bild} other {Försökte granska {count} bilder}}",
+  "5cf194e68cea0eb2": "{count, plural, one {Sökte bland T3-verktyg {count} gång} other {Sökte bland T3-verktyg {count} gånger}}",
+  "062ff57ed9ac49bc": "{count, plural, one {Försökte söka bland T3-verktyg {count} gång} other {Försökte söka bland T3-verktyg {count} gånger}}"
 }

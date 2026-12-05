@@ -2265,12 +2265,19 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           providerInstanceId: ProviderInstanceId.make("copilot"),
         },
         client: undefined,
-        capabilities: new Set(["orchestration"]),
+        capabilities: new Set(["orchestration", "preview"]),
         issuedAt: 1,
       });
       const scopes = new Map([
         ["deferringToken", scopeFor("deferringToken")],
         ["otherToken", scopeFor("otherToken")],
+        [
+          "noPreviewToken",
+          {
+            ...scopeFor("noPreviewToken"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["orchestration"]),
+          },
+        ],
       ]);
       const tool = (name: string, description: string) =>
         Tool.make(name, {
@@ -2375,6 +2382,13 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
       expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+
+      const noPreview = yield* session("noPreviewToken", false);
+      expect(yield* noPreview.listed).toEqual(["delegate_task", "schedule_task"]);
+      const noPreviewDeferred = yield* session("noPreviewToken", true);
+      expect(
+        (yield* noPreviewDeferred.call("tool_search", { query: "browser" })).structuredContent,
+      ).toEqual({ tools: [] });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

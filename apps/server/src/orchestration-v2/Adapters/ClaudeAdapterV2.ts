@@ -2478,10 +2478,10 @@ export function claudeQueryEnvironment(
   };
 }
 
-// Claude Code's auto tool search sends every MCP schema in full while they fit under a share of the
-// context window, which T3's tools do on 1M models. auto:0 already means on and auto:100 off.
+// Claude Code's default/auto tool search sends every MCP schema in full while they fit under a
+// share of the context window, which T3's tools do on 1M models. Force it on unless explicitly set.
 export function claudeToolSearchOverride(value: string | undefined): "true" | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined) return "true";
   if (value === "auto") return "true";
   if (!value.startsWith("auto:")) return undefined;
   const percent = parseClaudeInteger(value.slice("auto:".length));

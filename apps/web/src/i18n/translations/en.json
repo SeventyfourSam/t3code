@@ -13085,5 +13085,7 @@
   "8da2bcde47d53cb5": "Provider does not support rewind; retired cores are pruned automatically",
   "2a61f0918aae6849": "Storage: {total} (Native {native} · DB {db})",
   "3942aca05a4634e0": "{count, plural, one {Inspected {count} image} other {Inspected {count} images}}",
-  "e3a1f52c4575d208": "{count, plural, one {Tried to inspect {count} image} other {Tried to inspect {count} images}}"
+  "e3a1f52c4575d208": "{count, plural, one {Tried to inspect {count} image} other {Tried to inspect {count} images}}",
+  "5cf194e68cea0eb2": "{count, plural, one {Searched T3 tools {count} time} other {Searched T3 tools {count} times}}",
+  "062ff57ed9ac49bc": "{count, plural, one {Tried to search T3 tools {count} time} other {Tried to search T3 tools {count} times}}"
 }
