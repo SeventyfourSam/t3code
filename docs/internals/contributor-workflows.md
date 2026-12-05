@@ -1,6 +1,32 @@
-# Contributor Workflows (Dev Servers, Evals, PRs, Docs)
+# Contributor Workflows (Code Map, Dev Servers, Evals, PRs, Docs)
 
-Moved out of `AGENTS.md` to avoid injecting workflow prose on every coding turn. Read when running dev servers, editing model-facing text, writing docs, or opening PRs.
+Moved out of `AGENTS.md` to avoid injecting low-frequency maps and workflow prose on every coding turn. Read when navigating areas, running dev servers, editing model-facing text, writing docs, or opening PRs.
+
+## Where code lives
+
+- `apps/server` — WebSocket, Effect services, event-sourced orchestration (`Orchestrator` → `EventSink` → `EffectWorker`), providers, checkpointing.
+- `apps/web` / `apps/desktop` / `apps/mobile` / `apps/marketing` — React/Vite UI, Electron wrapper, React Native app, site.
+- `packages/contracts` — Effect/Schema wire contracts + small derived helpers.
+- `packages/shared` — Shared runtime utils (subpath exports, no barrel).
+- `packages/client-runtime` — Shared web/mobile connection & domain state.
+- `.repos/` — Vendored read-only references (never edit/import).
+
+## Internal docs by area (read before editing that area)
+
+- Architecture & glossary: [00_glossary.md](00_glossary.md), [01_architecture.md](01_architecture.md)
+- Server Effect services & errors: [02_effect-services.md](02_effect-services.md) (and `.repos/effect/LLMS.md`)
+- Providers & ACP: [03_providers.md](03_providers.md)
+- Auth, MCP, guest links, security: [04_environment-auth.md](04_environment-auth.md), [SECURITY.md](../../SECURITY.md)
+- Remote / peer links / T3 Connect: [05_remote.md](05_remote.md), [06_t3-connect.md](06_t3-connect.md)
+- Updates & analytics: [07_server-updates.md](07_server-updates.md), [08_product-analytics.md](08_product-analytics.md)
+- Client runtime / Web UI / Mobile: [09_connection-runtime.md](09_connection-runtime.md), [10_web-ui.md](10_web-ui.md), [11_mobile-layout.md](11_mobile-layout.md), [12_mobile-navigation.md](12_mobile-navigation.md), [13_mobile-development.md](13_mobile-development.md)
+- i18n / Testing / Perf / Scripts: [14_i18n.md](14_i18n.md), [15_testing.md](15_testing.md), [16_performance-regressions.md](16_performance-regressions.md), [17_scripts.md](17_scripts.md)
+
+## Verification tips
+
+- Iterate with targeted `vp test run <files>` and `vp run typecheck`; run `node -e` from the owning package.
+- Before pushing, run `vp run check:changed`. Do not run repo-wide checks (`vp check`, `vp run -r test`, `vp run -r typecheck`) unless asked.
+- Follow [15_testing.md](15_testing.md) (no real-time sleeps/polling in tests).
 
 ## Dev servers and test data
 
