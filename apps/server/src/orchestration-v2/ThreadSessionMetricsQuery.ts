@@ -230,17 +230,17 @@ export const layer = Layer.effect(
           // Measure SQLite storage breakdown for this thread directly from projection tables.
           const workTypes = prunableWorkItemTypes(policy.keepPlanItems);
           const itemStats = yield* sql<{
-            readonly item_type: string;
+            readonly type: string;
             readonly cnt: number;
             readonly bytes: number;
           }>`
             SELECT
-              item_type,
+              type,
               COUNT(*) AS cnt,
               COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS bytes
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${input.threadId}
-            GROUP BY item_type
+            GROUP BY type
           `;
           const msgStats = yield* sql<{ readonly bytes: number }>`
             SELECT COALESCE(SUM(LENGTH(CAST(payload_json AS BLOB))), 0) AS bytes
@@ -251,7 +251,8 @@ export const layer = Layer.effect(
             SELECT DISTINCT run_id
             FROM orchestration_v2_projection_turn_items
             WHERE thread_id = ${input.threadId}
-              AND ${sql.in("item_type", workTypes)}
+              AND run_id IS NOT NULL
+              AND ${sql.in("type", workTypes)}
           `;
 
           const workTypeSet = new Set(workTypes);
@@ -259,7 +260,7 @@ export const layer = Layer.effect(
           let workItemBytes = 0;
           let workItemCount = 0;
           for (const row of itemStats) {
-            if (workTypeSet.has(row.item_type)) {
+            if (workTypeSet.has(row.type)) {
               workItemBytes += Number(row.bytes ?? 0);
               workItemCount += Number(row.cnt ?? 0);
             } else {
@@ -339,6 +340,12 @@ export const layer = Layer.effect(
         },
         (effect, input) =>
           effect.pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("failed to read thread session metrics", {
+                threadId: input.threadId,
+                cause,
+              }),
+            ),
             Effect.mapError(
               (cause) =>
                 new OrchestrationV2GetThreadSessionMetricsError({
