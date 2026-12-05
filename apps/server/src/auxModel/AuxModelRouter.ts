@@ -39,6 +39,21 @@ export interface AuxRequestInput {
 }
 
 const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+const MAX_RATE_LIMIT_BACKOFF_MS = 5_000;
+
+function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const seconds = Number(headerValue.trim());
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.round(seconds * 1_000));
+  }
+  const parsedDate = Date.parse(headerValue);
+  if (Number.isFinite(parsedDate)) {
+    const delta = parsedDate - Date.now();
+    if (delta > 0) return Math.min(MAX_RATE_LIMIT_BACKOFF_MS, delta);
+  }
+  return null;
+}
 
 // Per-profile round-robin cursor so concurrent requests distribute across independent model buckets.
 const cursors = new Map<string, number>();
@@ -131,8 +146,9 @@ export async function requestAuxMessages(
         ? [{ type: "text" as const, text: message.content }]
         : message.content,
   }));
-  const deadline = Date.now() + policy.totalTimeoutMs;
+  let deadline = Date.now() + policy.totalTimeoutMs;
   let attempts = 0;
+  let consecutiveRateLimitPasses = 0;
   let lastError = "no response";
 
   while (true) {
@@ -141,10 +157,13 @@ export async function requestAuxMessages(
     }
     const ordered = pickOrderedModels(input.profile, configuredModels);
     let anyRetryable = false;
+    let sawRateLimit = false;
+    let retryAfterHintMs: number | null = null;
 
     for (const model of ordered) {
       const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
+      // Only enforce totalTimeoutMs when not actively retrying 429 rate limits.
+      if (!sawRateLimit && consecutiveRateLimitPasses === 0 && remainingMs <= 0) {
         throw new AuxModelError({
           message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
         });
@@ -153,7 +172,10 @@ export async function requestAuxMessages(
       attempts += 1;
       const requestedMax = input.maxTokens ?? 2048;
       const maxTokens = thinkingSet.has(model) ? Math.max(requestedMax, 4096) : requestedMax;
-      const perTimeout = Math.min(remainingMs, policy.perRequestTimeoutMs);
+      const perTimeout =
+        sawRateLimit || consecutiveRateLimitPasses > 0
+          ? policy.perRequestTimeoutMs
+          : Math.min(Math.max(1, remainingMs), policy.perRequestTimeoutMs);
       const signal = input.signal
         ? AbortSignal.any([input.signal, AbortSignal.timeout(perTimeout)])
         : AbortSignal.timeout(perTimeout);
@@ -183,9 +205,18 @@ export async function requestAuxMessages(
           return { response, model, attempts };
         }
 
+        const retryAfter =
+          response.status === 429 ? parseRetryAfterMs(response.headers.get("retry-after")) : null;
         await response.body?.cancel();
         lastError = `${model} HTTP ${response.status}`;
-        if (RETRYABLE_HTTP_STATUS.has(response.status)) {
+        if (response.status === 429) {
+          sawRateLimit = true;
+          anyRetryable = true;
+          if (retryAfter !== null) {
+            retryAfterHintMs =
+              retryAfterHintMs === null ? retryAfter : Math.min(retryAfterHintMs, retryAfter);
+          }
+        } else if (RETRYABLE_HTTP_STATUS.has(response.status)) {
           anyRetryable = true;
         }
         // On non-retryable 4xx (e.g. model does not support images), skip this model and try next.
@@ -203,6 +234,22 @@ export async function requestAuxMessages(
         message: `Aux model pool failed after ${attempts} attempt(s): ${lastError}`,
       });
     }
+
+    if (sawRateLimit) {
+      // Retry HTTP 429 rate limits indefinitely until success or explicit AbortSignal cancellation.
+      consecutiveRateLimitPasses += 1;
+      deadline = Date.now() + policy.totalTimeoutMs;
+      const baseDelay = Math.max(10, policy.retryDelayMs);
+      const backoffMs = Math.min(
+        MAX_RATE_LIMIT_BACKOFF_MS,
+        Math.round(baseDelay * Math.min(5, consecutiveRateLimitPasses)),
+      );
+      const sleepMs = retryAfterHintMs !== null ? Math.max(baseDelay, retryAfterHintMs) : backoffMs;
+      await sleepAbortable(sleepMs, input.signal);
+      continue;
+    }
+
+    consecutiveRateLimitPasses = 0;
     const sleepMs = Math.min(policy.retryDelayMs, deadline - Date.now());
     if (sleepMs <= 0) {
       throw new AuxModelError({
@@ -213,22 +260,86 @@ export async function requestAuxMessages(
   }
 }
 
+async function readAnthropicSseText(
+  body: ReadableStream<Uint8Array>,
+  model: string,
+): Promise<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let output = "";
+
+  const consumeLine = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let event: {
+      readonly type?: string;
+      readonly error?: { readonly message?: string };
+      readonly content_block?: { readonly type?: string; readonly text?: string };
+      readonly delta?: { readonly type?: string; readonly text?: string };
+    };
+    try {
+      event = JSON.parse(data) as typeof event;
+    } catch {
+      return;
+    }
+    if (event.type === "error") {
+      throw new AuxModelError({
+        message: `Aux model ${model} stream error: ${event.error?.message ?? "interrupted"}`,
+      });
+    }
+    if (event.type === "content_block_start" && event.content_block?.type === "text") {
+      output += event.content_block.text ?? "";
+    } else if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
+      output += event.delta.text ?? "";
+    }
+  };
+
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        consumeLine(buffer + decoder.decode());
+        break;
+      }
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split(/\r?\n/u);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) consumeLine(line);
+      if (buffer.length + output.length > 4_000_000) {
+        throw new AuxModelError({ message: `Aux model ${model} stream exceeded size limit.` });
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return output.trim();
+}
+
 export async function completeAuxText(
   stateDir: string | undefined,
   input: Omit<AuxRequestInput, "stream">,
 ): Promise<{ readonly text: string; readonly model: string; readonly attempts: number }> {
+  // Always request stream: true to match real Claude Code CLI traffic and ensure upstream usage accounting.
   const { response, model, attempts } = await requestAuxMessages(stateDir, {
     ...input,
-    stream: false,
+    stream: true,
   });
-  const payload = (await response.json()) as {
-    readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
-  };
-  const text = (payload.content ?? [])
-    .filter((block) => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text ?? "")
-    .join("\n")
-    .trim();
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  let text: string;
+  if (contentType.includes("text/event-stream") && response.body) {
+    text = await readAnthropicSseText(response.body, model);
+  } else {
+    const payload = (await response.json()) as {
+      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
+    };
+    text = (payload.content ?? [])
+      .filter((block) => block.type === "text" && typeof block.text === "string")
+      .map((block) => block.text ?? "")
+      .join("\n")
+      .trim();
+  }
   if (!text) {
     throw new AuxModelError({
       message: `Aux model ${model} returned empty text content.`,

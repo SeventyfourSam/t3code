@@ -175,6 +175,12 @@ function detectUpstreamRepoDoc(projectRoot: string, displayName: string, content
   }
 }
 
+function hasPathScopedFrontmatter(content: string): boolean {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(content.slice(0, 1_000));
+  if (!match?.[1]) return false;
+  return /^\s*paths\s*:/mu.test(match[1]);
+}
+
 function inspectOneFile(input: {
   readonly scope: "global" | "project";
   readonly kind: OrchestrationV2ContextFileEntry["kind"];
@@ -209,6 +215,8 @@ function inspectOneFile(input: {
       input.scope === "project" && input.projectRoot !== null
         ? detectUpstreamRepoDoc(input.projectRoot, input.displayName, content)
         : false;
+    const alwaysInjected =
+      input.kind === "rules" && hasPathScopedFrontmatter(content) ? false : input.alwaysInjected;
     const health = classifyHealth(input.kind, bytes, lines);
     const updatedAt = DateTime.makeUnsafe(Math.round(stat.mtimeMs));
 
@@ -221,7 +229,7 @@ function inspectOneFile(input: {
         bytes,
         lines: toNonNeg(lines),
         estimatedTokens,
-        alwaysInjected: input.alwaysInjected,
+        alwaysInjected,
         isUpstreamRepo,
         health,
         updatedAt,

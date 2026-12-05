@@ -484,7 +484,6 @@ export const layer = Layer.mergeAll(
   layerThreadRetentionProvided,
   layerContextRolloverProvided,
   layerThreadSessionMetricsQueryProvided,
-  layerThreadContextDetailsQueryProvided,
   layerLegacyV1ThreadImporterProvided,
 );
 
@@ -494,6 +493,7 @@ export const layerProduction = Layer.mergeAll(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),
   layer,
+  layerThreadContextDetailsQueryProvided,
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerScheduledTaskProvided,

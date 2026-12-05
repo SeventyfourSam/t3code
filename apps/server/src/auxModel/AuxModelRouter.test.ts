@@ -144,6 +144,80 @@ describe("AuxModelRouter & ContextPolicy", () => {
     expect(result.text).toMatch(/^recovered-/);
   });
 
+  it("retries HTTP 429 indefinitely past totalTimeoutMs until a model succeeds", async () => {
+    let count = 0;
+    const mock = await startMockServer((body) => {
+      count += 1;
+      if (count <= 5) {
+        return { status: 429, json: { error: "rate_limited" } };
+      }
+      return {
+        status: 200,
+        json: { content: [{ type: "text", text: `ok-after-429-${body.model}` }] },
+      };
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "decision",
+      messages: [{ role: "user", content: "ping" }],
+      modelsOverride: ["m1"],
+      policyOverride: {
+        endpoint: mock.url,
+        apiKey: "test",
+        retryDelayMs: 15,
+        perRequestTimeoutMs: 5000,
+        // Intentionally shorter than total 429 wait duration so only infinite-429 retry allows recovery.
+        totalTimeoutMs: 25,
+      },
+    });
+
+    expect(result.attempts).toBe(6);
+    expect(result.text).toBe("ok-after-429-m1");
+  });
+
+  it("sends stream: true and aggregates Anthropic SSE text_delta events", async () => {
+    let seenStream: boolean | undefined;
+    const server = NodeHttp.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw) as { stream?: boolean };
+        seenStream = parsed.stream;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", content_block: { type: "text", text: "你好" } })}\n\n`,
+        );
+        res.write(
+          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "，世界" } })}\n\n`,
+        );
+        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+        res.end();
+      });
+    });
+    servers.push(server);
+    const port = await new Promise<number>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        resolve(typeof addr === "object" && addr ? addr.port : 0);
+      });
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "decision",
+      messages: [{ role: "user", content: "hi" }],
+      modelsOverride: ["m1"],
+      policyOverride: {
+        endpoint: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`,
+        apiKey: "test",
+      },
+    });
+
+    expect(seenStream).toBe(true);
+    expect(result.text).toBe("你好，世界");
+  });
+
   it("hot-reloads context-policy.json when modified", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-policy-"));
     tempDirs.push(dir);

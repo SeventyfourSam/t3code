@@ -531,7 +531,7 @@ function buildSegments(input: {
     readonly bytes: number;
   }> = [
     {
-      key: "base_overhead",
+      key: "base_overhead" as const,
       tokens: toNonNeg(baseOverheadTokens),
       bytes: toNonNeg(baseOverheadTokens * 4),
     },
@@ -541,7 +541,7 @@ function buildSegments(input: {
       bytes: toNonNeg(b.bytes),
     })),
     {
-      key: "other",
+      key: "other" as const,
       tokens: toNonNeg(otherTokens),
       bytes: toNonNeg(otherTokens * 4),
     },

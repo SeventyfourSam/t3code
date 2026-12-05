@@ -1,6 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Uses sync FS/path for local transcript and context-file fixtures.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 
 import {
@@ -86,7 +88,7 @@ describe("ThreadContextBreakdown", () => {
     NodeFS.writeFileSync(tf, `${lines.join("\n")}\n`, "utf8");
 
     const result = analyzeThreadContextBreakdown({
-      driver: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
       model: "gemini-4-neon",
       activeProviderThreadId: null,
       transcriptPath: tf,
@@ -164,7 +166,7 @@ describe("ThreadContextBreakdown", () => {
     NodeFS.writeFileSync(tf, `${lines.join("\n")}\n`, "utf8");
 
     const result = analyzeThreadContextBreakdown({
-      driver: "claudeAgent",
+      driver: ProviderDriverKind.make("claudeAgent"),
       model: "claude-opus",
       activeProviderThreadId: null,
       transcriptPath: tf,
