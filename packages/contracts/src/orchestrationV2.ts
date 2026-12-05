@@ -2781,6 +2781,7 @@ export type OrchestrationV2ProviderSessionDetachedJson =
 export const OrchestrationV2ProviderThreadJson = OrchestrationV2ProviderThread.mapFields(
   (fields) => ({
     ...fields,
+    nativeHistoryPrunedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
     createdAt: Schema.DateTimeUtcFromString,
     updatedAt: Schema.DateTimeUtcFromString,
   }),
