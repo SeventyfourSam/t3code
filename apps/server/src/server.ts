@@ -232,6 +232,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
 import * as ContextGuardianService from "./orchestration-v2/ContextGuardianService.ts";
+import * as BarkNotificationService from "./notifications/BarkNotificationService.ts";
 import * as ContextRolloverService from "./orchestration-v2/ContextRolloverService.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestService.ts";
@@ -680,6 +681,10 @@ const layerContextGuardianWorker = Layer.effectDiscard(
   ContextGuardianService.make().pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
+const layerBarkNotificationWorker = Layer.effectDiscard(
+  BarkNotificationService.make().pipe(Effect.flatMap((service) => service.start())),
+).pipe(Layer.provide(ProjectionStoreV2.layer));
+
 const layerContextRolloverWorker = Layer.effectDiscard(
   ContextRolloverService.ContextRolloverService.pipe(Effect.flatMap((service) => service.start())),
 );
@@ -741,6 +746,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerContextGuardianWorker,
+  layerBarkNotificationWorker,
   layerContextRolloverWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(

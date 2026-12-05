@@ -62,10 +62,32 @@ export interface ContextRolloverPolicy {
   readonly keepPlanItems: boolean;
 }
 
+export interface BarkNotificationEventsPolicy {
+  readonly completed: boolean;
+  readonly approval: boolean;
+  readonly userInput: boolean;
+  readonly failed: boolean;
+}
+
+export interface BarkNotificationPolicy {
+  readonly enabled: boolean;
+  readonly url: string;
+  readonly group: string;
+  readonly useAuxSummary: boolean;
+  readonly summaryMaxChars: number;
+  readonly summaryTimeoutMs: number;
+  readonly events: BarkNotificationEventsPolicy;
+}
+
+export interface NotificationsPolicy {
+  readonly bark: BarkNotificationPolicy;
+}
+
 export interface ContextPolicyConfig {
   readonly auxModel: AuxModelPolicy;
   readonly context: ContextThresholdsPolicy;
   readonly rollover: ContextRolloverPolicy;
+  readonly notifications: NotificationsPolicy;
 }
 
 export const CONTEXT_POLICY_FILENAME = "context-policy.json";
@@ -179,6 +201,22 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
     pruneWorkItemsOutsideHotZone: true,
     keepPlanItems: true,
   },
+  notifications: {
+    bark: {
+      enabled: false,
+      url: "",
+      group: "T3 Code",
+      useAuxSummary: true,
+      summaryMaxChars: 20,
+      summaryTimeoutMs: 6_000,
+      events: {
+        completed: true,
+        approval: true,
+        userInput: true,
+        failed: true,
+      },
+    },
+  },
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -189,6 +227,10 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function asOptionalString(value: unknown, fallback: string): string {
+  return typeof value === "string" ? value.trim() : fallback;
 }
 
 function asNumber(value: unknown, fallback: number, min = 0): number {
@@ -229,6 +271,9 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
   const ctx = asRecord(root.context);
   const ev = asRecord(ctx.evaluation);
   const ro = asRecord(root.rollover);
+  const notifications = asRecord(root.notifications);
+  const bark = asRecord(notifications.bark);
+  const barkEvents = asRecord(bark.events);
   const def = DEFAULT_CONTEXT_POLICY;
 
   return {
@@ -334,6 +379,32 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
         def.rollover.pruneWorkItemsOutsideHotZone,
       ),
       keepPlanItems: asBoolean(ro.keepPlanItems, def.rollover.keepPlanItems),
+    },
+    notifications: {
+      bark: {
+        enabled: asBoolean(bark.enabled, def.notifications.bark.enabled),
+        url: asOptionalString(bark.url, def.notifications.bark.url),
+        group: asString(bark.group, def.notifications.bark.group),
+        useAuxSummary: asBoolean(bark.useAuxSummary, def.notifications.bark.useAuxSummary),
+        summaryMaxChars: Math.max(
+          8,
+          Math.min(
+            60,
+            Math.floor(asNumber(bark.summaryMaxChars, def.notifications.bark.summaryMaxChars, 8)),
+          ),
+        ),
+        summaryTimeoutMs: asNumber(
+          bark.summaryTimeoutMs,
+          def.notifications.bark.summaryTimeoutMs,
+          1_000,
+        ),
+        events: {
+          completed: asBoolean(barkEvents.completed, def.notifications.bark.events.completed),
+          approval: asBoolean(barkEvents.approval, def.notifications.bark.events.approval),
+          userInput: asBoolean(barkEvents.userInput, def.notifications.bark.events.userInput),
+          failed: asBoolean(barkEvents.failed, def.notifications.bark.events.failed),
+        },
+      },
     },
   };
 }

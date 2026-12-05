@@ -1201,6 +1201,9 @@ function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          ...(deferMcpTools === true
+            ? [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred" }]
+            : []),
         ],
       },
     ],
@@ -8707,6 +8710,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
             endpoint: mcpContext.endpoint,
             authorization: mcpContext.authorization,
+            ...(flavor.deferMcpTools === true ? { toolExposure: "deferred" } : {}),
             allocateConnectionId: random.uuidV4(),
           });
           yield* Scope.addFinalizer(scope, mcpBridge.dispose);
