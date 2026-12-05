@@ -17,21 +17,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-
-function formatBytes(bytes: number | null): string {
-  if (bytes === null) return "-";
-  if (bytes === 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx += 1;
-  }
-  return idx === 0
-    ? `${Math.round(value)} B`
-    : `${value.toFixed(value >= 100 ? 0 : 1)} ${units[idx]}`;
-}
+import { formatSessionBytes as formatBytes } from "./sessionStorageFormat";
 
 function formatRunRange(first: number | null, last: number | null): string | null {
   if (first === null && last === null) return null;
@@ -197,16 +183,24 @@ export function SessionDetailsPanel(props: {
                 </div>
 
                 <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2.5 py-2">
-                  <span className="text-2xs text-muted-foreground">{gt("Hot rollback zone")}</span>
+                  <span className="text-2xs text-muted-foreground">
+                    {metrics.activeProviderSupportsRollback
+                      ? gt("Hot rollback zone")
+                      : gt("Retention policy")}
+                  </span>
                   <span className="text-sm font-semibold tabular-nums text-foreground">
-                    {gt("Last {count} turns", { count: metrics.hotZoneTurns.length })}
+                    {metrics.activeProviderSupportsRollback
+                      ? gt("Last {count} turns", { count: metrics.hotZoneTurns.length })
+                      : gt("Active core only")}
                   </span>
                   <span className="text-2xs tabular-nums text-muted-foreground">
                     {metrics.activeProviderSupportsRollback
                       ? gt("Policy window: {max} formal turns", {
                           max: metrics.hotRollbackFormalTurns,
                         })
-                      : gt("Provider does not support rewind")}
+                      : gt(
+                          "Provider does not support rewind; retired cores are pruned automatically",
+                        )}
                   </span>
                 </div>
 
@@ -329,61 +323,66 @@ export function SessionDetailsPanel(props: {
                 )}
               </div>
 
-              {/* Hot Rollback Zone Anchors */}
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                  <span>{gt("Hot rollback anchors")}</span>
-                  <span>{gt("Formal user turns only")}</span>
-                </div>
-                <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2.5">
-                  {metrics.hotZoneTurns.length === 0 ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {gt("No formal rollbackable turns recorded yet.")}
-                    </span>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {metrics.hotZoneTurns.map((turn) => (
-                        <SharedTooltipTrigger
-                          key={turn.runId}
-                          label={
-                            turn.userMessagePreview ||
-                            gt("Turn #{ordinal}", { ordinal: turn.ordinal })
-                          }
-                          render={
-                            <span className="inline-flex cursor-default items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground" />
-                          }
-                        >
-                          <span>#{turn.ordinal}</span>
-                          {turn.coreIndex !== null ? (
-                            <span className="text-muted-foreground">
-                              · {gt("Core #{index}", { index: turn.coreIndex })}
-                            </span>
-                          ) : null}
-                        </SharedTooltipTrigger>
-                      ))}
-                    </div>
-                  )}
+              {/* Hot Rollback Zone Anchors (rollback-capable providers only) */}
+              {metrics.activeProviderSupportsRollback ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
+                    <span>{gt("Hot rollback anchors")}</span>
+                    <span>{gt("Formal user turns only")}</span>
+                  </div>
+                  <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2.5">
+                    {metrics.hotZoneTurns.length === 0 ? (
+                      <span className="text-2xs text-muted-foreground">
+                        {gt("No formal rollbackable turns recorded yet.")}
+                      </span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {metrics.hotZoneTurns.map((turn) => (
+                          <SharedTooltipTrigger
+                            key={turn.runId}
+                            label={
+                              turn.userMessagePreview ||
+                              gt("Turn #{ordinal}", { ordinal: turn.ordinal })
+                            }
+                            render={
+                              <span className="inline-flex cursor-default items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground" />
+                            }
+                          >
+                            <span>#{turn.ordinal}</span>
+                            {turn.coreIndex !== null ? (
+                              <span className="text-muted-foreground">
+                                · {gt("Core #{index}", { index: turn.coreIndex })}
+                              </span>
+                            ) : null}
+                          </SharedTooltipTrigger>
+                        ))}
+                      </div>
+                    )}
 
-                  {metrics.turnsUntilNextCoreRetire !== null &&
-                  metrics.nextRetireCoreIndex !== null ? (
-                    <p className="text-2xs text-muted-foreground">
-                      {metrics.nextRetireCoreBytes !== null && metrics.nextRetireCoreBytes > 0
-                        ? gt(
-                            "{turns} more formal turns until Core #{core} leaves the hot zone and frees {size}.",
-                            {
-                              turns: metrics.turnsUntilNextCoreRetire,
-                              core: metrics.nextRetireCoreIndex,
-                              size: formatBytes(metrics.nextRetireCoreBytes),
-                            },
-                          )
-                        : gt("{turns} more formal turns until Core #{core} leaves the hot zone.", {
-                            turns: metrics.turnsUntilNextCoreRetire,
-                            core: metrics.nextRetireCoreIndex,
-                          })}
-                    </p>
-                  ) : null}
+                    {metrics.turnsUntilNextCoreRetire !== null &&
+                    metrics.nextRetireCoreIndex !== null ? (
+                      <p className="text-2xs text-muted-foreground">
+                        {metrics.nextRetireCoreBytes !== null && metrics.nextRetireCoreBytes > 0
+                          ? gt(
+                              "{turns} more formal turns until Core #{core} leaves the hot zone and frees {size}.",
+                              {
+                                turns: metrics.turnsUntilNextCoreRetire,
+                                core: metrics.nextRetireCoreIndex,
+                                size: formatBytes(metrics.nextRetireCoreBytes),
+                              },
+                            )
+                          : gt(
+                              "{turns} more formal turns until Core #{core} leaves the hot zone.",
+                              {
+                                turns: metrics.turnsUntilNextCoreRetire,
+                                core: metrics.nextRetireCoreIndex,
+                              },
+                            )}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
               {/* SQLite Breakdown */}
               <div className="flex flex-col gap-1.5">

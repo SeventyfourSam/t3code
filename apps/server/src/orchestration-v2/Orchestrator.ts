@@ -17828,10 +17828,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : input.freedNativeBytes === null
                 ? null
                 : Math.max(0, Math.round(input.freedNativeBytes));
+          const isNonActiveCore = providerThread.id !== records.thread.activeProviderThreadId;
+          const nextStatus =
+            (nextPrunedAt != null || isNonActiveCore) &&
+            providerThread.status !== "closed" &&
+            providerThread.status !== "archived"
+              ? ("archived" as const)
+              : providerThread.status;
           if (
             providerThread.pendingRollover === nextPending &&
             providerThread.nativeHistoryPrunedAt === nextPrunedAt &&
-            providerThread.freedNativeBytes === nextFreedBytes
+            providerThread.freedNativeBytes === nextFreedBytes &&
+            providerThread.status === nextStatus
           ) {
             return;
           }
@@ -17843,6 +17851,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               occurredAt: now,
               payload: {
                 ...providerThread,
+                status: nextStatus,
                 ...(nextPending === undefined ? {} : { pendingRollover: nextPending }),
                 ...(nextPrunedAt === undefined ? {} : { nativeHistoryPrunedAt: nextPrunedAt }),
                 ...(nextFreedBytes === undefined ? {} : { freedNativeBytes: nextFreedBytes }),
@@ -17885,12 +17894,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const core = records.providerThreads.find(
               (candidate) => candidate.id === input.clearPendingRolloverOn,
             );
+            const targetActiveId =
+              input.restoreActiveProviderThreadId ?? records.thread.activeProviderThreadId;
             if (core && core.pendingRollover === true) {
+              const status =
+                core.id !== targetActiveId && core.status !== "closed" && core.status !== "archived"
+                  ? ("archived" as const)
+                  : core.status;
               pendingEvents.push({
                 type: "provider-thread.updated",
                 threadId: input.threadId,
                 occurredAt: now,
-                payload: { ...core, pendingRollover: false, updatedAt: now },
+                payload: { ...core, status, pendingRollover: false, updatedAt: now },
               });
             }
           }

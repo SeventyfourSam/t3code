@@ -13045,7 +13045,6 @@
   "1210b467a46d5ad7": "Zone de retour arrière",
   "3236849155fd1467": "{count} derniers tours",
   "3474bab3b2007bb9": "Fenêtre : {max} tours formels",
-  "5acdde75891ca9bb": "Le fournisseur ne prend pas en charge le retour arrière",
   "9b3de0a39ce31317": "Espace natif libéré",
   "782d9594eb21b202": "{count} tours historiques allégés",
   "dde6cce07d513e7b": "Cœurs du fournisseur",
@@ -13068,10 +13067,12 @@
   "084f71481c8b2899": "{items} éléments · {size}",
   "eeca752df94b8785": "Tours allégés (Q&R uniquement)",
   "e96e87097bf527e8": "{runs} tours",
-  "9918306a65b29adf": "{count} cœurs",
   "6911a1f8909e3249": "Cœurs : {total} au total ({pruned} purgés)",
   "16945ce6fe684a44": "Compactages du cœur actif : {count}",
   "c344a9516dc349b3": "Bascule en attente : le prochain tour formel démarrera un nouveau cœur",
   "dafa478673da8fed": "Cliquer pour inspecter cœurs, zone de retour arrière et stockage",
-  "8f7130ee2bd2e0b1": "Bascule prête"
+  "5ab7b504bff3c69e": "Politique de conservation",
+  "bad7e6b9e95fb993": "Cœur actif uniquement",
+  "8da2bcde47d53cb5": "Le fournisseur ne prend pas en charge le retour arrière ; les anciens cœurs sont purgés automatiquement",
+  "2a61f0918aae6849": "Stockage : {total} (Natif {native} · BD {db})"
 }

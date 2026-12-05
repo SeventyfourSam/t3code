@@ -13052,7 +13052,6 @@
   "1210b467a46d5ad7": "Återställningszon",
   "3236849155fd1467": "Senaste {count} turerna",
   "3474bab3b2007bb9": "Skyddsfönster: {max} vanliga turer",
-  "5acdde75891ca9bb": "Leverantören stöder inte återställning",
   "9b3de0a39ce31317": "Frigjort nativt utrymme",
   "782d9594eb21b202": "{count} rensade historikturer",
   "dde6cce07d513e7b": "Leverantörskärnor",
@@ -13075,10 +13074,12 @@
   "084f71481c8b2899": "{items} poster · {size}",
   "eeca752df94b8785": "Rensade turer (endast Q&A)",
   "e96e87097bf527e8": "{runs} turer",
-  "9918306a65b29adf": "{count} kärnor",
   "6911a1f8909e3249": "Kärnor: {total} totalt ({pruned} rensade)",
   "16945ce6fe684a44": "Komprimeringar i aktiv kärna: {count}",
   "c344a9516dc349b3": "Växling väntar: nästa vanliga tur startar en ny kärna",
   "dafa478673da8fed": "Klicka för att visa kärnor, återställningszon och lagring",
-  "8f7130ee2bd2e0b1": "Växling köad"
+  "5ab7b504bff3c69e": "Lagringspolicy",
+  "bad7e6b9e95fb993": "Endast aktiv kärna",
+  "8da2bcde47d53cb5": "Leverantören stöder inte återspolning; gamla kärnor rensas automatiskt",
+  "2a61f0918aae6849": "Lagring: {total} (Nativt {native} · DB {db})"
 }

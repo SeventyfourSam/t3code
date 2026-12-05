@@ -1709,6 +1709,7 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
       candidate.providerInstanceId === providerThread.providerInstanceId &&
       candidate.driver === providerThread.driver &&
       candidate.nativeHistoryPrunedAt == null &&
+      candidate.status !== "closed" &&
       (candidate.providerSessionId !== null || candidate.nativeThreadRef?.strength === "strong")
     ) {
       rollbackableCoreIds.add(candidate.id);

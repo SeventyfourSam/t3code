@@ -898,4 +898,52 @@ describe("provider-thread.updated", () => {
       ProviderThreadId.make("provider-thread-foreign"),
     ]);
   });
+
+  it("does not let archived, closed, or pruned retired cores reclaim activeProviderThreadId and preserves rollover metadata", () => {
+    const activeId = ProviderThreadId.make("provider-thread-active");
+    const retiredId = ProviderThreadId.make("provider-thread-retired");
+    const withActive = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "event-active-thread",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: providerThread(activeId, { pendingRollover: true }),
+    } as OrchestrationV2DomainEvent);
+    expect(withActive?.thread.activeProviderThreadId).toBe(activeId);
+
+    // Pruning a retired core must not hijack activeProviderThreadId back to retiredId.
+    const afterPrune = applyOrchestrationV2ProjectionEvent(withActive, {
+      id: "event-retired-pruned",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: providerThread(retiredId, {
+        status: "archived",
+        nativeHistoryPrunedAt: now,
+        freedNativeBytes: 1024,
+      }),
+    } as OrchestrationV2DomainEvent);
+    expect(afterPrune?.thread.activeProviderThreadId).toBe(activeId);
+
+    // Closing a superseded core must not hijack activeProviderThreadId either.
+    const afterClose = applyOrchestrationV2ProjectionEvent(afterPrune, {
+      id: "event-retired-closed",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: providerThread("provider-thread-closed", { status: "closed" }),
+    } as OrchestrationV2DomainEvent);
+    expect(afterClose?.thread.activeProviderThreadId).toBe(activeId);
+
+    // Adapter snapshots that omit pendingRollover must preserve the server-managed flag.
+    const afterAdapterSync = applyOrchestrationV2ProjectionEvent(afterClose, {
+      id: "event-active-adapter-sync",
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: providerThread(activeId),
+    } as OrchestrationV2DomainEvent);
+    const activeAfterSync = afterAdapterSync?.providerThreads.find((pt) => pt.id === activeId);
+    expect(activeAfterSync?.pendingRollover).toBe(true);
+  });
 });

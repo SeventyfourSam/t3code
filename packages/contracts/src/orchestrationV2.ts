@@ -1435,7 +1435,7 @@ export function latestProviderTurnForAttempt<
 }
 
 /** A queued provider thread reserves a seat for the next run; it does not own the thread yet. */
-export function isQueuedProviderThreadPlaceholder(
+function isQueuedProviderThreadPlaceholder(
   providerThread: Pick<
     OrchestrationV2ProviderThread,
     "status" | "firstRunOrdinal" | "nativeThreadRef" | "providerSessionId"
@@ -1446,6 +1446,69 @@ export function isQueuedProviderThreadPlaceholder(
     providerThread.firstRunOrdinal === null &&
     providerThread.nativeThreadRef === null &&
     providerThread.providerSessionId === null
+  );
+}
+
+/** Archived, closed, or pruned retired cores must never reclaim `thread.activeProviderThreadId`. */
+export function shouldProviderThreadActivateAppThread(
+  providerThread: Pick<
+    OrchestrationV2ProviderThread,
+    | "appThreadId"
+    | "ownerNodeId"
+    | "status"
+    | "firstRunOrdinal"
+    | "nativeThreadRef"
+    | "providerSessionId"
+    | "nativeHistoryPrunedAt"
+  >,
+): boolean {
+  return (
+    providerThread.appThreadId !== null &&
+    providerThread.ownerNodeId === null &&
+    !isQueuedProviderThreadPlaceholder(providerThread) &&
+    providerThread.status !== "archived" &&
+    providerThread.status !== "closed" &&
+    providerThread.nativeHistoryPrunedAt == null
+  );
+}
+
+/** Keeps server-managed rollover/pruning fields intact when adapter snapshots omit them. */
+export function preserveProviderThreadRolloverState(
+  incoming: OrchestrationV2ProviderThread,
+  existing: OrchestrationV2ProviderThread | undefined,
+): OrchestrationV2ProviderThread {
+  if (existing === undefined) return incoming;
+  const pendingRollover =
+    incoming.pendingRollover !== undefined ? incoming.pendingRollover : existing.pendingRollover;
+  const nativeHistoryPrunedAt =
+    incoming.nativeHistoryPrunedAt !== undefined
+      ? incoming.nativeHistoryPrunedAt
+      : existing.nativeHistoryPrunedAt;
+  const freedNativeBytes =
+    incoming.freedNativeBytes !== undefined ? incoming.freedNativeBytes : existing.freedNativeBytes;
+  if (
+    pendingRollover === incoming.pendingRollover &&
+    nativeHistoryPrunedAt === incoming.nativeHistoryPrunedAt &&
+    freedNativeBytes === incoming.freedNativeBytes
+  ) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    ...(pendingRollover === undefined ? {} : { pendingRollover }),
+    ...(nativeHistoryPrunedAt === undefined ? {} : { nativeHistoryPrunedAt }),
+    ...(freedNativeBytes === undefined ? {} : { freedNativeBytes }),
+  };
+}
+
+/** Excludes subagent cores and zero-run shadow/alias records that duplicate a real core. */
+export function isCanonicalRootProviderCore(
+  providerThread: Pick<OrchestrationV2ProviderThread, "id" | "ownerNodeId" | "firstRunOrdinal">,
+  activeProviderThreadId: ProviderThreadId | null,
+): boolean {
+  return (
+    providerThread.ownerNodeId === null &&
+    (providerThread.firstRunOrdinal !== null || providerThread.id === activeProviderThreadId)
   );
 }
 

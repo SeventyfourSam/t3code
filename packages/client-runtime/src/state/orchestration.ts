@@ -88,8 +88,8 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     threadSessionMetrics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-session-metrics",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics,
-      staleTimeMs: 0,
-      idleTtlMs: 0,
+      staleTimeMs: 5_000,
+      idleTtlMs: 30_000,
     }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",

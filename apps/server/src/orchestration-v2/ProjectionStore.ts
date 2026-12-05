@@ -57,7 +57,8 @@ import type {
 import {
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
-  isQueuedProviderThreadPlaceholder,
+  preserveProviderThreadRolloverState,
+  shouldProviderThreadActivateAppThread,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2CheckpointJson as OrchestrationV2CheckpointJsonSchema,
   OrchestrationV2CheckpointScopeJson as OrchestrationV2CheckpointScopeJsonSchema,
@@ -1169,26 +1170,27 @@ export function applyToProjection(
           (session) => session.id !== event.payload.providerSessionId,
         ),
       };
-    case "provider-thread.updated":
+    case "provider-thread.updated": {
+      const existingProviderThread = base.providerThreads.find(
+        (thread) => thread.id === event.payload.id,
+      );
+      const nextProviderThread = preserveProviderThreadRolloverState(
+        attributePendingBackgroundTasks(event.payload, existingProviderThread, event.runId),
+        existingProviderThread,
+      );
       return {
         ...base,
         thread:
-          event.payload.appThreadId === base.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
+          nextProviderThread.appThreadId === base.thread.id &&
+          shouldProviderThreadActivateAppThread(nextProviderThread)
             ? {
                 ...base.thread,
-                activeProviderThreadId: event.payload.id,
+                activeProviderThreadId: nextProviderThread.id,
               }
             : base.thread,
-        providerThreads: upsertById(
-          base.providerThreads,
-          attributePendingBackgroundTasks(
-            event.payload,
-            base.providerThreads.find((thread) => thread.id === event.payload.id),
-            event.runId,
-          ),
-        ),
+        providerThreads: upsertById(base.providerThreads, nextProviderThread),
       };
+    }
     case "provider-turn.updated":
       return {
         ...base,
@@ -2931,9 +2933,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = (event.payload.pendingBackgroundTasks ?? []).some(
-                (task) => task.runId === undefined,
-              )
+              const needsExisting =
+                event.payload.pendingRollover === undefined ||
+                event.payload.nativeHistoryPrunedAt === undefined ||
+                event.payload.freedNativeBytes === undefined ||
+                (event.payload.pendingBackgroundTasks ?? []).some(
+                  (task) => task.runId === undefined,
+                );
+              const existingRows = needsExisting
                 ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
@@ -2942,15 +2949,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   `
                 : [];
               const existing = existingRows[0];
-              const payloadJson = yield* encodeProviderThreadPayload(
-                attributePendingBackgroundTasks(
-                  event.payload,
-                  existing === undefined
-                    ? undefined
-                    : yield* decodeProviderThreadPayload(existing.payload_json),
-                  event.runId,
-                ),
+              const existingDecoded =
+                existing === undefined
+                  ? undefined
+                  : yield* decodeProviderThreadPayload(existing.payload_json);
+              const mergedProviderThread = preserveProviderThreadRolloverState(
+                attributePendingBackgroundTasks(event.payload, existingDecoded, event.runId),
+                existingDecoded,
               );
+              const payloadJson = yield* encodeProviderThreadPayload(mergedProviderThread);
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
               INSERT INTO orchestration_v2_projection_provider_threads (
@@ -2968,16 +2975,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 payload_json
               )
               VALUES (
-                ${event.payload.id},
-                ${event.payload.appThreadId},
-                ${event.payload.ownerNodeId},
-                ${event.payload.providerInstanceId},
-                ${event.payload.driver},
-                ${event.payload.providerInstanceId},
-                ${event.payload.providerSessionId},
-                ${event.payload.status},
-                ${event.payload.firstRunOrdinal},
-                ${event.payload.lastRunOrdinal},
+                ${mergedProviderThread.id},
+                ${mergedProviderThread.appThreadId},
+                ${mergedProviderThread.ownerNodeId},
+                ${mergedProviderThread.providerInstanceId},
+                ${mergedProviderThread.driver},
+                ${mergedProviderThread.providerInstanceId},
+                ${mergedProviderThread.providerSessionId},
+                ${mergedProviderThread.status},
+                ${mergedProviderThread.firstRunOrdinal},
+                ${mergedProviderThread.lastRunOrdinal},
                 ${stringField(payload, "updatedAt")},
                 ${payloadJson}
               )
@@ -2995,14 +3002,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json
             `;
-              if (
-                event.payload.appThreadId !== null &&
-                !isQueuedProviderThreadPlaceholder(event.payload)
-              ) {
+              if (shouldProviderThreadActivateAppThread(mergedProviderThread)) {
                 const threadRows = yield* sql<PayloadRow>`
                 SELECT payload_json
                 FROM orchestration_v2_projection_threads
-                WHERE thread_id = ${event.payload.appThreadId}
+                WHERE thread_id = ${mergedProviderThread.appThreadId}
                 LIMIT 1
               `;
                 const threadRow = threadRows[0];
@@ -3010,17 +3014,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   const thread = yield* decodeThreadPayload(threadRow.payload_json);
                   const updatedThread = {
                     ...thread,
-                    activeProviderThreadId: event.payload.id,
-                    updatedAt: event.payload.updatedAt,
+                    activeProviderThreadId: mergedProviderThread.id,
+                    updatedAt: mergedProviderThread.updatedAt,
                   };
                   const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                   yield* sql`
                   UPDATE orchestration_v2_projection_threads
                   SET
-                    active_provider_thread_id = ${event.payload.id},
+                    active_provider_thread_id = ${mergedProviderThread.id},
                     updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
                     payload_json = ${updatedThreadPayloadJson}
-                  WHERE thread_id = ${event.payload.appThreadId}
+                  WHERE thread_id = ${mergedProviderThread.appThreadId}
                 `;
                 }
               }
@@ -6561,6 +6565,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               providerThread !== undefined &&
               (providerThread.id === thread.activeProviderThreadId ||
                 (providerThread.nativeHistoryPrunedAt == null &&
+                  providerThread.status !== "closed" &&
                   providerThread.providerInstanceId === thread.modelSelection.instanceId));
             if (
               providerThread === undefined ||

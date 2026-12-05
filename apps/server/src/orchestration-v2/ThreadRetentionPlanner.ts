@@ -150,7 +150,9 @@ export function planThreadRetention(input: {
     checkpoints: input.checkpoints,
   });
 
-  const hotFormalRuns = formalRunsNewestFirst.slice(0, policy.hotRollbackFormalTurns);
+  const hotFormalRuns = input.activeProviderSupportsRollback
+    ? formalRunsNewestFirst.slice(0, policy.hotRollbackFormalTurns)
+    : [];
   const hotFormalRunIds = hotFormalRuns.map((run) => run.id);
   const hotZoneMinOrdinal =
     hotFormalRuns.length > 0 ? hotFormalRuns[hotFormalRuns.length - 1]!.ordinal : null;
@@ -203,46 +205,102 @@ export function planThreadRetention(input: {
         run.rolloverKind !== "summary_request",
     );
 
+  // Never delete a native session directory shared with any active or hot-protected core.
+  const protectedNativeIds = new Set<string>();
+  for (const pt of providerThreads) {
+    const nativeId = pt.nativeThreadRef?.nativeId;
+    if (protectedProviderThreadIds.has(pt.id) && nativeId) {
+      protectedNativeIds.add(nativeId);
+    }
+  }
+  const seenDeleteNativeIds = new Set<string>();
   const retiredCoresToDeleteNative = activeCoreConfirmed
-    ? retiredCoresNewestFirst.filter(
-        (pt) =>
-          !protectedProviderThreadIds.has(pt.id) &&
-          pt.nativeHistoryPrunedAt == null &&
-          pt.nativeThreadRef?.nativeId != null,
-      )
+    ? retiredCoresNewestFirst.filter((pt) => {
+        if (protectedProviderThreadIds.has(pt.id)) return false;
+        if (pt.nativeHistoryPrunedAt != null) return false;
+        const nativeId = pt.nativeThreadRef?.nativeId;
+        if (!nativeId || protectedNativeIds.has(nativeId)) return false;
+        if (seenDeleteNativeIds.has(nativeId)) return false;
+        seenDeleteNativeIds.add(nativeId);
+        return true;
+      })
     : [];
 
-  // Work-item pruning cutoff: prune completed runs strictly older than the hot zone AND
-  // at or before the latest completed compaction / rollover boundary, keeping the latest
-  // `hotRollbackFormalTurns` formal turns' work logs fully inspectable.
+  // Rollbackable providers retain the latest hot-zone turns' work logs; non-rollbackable
+  // providers prune retired cores once confirmed and keep only the active core's post-compaction segment.
   const protectedForkRunIds = input.protectedForkRunIds ?? new Set<RunId>();
   let runIdsToPruneWorkItems: RunId[] = [];
-  if (policy.pruneWorkItemsOutsideHotZone && hotZoneMinOrdinal !== null) {
-    const runOrdinalById = new Map(runs.map((run) => [run.id, run.ordinal]));
-    let latestBoundaryOrdinal = 0;
-    for (const item of input.turnItems) {
-      if (item.type === "compaction" && item.status === "completed" && item.runId !== null) {
-        const ord = runOrdinalById.get(item.runId) ?? 0;
-        if (ord > latestBoundaryOrdinal) latestBoundaryOrdinal = ord;
+  if (policy.pruneWorkItemsOutsideHotZone) {
+    if (input.activeProviderSupportsRollback) {
+      if (hotZoneMinOrdinal !== null) {
+        const runOrdinalById = new Map(runs.map((run) => [run.id, run.ordinal]));
+        let latestBoundaryOrdinal = 0;
+        for (const item of input.turnItems) {
+          if (item.type === "compaction" && item.status === "completed" && item.runId !== null) {
+            const ord = runOrdinalById.get(item.runId) ?? 0;
+            if (ord > latestBoundaryOrdinal) latestBoundaryOrdinal = ord;
+          }
+        }
+        for (const run of runs) {
+          if (
+            run.status === "completed" &&
+            (run.rolloverKind === "anchor" || run.freshContext === true) &&
+            run.ordinal > latestBoundaryOrdinal
+          ) {
+            latestBoundaryOrdinal = run.ordinal;
+          }
+        }
+        if (latestBoundaryOrdinal > 0) {
+          runIdsToPruneWorkItems = runs
+            .filter((run) => {
+              if (run.status !== "completed") return false;
+              if (run.ordinal >= hotZoneMinOrdinal) return false;
+              if (run.ordinal > latestBoundaryOrdinal) return false;
+              if (protectedForkRunIds.has(run.id)) return false;
+              return true;
+            })
+            .map((run) => run.id);
+        }
       }
-    }
-    for (const run of runs) {
-      if (
-        run.status === "completed" &&
-        (run.rolloverKind === "anchor" || run.freshContext === true) &&
-        run.ordinal > latestBoundaryOrdinal
-      ) {
-        latestBoundaryOrdinal = run.ordinal;
+    } else {
+      const runById = new Map(runs.map((run) => [run.id, run]));
+      let activeCoreLatestCompactionOrdinal = 0;
+      if (activeProviderThreadId !== null) {
+        for (const item of input.turnItems) {
+          if (item.type !== "compaction" || item.status !== "completed" || item.runId === null) {
+            continue;
+          }
+          const run = runById.get(item.runId);
+          if (
+            run &&
+            run.providerThreadId === activeProviderThreadId &&
+            run.ordinal > activeCoreLatestCompactionOrdinal
+          ) {
+            activeCoreLatestCompactionOrdinal = run.ordinal;
+          }
+        }
       }
-    }
-    if (latestBoundaryOrdinal > 0) {
       runIdsToPruneWorkItems = runs
         .filter((run) => {
           if (run.status !== "completed") return false;
-          if (run.ordinal >= hotZoneMinOrdinal) return false;
-          if (run.ordinal > latestBoundaryOrdinal) return false;
           if (protectedForkRunIds.has(run.id)) return false;
-          return true;
+          if (
+            activeCoreConfirmed &&
+            activeProviderThreadId !== null &&
+            run.providerThreadId !== null &&
+            run.providerThreadId !== activeProviderThreadId
+          ) {
+            return true;
+          }
+          if (
+            activeProviderThreadId !== null &&
+            run.providerThreadId === activeProviderThreadId &&
+            activeCoreLatestCompactionOrdinal > 0 &&
+            run.ordinal < activeCoreLatestCompactionOrdinal
+          ) {
+            return true;
+          }
+          return false;
         })
         .map((run) => run.id);
     }

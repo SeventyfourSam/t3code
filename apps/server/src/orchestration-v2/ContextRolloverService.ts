@@ -9,9 +9,9 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { readContextPolicySync, type ContextPolicyConfig } from "../auxModel/ContextPolicy.ts";
@@ -331,15 +331,23 @@ const makeLayer = (options?: {
               .getThreadRecords(threadId, ["runs", "providerThreads"], {})
               .pipe(Effect.orElseSucceed(() => null));
             const heldRunId =
-              tracked?.heldRunId ?? records?.runs.find((r) => r.status === "queued")?.id;
+              tracked?.heldRunId ??
+              records?.runs
+                .filter((r) => r.status === "queued" && r.queueHeld === true)
+                .toSorted(
+                  (a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal),
+                )[0]?.id ??
+              records?.runs.find((r) => r.status === "queued")?.id;
             const fallbackCoreId =
               tracked?.sourceProviderThreadId ??
               records?.providerThreads
                 .filter(
                   (pt) =>
                     pt.ownerNodeId === null &&
+                    pt.firstRunOrdinal !== null &&
                     pt.id !== run.providerThreadId &&
-                    pt.nativeHistoryPrunedAt == null,
+                    pt.nativeHistoryPrunedAt == null &&
+                    pt.status !== "closed",
                 )
                 .toSorted((a, b) => (b.lastRunOrdinal ?? 0) - (a.lastRunOrdinal ?? 0))[0]?.id;
             if (heldRunId) {
@@ -376,7 +384,13 @@ const makeLayer = (options?: {
         const activeCore = records.providerThreads.find(
           (pt) => pt.id === records.thread.activeProviderThreadId,
         );
-        if (activeCore && activeCore.pendingRollover !== true) {
+        if (
+          activeCore &&
+          activeCore.pendingRollover !== true &&
+          activeCore.nativeHistoryPrunedAt == null &&
+          activeCore.status !== "archived" &&
+          activeCore.status !== "closed"
+        ) {
           const compactions = countCoreCompactions({
             providerThreadId: activeCore.id,
             runs: records.runs,
@@ -402,27 +416,49 @@ const makeLayer = (options?: {
       });
 
       const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+      const MAX_SEEN_TERMINAL_RUNS = 512;
       const start: ContextRolloverServiceShape["start"] = Effect.fn("ContextRolloverService.start")(
         function* () {
-          const workers = yield* FiberMap.make<ThreadId>();
+          // Serialize per-thread terminal work without interrupting in-flight rollovers or pruning.
+          const locks = new Map<ThreadId, Semaphore.Semaphore>();
+          const seenTerminalRuns = new Map<RunId, string>();
           yield* forkParked(
-            Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-              event.type === "run.updated" && TERMINAL_STATUSES.has(event.payload.status)
-                ? FiberMap.run(
-                    workers,
-                    event.threadId,
-                    handleRunTerminal(event.threadId, event.payload).pipe(
-                      Effect.catchCause((cause) =>
-                        Effect.logWarning("context rollover run-terminal handler skipped", {
-                          threadId: event.threadId,
-                          runId: event.payload.id,
-                          cause,
-                        }),
-                      ),
+            Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+              if (event.type !== "run.updated" || !TERMINAL_STATUSES.has(event.payload.status)) {
+                return Effect.void;
+              }
+              if (seenTerminalRuns.get(event.payload.id) === event.payload.status) {
+                return Effect.void;
+              }
+              if (seenTerminalRuns.size >= MAX_SEEN_TERMINAL_RUNS) {
+                const oldest = seenTerminalRuns.keys().next().value;
+                if (oldest !== undefined) seenTerminalRuns.delete(oldest);
+              }
+              seenTerminalRuns.set(event.payload.id, event.payload.status);
+              let lock = locks.get(event.threadId);
+              if (lock === undefined) {
+                lock = Semaphore.makeUnsafe(1);
+                if (locks.size >= 256) {
+                  const oldestThread = locks.keys().next().value;
+                  if (oldestThread !== undefined) locks.delete(oldestThread);
+                }
+                locks.set(event.threadId, lock);
+              }
+              const threadLock = lock;
+              return Effect.forkChild(
+                threadLock.withPermits(1)(
+                  handleRunTerminal(event.threadId, event.payload).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("context rollover run-terminal handler skipped", {
+                        threadId: event.threadId,
+                        runId: event.payload.id,
+                        cause,
+                      }),
                     ),
-                  )
-                : Effect.void,
-            ),
+                  ),
+                ),
+              ).pipe(Effect.asVoid);
+            }),
           );
         },
       );

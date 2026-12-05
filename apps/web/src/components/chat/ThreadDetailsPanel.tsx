@@ -333,6 +333,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
 
               {visible.session && !props.draftId && props.isServerThread ? (
                 <ThreadDetailsSession
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
                   projection={props.projection}
                   onOpenSession={props.onOpenSession}
                 />

@@ -1,4 +1,5 @@
 import {
+  isCanonicalRootProviderCore,
   OrchestrationV2GetThreadSessionMetricsError,
   type OrchestrationV2GetThreadSessionMetricsInput,
   type OrchestrationV2GetThreadSessionMetricsResult,
@@ -95,13 +96,14 @@ export const layer = Layer.effect(
           }
 
           const rootCoresAsc = records.providerThreads
-            .filter((pt) => pt.ownerNodeId === null)
+            .filter((pt) => isCanonicalRootProviderCore(pt, records.thread.activeProviderThreadId))
             .toSorted((a, b) => {
               const aOrd = a.firstRunOrdinal ?? Number.MAX_SAFE_INTEGER;
               const bOrd = b.firstRunOrdinal ?? Number.MAX_SAFE_INTEGER;
               if (aOrd !== bOrd) return aOrd - bOrd;
               return DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt);
             });
+          const coreById = new Map(rootCoresAsc.map((core) => [core.id, core]));
           const coreIndexById = new Map<ProviderThreadId, number>();
           rootCoresAsc.forEach((core, idx) => {
             coreIndexById.set(core.id, idx + 1);
@@ -118,13 +120,24 @@ export const layer = Layer.effect(
             checkpoints: records.checkpoints,
           });
 
-          const formalRuns = listFormalRollbackableUserRuns({
-            runs: records.runs,
-            messages: records.messages,
-            turnItems: records.turnItems,
-            checkpoints: records.checkpoints,
+          const formalRuns = activeProviderSupportsRollback
+            ? listFormalRollbackableUserRuns({
+                runs: records.runs,
+                messages: records.messages,
+                turnItems: records.turnItems,
+                checkpoints: records.checkpoints,
+              })
+            : [];
+          const hotFormalRuns = formalRuns.slice(0, policy.hotRollbackFormalTurns).filter((run) => {
+            if (run.providerThreadId === null) return false;
+            const core = coreById.get(run.providerThreadId);
+            return (
+              core !== undefined &&
+              core.nativeHistoryPrunedAt == null &&
+              core.status !== "closed" &&
+              core.providerInstanceId === records.thread.modelSelection.instanceId
+            );
           });
-          const hotFormalRuns = formalRuns.slice(0, policy.hotRollbackFormalTurns);
           const messageById = new Map(records.messages.map((msg) => [msg.id, msg]));
           const hotZoneTurns: Array<OrchestrationV2HotZoneFormalTurn> = hotFormalRuns.map((run) => {
             const userMsg = run.userMessageId ? messageById.get(run.userMessageId) : undefined;
@@ -180,6 +193,7 @@ export const layer = Layer.effect(
             });
             const rollbackable =
               !isPruned &&
+              core.status !== "closed" &&
               activeProviderSupportsRollback &&
               core.providerInstanceId === records.thread.modelSelection.instanceId;
 
@@ -276,26 +290,29 @@ export const layer = Layer.effect(
           ).length;
 
           const runsWithWork = new Set<RunId>(runIdsWithWorkRows.map((row) => row.run_id as RunId));
-          const hotZoneMinOrdinal =
-            hotZoneTurns.length > 0
-              ? hotZoneTurns[hotZoneTurns.length - 1]!.ordinal
-              : Number.POSITIVE_INFINITY;
+          const eligiblePrunedRuns = new Set<RunId>(plan.runIdsToPruneWorkItems);
           const prunedRunCount = records.runs.filter(
             (run) =>
               run.status === "completed" &&
               run.rolloverKind === undefined &&
-              run.ordinal < hotZoneMinOrdinal &&
+              eligiblePrunedRuns.has(run.id) &&
               !runsWithWork.has(run.id),
           ).length;
 
           let nativeBytes = 0;
+          const countedNativeIds = new Set<string>();
           let activeCoreCount = 0;
           let retainedCoreCount = 0;
           let prunedCoreCount = 0;
           let freedNativeBytes = 0;
           for (const core of coreMetricsAsc) {
             if (core.nativeStorageBytes !== null && core.status !== "pruned") {
-              nativeBytes += core.nativeStorageBytes;
+              const dedupeKey =
+                core.nativeSessionId !== null ? `${core.driver}:${core.nativeSessionId}` : null;
+              if (dedupeKey === null || !countedNativeIds.has(dedupeKey)) {
+                if (dedupeKey !== null) countedNativeIds.add(dedupeKey);
+                nativeBytes += core.nativeStorageBytes;
+              }
             }
             if (core.status === "active") activeCoreCount += 1;
             else if (core.status === "hot_retained" || core.status === "retired") {

@@ -13045,7 +13045,6 @@
   "1210b467a46d5ad7": "Hot-Rollback-Zone",
   "3236849155fd1467": "Letzte {count} Züge",
   "3474bab3b2007bb9": "Schutzfenster: {max} reguläre Züge",
-  "5acdde75891ca9bb": "Anbieter unterstützt kein Zurücksetzen",
   "9b3de0a39ce31317": "Freigegebener Speicher",
   "782d9594eb21b202": "{count} bereinigte Verlaufszüge",
   "dde6cce07d513e7b": "Provider-Kerne",
@@ -13068,10 +13067,12 @@
   "084f71481c8b2899": "{items} Elemente · {size}",
   "eeca752df94b8785": "Bereinigte Züge (nur Q&A)",
   "e96e87097bf527e8": "{runs} Züge",
-  "9918306a65b29adf": "{count} Kerne",
   "6911a1f8909e3249": "Kerne: {total} gesamt ({pruned} bereinigt)",
   "16945ce6fe684a44": "Komprimierungen im aktiven Kern: {count}",
   "c344a9516dc349b3": "Wechsel vorgemerkt: nächster regulärer Zug startet neuen Kern",
   "dafa478673da8fed": "Klicken für Sitzungskerne, Hot-Zone und Speicherdetails",
-  "8f7130ee2bd2e0b1": "Wechsel bereit"
+  "5ab7b504bff3c69e": "Aufbewahrungsrichtlinie",
+  "bad7e6b9e95fb993": "Nur aktiver Kern",
+  "8da2bcde47d53cb5": "Der Anbieter unterstützt kein Zurückspulen; alte Kerne werden automatisch bereinigt",
+  "2a61f0918aae6849": "Speicher: {total} (Nativ {native} · DB {db})"
 }

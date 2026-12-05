@@ -290,7 +290,7 @@ describe("ThreadRetentionPlanner", () => {
     expect(planB.runIdsToPruneWorkItems).not.toContain(RunId.make("run:10"));
   });
 
-  it("retires Antigravity native cores immediately once the new core completes its first run", () => {
+  it("retires Antigravity native cores and prunes retired-core work items immediately once the new core completes its first run", () => {
     const turns = [
       makeTurn({ ordinal: 1, coreId: "agy-1", withCompaction: true }),
       makeTurn({
@@ -301,9 +301,11 @@ describe("ThreadRetentionPlanner", () => {
         freshContext: true,
       }),
       makeTurn({ ordinal: 3, coreId: "agy-2" }),
+      makeTurn({ ordinal: 4, coreId: "agy-2", withCompaction: true }),
+      makeTurn({ ordinal: 5, coreId: "agy-2" }),
     ];
     const agy1 = makeCore("agy-1", AGY_DRIVER, 1, 1);
-    const agy2 = makeCore("agy-2", AGY_DRIVER, 2, 3);
+    const agy2 = makeCore("agy-2", AGY_DRIVER, 2, 5);
 
     const plan = planThreadRetention({
       activeProviderThreadId: agy2.id,
@@ -315,9 +317,46 @@ describe("ThreadRetentionPlanner", () => {
       turnItems: turns.flatMap((t) => t.items),
       checkpoints: turns.map((t) => t.checkpoint),
     });
+    expect(plan.hotFormalRunIds).toEqual([]);
+    expect(plan.hotZoneMinOrdinal).toBeNull();
     expect(plan.retiredCoresToDeleteNative.map((c) => c.id)).toEqual([agy1.id]);
-    // Recent formal turn 1 is still inside the 5-turn T3 hot zone, so its T3 work items stay readable.
-    expect(plan.runIdsToPruneWorkItems).toEqual([]);
+    // Non-rollbackable Option A: retired core runs (run:1) and active-core pre-compaction runs
+    // (run:2, run:3) are pruned, while active core's post-compaction segment (run:4, run:5) stays.
+    expect(plan.runIdsToPruneWorkItems).toEqual([
+      RunId.make("run:1"),
+      RunId.make("run:2"),
+      RunId.make("run:3"),
+    ]);
+  });
+
+  it("never deletes a retired core whose nativeId is still used by the active core and deduplicates nativeIds", () => {
+    const turns = [
+      makeTurn({ ordinal: 1, coreId: "agy-1" }),
+      makeTurn({ ordinal: 2, coreId: "agy-2" }),
+      makeTurn({ ordinal: 3, coreId: "agy-3" }),
+    ];
+    const sharedWithActive = makeCore("agy-1", AGY_DRIVER, 1, 1);
+    const retiredDupA = makeCore("agy-2", AGY_DRIVER, 2, 2);
+    const active = {
+      ...makeCore("agy-3", AGY_DRIVER, 3, 3),
+      nativeThreadRef: sharedWithActive.nativeThreadRef,
+    };
+    const retiredDupB = {
+      ...makeCore("agy-2-dup", AGY_DRIVER, 2, 2),
+      nativeThreadRef: retiredDupA.nativeThreadRef,
+    };
+
+    const plan = planThreadRetention({
+      activeProviderThreadId: active.id,
+      activeProviderSupportsRollback: false,
+      policy: DEFAULT_CONTEXT_POLICY.rollover,
+      providerThreads: [sharedWithActive, retiredDupA, retiredDupB, active],
+      runs: turns.map((t) => t.run),
+      messages: turns.map((t) => t.message),
+      turnItems: turns.flatMap((t) => t.items),
+      checkpoints: turns.map((t) => t.checkpoint),
+    });
+    expect(plan.retiredCoresToDeleteNative.map((c) => c.id)).toEqual([retiredDupA.id]);
   });
 
   it("ignores rolled-back compactions and rolled-back or failed rollover anchors in boundary calculations", () => {

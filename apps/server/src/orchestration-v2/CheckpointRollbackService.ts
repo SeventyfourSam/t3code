@@ -194,7 +194,8 @@ export const layer: Layer.Layer<
       }
       const isCrossCoreRollback = providerThread.id !== context.thread.activeProviderThreadId;
       if (
-        (isCrossCoreRollback && providerThread.nativeHistoryPrunedAt != null) ||
+        (isCrossCoreRollback &&
+          (providerThread.nativeHistoryPrunedAt != null || providerThread.status === "closed")) ||
         providerThread.providerInstanceId !== context.thread.modelSelection.instanceId
       ) {
         return yield* new CheckpointRollbackExecutionError({
@@ -461,7 +462,15 @@ export const layer: Layer.Layer<
       );
       const snapshot =
         runsToRollback.length === 0 || (isCrossCoreRollback && !targetCoreHasRunsToRollback)
-          ? { providerThread }
+          ? {
+              providerThread: isCrossCoreRollback
+                ? {
+                    ...providerThread,
+                    providerSessionId: session.providerSession.id,
+                    status: "idle" as const,
+                  }
+                : providerThread,
+            }
           : yield* session.rollbackThread({
               providerThread,
               target: rollbackTarget,
@@ -562,6 +571,7 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                ...(isCrossCoreRollback ? { status: "idle" as const } : {}),
                 pendingRollover: false,
                 lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
                 updatedAt: now,

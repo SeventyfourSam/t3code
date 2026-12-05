@@ -13054,7 +13054,6 @@
   "1210b467a46d5ad7": "Hot rollback zone",
   "3236849155fd1467": "Last {count} turns",
   "3474bab3b2007bb9": "Policy window: {max} formal turns",
-  "5acdde75891ca9bb": "Provider does not support rewind",
   "9b3de0a39ce31317": "Freed native space",
   "782d9594eb21b202": "{count} pruned history runs",
   "dde6cce07d513e7b": "Provider cores",
@@ -13077,10 +13076,12 @@
   "084f71481c8b2899": "{items} items · {size}",
   "eeca752df94b8785": "Pruned historical runs (Q&A only)",
   "e96e87097bf527e8": "{runs} turns",
-  "9918306a65b29adf": "{count} cores",
   "6911a1f8909e3249": "Cores: {total} total ({pruned} pruned)",
   "16945ce6fe684a44": "Active core compactions: {count}",
   "c344a9516dc349b3": "Pending rollover: next formal turn starts a fresh core",
   "dafa478673da8fed": "Click to inspect session cores, hot rollback zone, and storage",
-  "8f7130ee2bd2e0b1": "Rollover queued"
+  "5ab7b504bff3c69e": "Retention policy",
+  "bad7e6b9e95fb993": "Active core only",
+  "8da2bcde47d53cb5": "Provider does not support rewind; retired cores are pruned automatically",
+  "2a61f0918aae6849": "Storage: {total} (Native {native} · DB {db})"
 }

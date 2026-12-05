@@ -232,6 +232,64 @@ it.layer(layerTest)("ThreadSessionMetricsQuery", (it) => {
               completedAt: later,
               checkpointId: null,
               contextHandoffId: null,
+              freshContext: true,
+            },
+          },
+          // Zero-run shadow/alias records mirroring core1 & core2 nativeIds (must be excluded).
+          {
+            id: EventId.make("ev:m:shadow1"),
+            type: "provider-thread.updated",
+            threadId,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: ProviderThreadId.make("pt:metrics:shadow:1"),
+              driver: providerDriver,
+              providerInstanceId,
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: providerDriver,
+                nativeId: "native-core-1",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "archived",
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("ev:m:shadow2"),
+            type: "provider-thread.updated",
+            threadId,
+            providerInstanceId,
+            occurredAt: later,
+            payload: {
+              id: ProviderThreadId.make("pt:metrics:shadow:2"),
+              driver: providerDriver,
+              providerInstanceId,
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: providerDriver,
+                nativeId: "native-core-2",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "archived",
+              firstRunOrdinal: null,
+              lastRunOrdinal: null,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: later,
+              updatedAt: later,
             },
           },
           {
@@ -452,6 +510,308 @@ it.layer(layerTest)("ThreadSessionMetricsQuery", (it) => {
         const decoded = yield* Schema.decodeEffect(resultJsonCodec)(encoded);
         assert.strictEqual(decoded.threadId, threadId);
         assert.strictEqual(decoded.cores.length, 2);
+      }),
+  );
+
+  it.effect(
+    "omits hot rollback anchors and counts retired-core pruned runs for non-rollbackable Antigravity threads",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const query = yield* ThreadSessionMetricsQuery.ThreadSessionMetricsQuery;
+        const now = DateTime.makeUnsafe("2026-12-05T10:15:00.000Z");
+        const later = DateTime.makeUnsafe("2026-12-05T10:20:00.000Z");
+        const agyInstance = ProviderInstanceId.make("antigravity");
+        const agyDriver = ProviderDriverKind.make("antigravity");
+        const agyModel = { instanceId: agyInstance, model: "gemini-4-neon" };
+        const threadId = ThreadId.make("thread:metrics-agy");
+        const core1Id = ProviderThreadId.make("pt:agy:1");
+        const core2Id = ProviderThreadId.make("pt:agy:2");
+        const run1Id = RunId.make("run:agy:1");
+        const run2Id = RunId.make("run:agy:2");
+        const root1Id = NodeId.make("node:agy:1");
+        const root2Id = NodeId.make("node:agy:2");
+        const user1Id = MessageId.make("msg:agy:u1");
+        const user2Id = MessageId.make("msg:agy:u2");
+
+        const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
+          {
+            id: EventId.make("ev:agy:1"),
+            type: "thread.created",
+            threadId,
+            providerInstanceId: agyInstance,
+            occurredAt: now,
+            payload: {
+              ...makeThread(threadId, core2Id, now),
+              providerInstanceId: agyInstance,
+              modelSelection: agyModel,
+            },
+          },
+          {
+            id: EventId.make("ev:agy:2"),
+            type: "provider-thread.updated",
+            threadId,
+            providerInstanceId: agyInstance,
+            occurredAt: now,
+            payload: {
+              id: core1Id,
+              driver: agyDriver,
+              providerInstanceId: agyInstance,
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: { driver: agyDriver, nativeId: "agy-native-1", strength: "strong" },
+              nativeConversationHeadRef: null,
+              status: "archived",
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              nativeHistoryPrunedAt: later,
+              freedNativeBytes: 8192,
+              createdAt: now,
+              updatedAt: later,
+            },
+          },
+          {
+            id: EventId.make("ev:agy:3"),
+            type: "provider-thread.updated",
+            threadId,
+            providerInstanceId: agyInstance,
+            occurredAt: later,
+            payload: {
+              id: core2Id,
+              driver: agyDriver,
+              providerInstanceId: agyInstance,
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: null,
+              nativeThreadRef: { driver: agyDriver, nativeId: "agy-native-2", strength: "strong" },
+              nativeConversationHeadRef: null,
+              status: "idle",
+              firstRunOrdinal: 2,
+              lastRunOrdinal: 2,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: later,
+              updatedAt: later,
+            },
+          },
+          {
+            id: EventId.make("ev:agy:4"),
+            type: "run.created",
+            threadId,
+            runId: run1Id,
+            nodeId: root1Id,
+            providerInstanceId: agyInstance,
+            occurredAt: now,
+            payload: {
+              id: run1Id,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: agyInstance,
+              modelSelection: agyModel,
+              providerThreadId: core1Id,
+              userMessageId: user1Id,
+              rootNodeId: root1Id,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+          {
+            id: EventId.make("ev:agy:5"),
+            type: "run.created",
+            threadId,
+            runId: run2Id,
+            nodeId: root2Id,
+            providerInstanceId: agyInstance,
+            occurredAt: later,
+            payload: {
+              id: run2Id,
+              threadId,
+              ordinal: 2,
+              providerInstanceId: agyInstance,
+              modelSelection: agyModel,
+              providerThreadId: core2Id,
+              userMessageId: user2Id,
+              rootNodeId: root2Id,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: later,
+              startedAt: later,
+              completedAt: later,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+          {
+            id: EventId.make("ev:agy:6"),
+            type: "message.updated",
+            threadId,
+            runId: run1Id,
+            nodeId: root1Id,
+            providerInstanceId: agyInstance,
+            occurredAt: now,
+            payload: {
+              id: user1Id,
+              threadId,
+              runId: run1Id,
+              nodeId: root1Id,
+              role: "user",
+              text: "First AGY prompt",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("ev:agy:7"),
+            type: "message.updated",
+            threadId,
+            runId: run2Id,
+            nodeId: root2Id,
+            providerInstanceId: agyInstance,
+            occurredAt: later,
+            payload: {
+              id: user2Id,
+              threadId,
+              runId: run2Id,
+              nodeId: root2Id,
+              role: "user",
+              text: "Second AGY prompt",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: later,
+              updatedAt: later,
+            },
+          },
+        ];
+
+        yield* sink.write({ events });
+        const metrics = yield* query.getThreadSessionMetrics({ threadId });
+        assert.strictEqual(metrics.activeProviderSupportsRollback, false);
+        assert.strictEqual(metrics.hotZoneTurns.length, 0);
+        assert.strictEqual(metrics.cores.length, 2);
+        assert.strictEqual(metrics.sqlite.prunedRunCount, 1);
+      }),
+  );
+
+  it.effect(
+    "preserves activeProviderThreadId and rollover metadata across retired-core pruning and adapter updates in SQLite",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = DateTime.makeUnsafe("2026-12-05T10:30:00.000Z");
+        const later = DateTime.makeUnsafe("2026-12-05T10:35:00.000Z");
+        const threadId = ThreadId.make("thread:metrics-preserve");
+        const core1Id = ProviderThreadId.make("pt:preserve:1");
+        const core2Id = ProviderThreadId.make("pt:preserve:2");
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev:pres:1"),
+              type: "thread.created",
+              threadId,
+              providerInstanceId,
+              occurredAt: now,
+              payload: makeThread(threadId, core2Id, now),
+            },
+            {
+              id: EventId.make("ev:pres:2"),
+              type: "provider-thread.updated",
+              threadId,
+              providerInstanceId,
+              occurredAt: now,
+              payload: {
+                id: core2Id,
+                driver: providerDriver,
+                providerInstanceId,
+                providerSessionId: null,
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: { driver: providerDriver, nativeId: "pres-2", strength: "strong" },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 2,
+                lastRunOrdinal: 2,
+                handoffIds: [],
+                forkedFrom: null,
+                pendingRollover: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            // Pruning retired core1 must NOT overwrite activeProviderThreadId from core2 -> core1.
+            {
+              id: EventId.make("ev:pres:3"),
+              type: "provider-thread.updated",
+              threadId,
+              providerInstanceId,
+              occurredAt: later,
+              payload: {
+                id: core1Id,
+                driver: providerDriver,
+                providerInstanceId,
+                providerSessionId: null,
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: { driver: providerDriver, nativeId: "pres-1", strength: "strong" },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                nativeHistoryPrunedAt: later,
+                freedNativeBytes: 2048,
+                createdAt: now,
+                updatedAt: later,
+              },
+            },
+            // Adapter update on core2 omitting pendingRollover must preserve pendingRollover=true.
+            {
+              id: EventId.make("ev:pres:4"),
+              type: "provider-thread.updated",
+              threadId,
+              providerInstanceId,
+              occurredAt: later,
+              payload: {
+                id: core2Id,
+                driver: providerDriver,
+                providerInstanceId,
+                providerSessionId: null,
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: { driver: providerDriver, nativeId: "pres-2", strength: "strong" },
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 2,
+                lastRunOrdinal: 3,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: later,
+              },
+            },
+          ],
+        });
+
+        const records = yield* projections.getThreadRecords(threadId, ["providerThreads"], {});
+        assert.strictEqual(records.thread.activeProviderThreadId, core2Id);
+        const storedCore2 = records.providerThreads.find((pt) => pt.id === core2Id);
+        assert.strictEqual(storedCore2?.pendingRollover, true);
       }),
   );
 
