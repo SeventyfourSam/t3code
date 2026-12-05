@@ -176,3 +176,85 @@ export const measureNativeCoreStorage = Effect.fn("NativeCoreStorage.measure")(f
 
   return { bytes: null, fileCount: 0 };
 });
+
+/** Resolves the primary JSONL transcript file for an active provider core without modifying disk. */
+export const resolveNativeCoreTranscriptPath = Effect.fn("NativeCoreStorage.resolveTranscriptPath")(
+  function* (input: {
+    readonly driver: string;
+    readonly nativeId: string | null;
+    readonly stateDir: string | undefined;
+    readonly claudeHome?: string | undefined;
+    readonly codexHome?: string | undefined;
+  }) {
+    if (!input.nativeId || !SAFE_ID_RE.test(input.nativeId)) {
+      return null as string | null;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = NodeOS.homedir();
+
+    if (input.driver === "claudeAgent") {
+      const envClaudeDir = yield* Config.String("CLAUDE_CONFIG_DIR").pipe(
+        Config.withDefault(""),
+        Effect.orElseSucceed(() => ""),
+      );
+      const projectsDir = path.join(
+        input.claudeHome ?? (envClaudeDir || path.join(home, ".claude")),
+        "projects",
+      );
+      const projectDirs = yield* fs
+        .readDirectory(projectsDir)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+      for (const dir of projectDirs) {
+        const jsonlPath = path.join(projectsDir, dir, `${input.nativeId}.jsonl`);
+        const info = yield* fs.stat(jsonlPath).pipe(Effect.orElseSucceed(() => null));
+        if (info && info.type === "File") {
+          return jsonlPath;
+        }
+      }
+      return null;
+    }
+
+    if (input.driver === "codex") {
+      const envCodexHome = yield* Config.String("CODEX_HOME").pipe(
+        Config.withDefault(""),
+        Effect.orElseSucceed(() => ""),
+      );
+      const codexRoot = input.codexHome ?? (envCodexHome || path.join(home, ".codex"));
+      return yield* findCodexRolloutPath(
+        fs,
+        path,
+        path.join(codexRoot, "sessions"),
+        input.nativeId,
+      );
+    }
+
+    if (input.driver === "antigravity" && input.stateDir) {
+      const agyRoot = path.join(input.stateDir, "providers", "antigravity");
+      const profiles = yield* fs
+        .readDirectory(agyRoot)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+      for (const profile of profiles) {
+        const logsDir = path.join(
+          agyRoot,
+          profile,
+          "antigravity-acp",
+          "brain",
+          input.nativeId,
+          ".system_generated",
+          "logs",
+        );
+        for (const candidate of ["transcript_full.jsonl", "transcript.jsonl"]) {
+          const full = path.join(logsDir, candidate);
+          const info = yield* fs.stat(full).pipe(Effect.orElseSucceed(() => null));
+          if (info && info.type === "File") {
+            return full;
+          }
+        }
+      }
+      return null;
+    }
+
+    return null;
+  },
+);

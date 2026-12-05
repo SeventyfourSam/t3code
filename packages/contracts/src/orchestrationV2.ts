@@ -4227,6 +4227,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   getThreadSessionMetrics: "orchestration.getThreadSessionMetrics",
+  getThreadContextDetails: "orchestration.getThreadContextDetails",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -4836,6 +4837,138 @@ export class OrchestrationV2GetThreadSessionMetricsError extends Schema.TaggedEr
   }
 }
 
+export const OrchestrationV2GetThreadContextDetailsInput = Schema.Struct({
+  threadId: ThreadId,
+  forceAudit: Schema.optional(Schema.Boolean),
+});
+export type OrchestrationV2GetThreadContextDetailsInput =
+  typeof OrchestrationV2GetThreadContextDetailsInput.Type;
+
+export const OrchestrationV2ContextSegmentKey = Schema.Literals([
+  "base_overhead",
+  "tool_outputs",
+  "tool_calls",
+  "reasoning",
+  "conversation",
+  "other",
+]);
+export type OrchestrationV2ContextSegmentKey = typeof OrchestrationV2ContextSegmentKey.Type;
+
+export const OrchestrationV2ContextSegment = Schema.Struct({
+  key: OrchestrationV2ContextSegmentKey,
+  tokens: NonNegativeInt,
+  bytes: NonNegativeInt,
+  sharePct: NonNegativeInt,
+});
+export type OrchestrationV2ContextSegment = typeof OrchestrationV2ContextSegment.Type;
+
+export const OrchestrationV2ContextToolStat = Schema.Struct({
+  toolName: Schema.String,
+  calls: NonNegativeInt,
+  tokens: NonNegativeInt,
+  bytes: NonNegativeInt,
+});
+export type OrchestrationV2ContextToolStat = typeof OrchestrationV2ContextToolStat.Type;
+
+export const OrchestrationV2ContextStepGrowth = Schema.Struct({
+  stepIndex: NonNegativeInt,
+  inputTokens: NonNegativeInt,
+  deltaTokens: Schema.Int,
+  cacheReadTokens: Schema.NullOr(NonNegativeInt),
+});
+export type OrchestrationV2ContextStepGrowth = typeof OrchestrationV2ContextStepGrowth.Type;
+
+export const OrchestrationV2ThreadContextBreakdown = Schema.Struct({
+  source: Schema.Literals(["antigravity", "claudeAgent", "codex", "projection"]),
+  driver: Schema.NullOr(ProviderDriverKind),
+  model: Schema.NullOr(Schema.String),
+  usedTokens: NonNegativeInt,
+  maxTokens: Schema.NullOr(NonNegativeInt),
+  cacheHitPct: Schema.NullOr(NonNegativeInt),
+  avgDeltaPerStep: Schema.NullOr(Schema.Int),
+  stepCount: NonNegativeInt,
+  segments: Schema.Array(OrchestrationV2ContextSegment),
+  topTools: Schema.Array(OrchestrationV2ContextToolStat),
+  recentGrowth: Schema.Array(OrchestrationV2ContextStepGrowth),
+});
+export type OrchestrationV2ThreadContextBreakdown =
+  typeof OrchestrationV2ThreadContextBreakdown.Type;
+
+export const OrchestrationV2ContextFileEntry = Schema.Struct({
+  scope: Schema.Literals(["global", "project"]),
+  kind: Schema.Literals(["memory_index", "memory_topic", "instructions", "rules"]),
+  displayName: Schema.String,
+  path: Schema.String,
+  bytes: NonNegativeInt,
+  lines: NonNegativeInt,
+  estimatedTokens: NonNegativeInt,
+  alwaysInjected: Schema.Boolean,
+  isUpstreamRepo: Schema.Boolean,
+  health: Schema.Literals(["ok", "warn", "bloat"]),
+  updatedAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2ContextFileEntry = typeof OrchestrationV2ContextFileEntry.Type;
+
+export const OrchestrationV2ContextFilesSection = Schema.Struct({
+  projectRoot: Schema.NullOr(Schema.String),
+  fingerprint: Schema.String,
+  globalFiles: Schema.Array(OrchestrationV2ContextFileEntry),
+  projectFiles: Schema.Array(OrchestrationV2ContextFileEntry),
+  globalTotalBytes: NonNegativeInt,
+  globalInjectedTokens: NonNegativeInt,
+  projectTotalBytes: NonNegativeInt,
+  projectInjectedTokens: NonNegativeInt,
+  memoryTopicCount: NonNegativeInt,
+  memoryTopicTotalBytes: NonNegativeInt,
+});
+export type OrchestrationV2ContextFilesSection = typeof OrchestrationV2ContextFilesSection.Type;
+
+export const OrchestrationV2ContextAuditSuggestion = Schema.Struct({
+  scope: Schema.Literals(["global", "project"]),
+  severity: Schema.Literals(["info", "warn", "high"]),
+  file: Schema.String,
+  action: Schema.String,
+  reason: Schema.String,
+  estimatedSavings: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2ContextAuditSuggestion =
+  typeof OrchestrationV2ContextAuditSuggestion.Type;
+
+export const OrchestrationV2ContextFilesAudit = Schema.Struct({
+  status: Schema.Literals(["idle", "running", "ready", "error"]),
+  fingerprint: Schema.String,
+  auditedFingerprint: Schema.NullOr(Schema.String),
+  auditedAt: Schema.NullOr(Schema.DateTimeUtc),
+  model: Schema.NullOr(Schema.String),
+  globalSummary: Schema.NullOr(Schema.String),
+  projectSummary: Schema.NullOr(Schema.String),
+  suggestions: Schema.Array(OrchestrationV2ContextAuditSuggestion),
+  error: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2ContextFilesAudit = typeof OrchestrationV2ContextFilesAudit.Type;
+
+export const OrchestrationV2GetThreadContextDetailsResult = Schema.Struct({
+  threadId: ThreadId,
+  measuredAt: Schema.DateTimeUtc,
+  context: OrchestrationV2ThreadContextBreakdown,
+  files: OrchestrationV2ContextFilesSection,
+  audit: OrchestrationV2ContextFilesAudit,
+});
+export type OrchestrationV2GetThreadContextDetailsResult =
+  typeof OrchestrationV2GetThreadContextDetailsResult.Type;
+
+export class OrchestrationV2GetThreadContextDetailsError extends Schema.TaggedError<OrchestrationV2GetThreadContextDetailsError>()(
+  "OrchestrationV2GetThreadContextDetailsError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Failed to read thread context details.";
+  }
+}
+
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",
   "root-unavailable": "Workflow file root unavailable.",
@@ -5031,6 +5164,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadSessionMetrics: {
     input: OrchestrationV2GetThreadSessionMetricsInput,
     output: OrchestrationV2GetThreadSessionMetricsResult,
+  },
+  getThreadContextDetails: {
+    input: OrchestrationV2GetThreadContextDetailsInput,
+    output: OrchestrationV2GetThreadContextDetailsResult,
   },
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,

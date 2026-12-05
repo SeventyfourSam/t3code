@@ -1,6 +1,7 @@
 import * as NativeHistoryDeletion from "./NativeHistoryDeletion.ts";
 import * as ContextRolloverService from "./ContextRolloverService.ts";
 import * as ThreadRetentionService from "./ThreadRetentionService.ts";
+import * as ThreadContextDetailsQuery from "./ThreadContextDetailsQuery.ts";
 import * as ThreadSessionMetricsQuery from "./ThreadSessionMetricsQuery.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
@@ -418,6 +419,9 @@ const layerThreadSessionMetricsQueryProvided = ThreadSessionMetricsQuery.layer.p
     ),
   ),
 );
+const layerThreadContextDetailsQueryProvided = ThreadContextDetailsQuery.layer.pipe(
+  Layer.provide(Layer.mergeAll(ProjectionStore.layer, layerProjectService)),
+);
 const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
   Layer.provide(layerNativeHistoryDeletionProvided),
   Layer.provide(layerContextRolloverProvided),
@@ -480,6 +484,7 @@ export const layer = Layer.mergeAll(
   layerThreadRetentionProvided,
   layerContextRolloverProvided,
   layerThreadSessionMetricsQueryProvided,
+  layerThreadContextDetailsQueryProvided,
   layerLegacyV1ThreadImporterProvided,
 );
 

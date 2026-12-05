@@ -287,6 +287,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetWorkflowScriptError,
   OrchestrationV2GetNativeChildWorkError,
+  OrchestrationV2GetThreadContextDetailsError,
   OrchestrationV2GetThreadSessionMetricsError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
@@ -2282,6 +2283,18 @@ const WsOrchestrationV2GetThreadSessionMetricsRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2GetThreadContextDetailsRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
+  {
+    payload: OrchestrationV2RpcSchemas.getThreadContextDetails.input,
+    success: OrchestrationV2RpcSchemas.getThreadContextDetails.output,
+    error: Schema.Union([
+      OrchestrationV2GetThreadContextDetailsError,
+      EnvironmentAuthorizationError,
+    ]),
+  },
+);
+
 const WsOrchestrationV2GetTurnItemRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getTurnItem, {
   payload: OrchestrationV2RpcSchemas.getTurnItem.input,
   success: OrchestrationV2RpcSchemas.getTurnItem.output,
@@ -2774,6 +2787,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2GetThreadSessionMetricsRpc,
+  WsOrchestrationV2GetThreadContextDetailsRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,

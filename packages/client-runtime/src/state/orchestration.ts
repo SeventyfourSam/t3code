@@ -91,6 +91,16 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
       idleTtlMs: 30_000,
     }),
+    threadContextDetails: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:thread-context-details",
+      tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
+      staleTimeMs: 3_000,
+      idleTtlMs: 30_000,
+    }),
+    reanalyzeThreadContextFiles: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:reanalyze-thread-context-files",
+      tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
+    }),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
