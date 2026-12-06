@@ -36,6 +36,8 @@ export interface AuxRequestInput {
   readonly sessionId?: string;
   readonly policyOverride?: Partial<AuxModelPolicy>;
   readonly modelsOverride?: ReadonlyArray<string>;
+  /** Rotate through every configured model on any failure until success or abort. */
+  readonly rotateUntilSuccess?: boolean;
 }
 
 const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
@@ -61,8 +63,14 @@ const cursors = new Map<string, number>();
 function pickOrderedModels(
   profileKey: string,
   models: ReadonlyArray<string>,
+  fullRotation = false,
 ): ReadonlyArray<string> {
   if (models.length <= 1) return models;
+  if (fullRotation) {
+    const offset = (cursors.get(profileKey) ?? 0) % models.length;
+    cursors.set(profileKey, (offset + 1) % models.length);
+    return [...models.slice(offset), ...models.slice(0, offset)];
+  }
   // Keep top-tier priority intact on first pass while spreading concurrent load across the leading tier.
   const spreadWidth = Math.min(3, models.length);
   const offset = (cursors.get(profileKey) ?? 0) % spreadWidth;
@@ -146,6 +154,7 @@ export async function requestAuxMessages(
         ? [{ type: "text" as const, text: message.content }]
         : message.content,
   }));
+  const rotateUntilSuccess = input.rotateUntilSuccess === true;
   let deadline = Date.now() + policy.totalTimeoutMs;
   let attempts = 0;
   let consecutiveRateLimitPasses = 0;
@@ -155,15 +164,20 @@ export async function requestAuxMessages(
     if (input.signal?.aborted) {
       throw new AuxModelError({ message: "Aux model request was aborted." });
     }
-    const ordered = pickOrderedModels(input.profile, configuredModels);
+    const ordered = pickOrderedModels(input.profile, configuredModels, rotateUntilSuccess);
     let anyRetryable = false;
     let sawRateLimit = false;
     let retryAfterHintMs: number | null = null;
 
     for (const model of ordered) {
       const remainingMs = deadline - Date.now();
-      // Only enforce totalTimeoutMs when not actively retrying 429 rate limits.
-      if (!sawRateLimit && consecutiveRateLimitPasses === 0 && remainingMs <= 0) {
+      // Only enforce totalTimeoutMs when not rotating indefinitely or actively retrying 429 rate limits.
+      if (
+        !rotateUntilSuccess &&
+        !sawRateLimit &&
+        consecutiveRateLimitPasses === 0 &&
+        remainingMs <= 0
+      ) {
         throw new AuxModelError({
           message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
         });
@@ -173,7 +187,7 @@ export async function requestAuxMessages(
       const requestedMax = input.maxTokens ?? 2048;
       const maxTokens = thinkingSet.has(model) ? Math.max(requestedMax, 4096) : requestedMax;
       const perTimeout =
-        sawRateLimit || consecutiveRateLimitPasses > 0
+        rotateUntilSuccess || sawRateLimit || consecutiveRateLimitPasses > 0
           ? policy.perRequestTimeoutMs
           : Math.min(Math.max(1, remainingMs), policy.perRequestTimeoutMs);
       // @effect-diagnostics-next-line abortControllerInEffect:off -- Connect-only timeout cleared once SSE headers arrive.
@@ -214,6 +228,10 @@ export async function requestAuxMessages(
           if (input.stream) {
             clearTimeout(timeoutHandle);
           }
+          if (rotateUntilSuccess && configuredModels.length > 1) {
+            const idx = configuredModels.indexOf(model);
+            if (idx >= 0) cursors.set(input.profile, (idx + 1) % configuredModels.length);
+          }
           return { response, model, attempts };
         }
         clearTimeout(timeoutHandle);
@@ -245,10 +263,17 @@ export async function requestAuxMessages(
       }
     }
 
-    if (!anyRetryable) {
+    if (!anyRetryable && !rotateUntilSuccess) {
       throw new AuxModelError({
         message: `Aux model pool failed after ${attempts} attempt(s): ${lastError}`,
       });
+    }
+
+    if (rotateUntilSuccess) {
+      deadline = Date.now() + policy.totalTimeoutMs;
+      const sleepMs = Math.max(10, policy.retryDelayMs);
+      await sleepAbortable(sleepMs, input.signal);
+      continue;
     }
 
     if (sawRateLimit) {

@@ -126,7 +126,7 @@ import {
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
-import { PendingTranslationMessages } from "./ThreadTranslation";
+import { PendingTranslationMessages, usePendingTranslationMessageIds } from "./ThreadTranslation";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
@@ -503,6 +503,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setExpandedAttemptIds(paintedExpandedAttemptIds);
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
+  const pendingTranslationMessageIds = usePendingTranslationMessageIds(citationThreadRef);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
@@ -809,6 +810,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const showsEmptyState =
     rows.length === 0 &&
     unmatchedPendingApprovals.length === 0 &&
+    pendingTranslationMessageIds.size === 0 &&
     !isWorking &&
     parentThreadLink === null &&
     historyControls === undefined &&

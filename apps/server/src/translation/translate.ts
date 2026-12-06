@@ -217,75 +217,129 @@ async function request(
       message: "The translation API key environment variable is unset.",
     });
   }
-  let response: Response;
-  if (config.models && config.models.length > 0) {
-    try {
-      const routed = await requestAuxMessages(config.stateDir, {
-        profile: "translation",
-        system,
-        messages: [{ role: "user", content: JSON.stringify(data) }],
-        maxTokens: config.maxTokens ?? DEFAULT_TRANSLATION_MAX_TOKENS,
-        stream: true,
-        signal,
-        modelsOverride: config.models,
-        policyOverride: {
-          endpoint: config.endpoint,
-          apiKey: apiKey ?? "",
-          ...(config.retryDelayMs !== undefined ? { retryDelayMs: config.retryDelayMs } : {}),
-          ...(config.thinkingModels !== undefined ? { thinkingModels: config.thinkingModels } : {}),
-        },
-      });
-      response = routed.response;
-    } catch (error) {
-      throw new TranslationRequestError({
-        message: isAuxModelError(error)
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "The translation API request failed.",
-      });
-    }
-  } else {
-    // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
-    response = await fetch(endpoint, {
-      method: "POST",
-      redirect: "error",
-      signal,
-      headers: {
-        ...DEFAULT_CLAUDE_CODE_HEADERS,
-        "x-stainless-retry-count": "0",
-        "x-claude-code-session-id": NodeCrypto.randomUUID(),
-        ...(apiKey ? { "x-api-key": apiKey } : {}),
-      },
-      body: JSON.stringify({
-        model: config.model,
-        max_tokens: config.maxTokens ?? DEFAULT_TRANSLATION_MAX_TOKENS,
-        stream: true,
-        system: [{ type: "text", text: system }],
-        messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(data) }] }],
-      }),
-    });
-    if (!response.ok) {
+  const parseStreamResult = async (response: Response): Promise<Record<string, unknown>> => {
+    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
       await response.body?.cancel();
       throw new TranslationRequestError({
-        message: `The translation API returned HTTP ${response.status}.`,
+        message: "The translation API did not return an event stream.",
       });
     }
+    const output = await readTranslationEvents(response.body);
+    const result: unknown = JSON.parse(output);
+    if (result === null || typeof result !== "object" || Array.isArray(result)) {
+      throw new TranslationRequestError({
+        message: "The translation API returned an invalid result.",
+      });
+    }
+    return result as Record<string, unknown>;
+  };
+
+  if (config.models && config.models.length > 0) {
+    let streamFailures = 0;
+    while (true) {
+      if (signal.aborted) {
+        throw new TranslationRequestError({ message: "The translation request was aborted." });
+      }
+      let response: Response;
+      try {
+        const routed = await requestAuxMessages(config.stateDir, {
+          profile: "translation",
+          system,
+          messages: [{ role: "user", content: JSON.stringify(data) }],
+          maxTokens: config.maxTokens ?? DEFAULT_TRANSLATION_MAX_TOKENS,
+          stream: true,
+          signal,
+          rotateUntilSuccess: true,
+          modelsOverride: config.models,
+          policyOverride: {
+            endpoint: config.endpoint,
+            apiKey: apiKey ?? "",
+            ...(config.retryDelayMs !== undefined ? { retryDelayMs: config.retryDelayMs } : {}),
+            ...(config.thinkingModels !== undefined
+              ? { thinkingModels: config.thinkingModels }
+              : {}),
+          },
+        });
+        response = routed.response;
+      } catch (error) {
+        if (signal.aborted) {
+          throw new TranslationRequestError({
+            message: isAuxModelError(error)
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : "The translation API request failed.",
+          });
+        }
+        continue;
+      }
+      try {
+        return await parseStreamResult(response);
+      } catch (error) {
+        if (signal.aborted) {
+          throw isTranslationRequestError(error)
+            ? error
+            : new TranslationRequestError({
+                message:
+                  error instanceof Error
+                    ? error.message
+                    : "The translation API request was aborted.",
+              });
+        }
+        streamFailures += 1;
+        if (streamFailures >= config.models.length) {
+          streamFailures = 0;
+          const delayMs = Math.max(10, config.retryDelayMs ?? 1_000);
+          await new Promise<void>((resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason ?? new Error("Aborted"));
+              return;
+            }
+            // @effect-diagnostics-next-line globalTimers:off -- Plain async retry backoff outside Effect.
+            const timer = setTimeout(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, delayMs);
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal.reason ?? new Error("Aborted"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+          }).catch(() => {
+            throw new TranslationRequestError({ message: "The translation request was aborted." });
+          });
+        }
+        continue;
+      }
+    }
   }
-  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+
+  // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
+  const response = await fetch(endpoint, {
+    method: "POST",
+    redirect: "error",
+    signal,
+    headers: {
+      ...DEFAULT_CLAUDE_CODE_HEADERS,
+      "x-stainless-retry-count": "0",
+      "x-claude-code-session-id": NodeCrypto.randomUUID(),
+      ...(apiKey ? { "x-api-key": apiKey } : {}),
+    },
+    body: JSON.stringify({
+      model: config.model,
+      max_tokens: config.maxTokens ?? DEFAULT_TRANSLATION_MAX_TOKENS,
+      stream: true,
+      system: [{ type: "text", text: system }],
+      messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(data) }] }],
+    }),
+  });
+  if (!response.ok) {
     await response.body?.cancel();
     throw new TranslationRequestError({
-      message: "The translation API did not return an event stream.",
+      message: `The translation API returned HTTP ${response.status}.`,
     });
   }
-  const output = await readTranslationEvents(response.body);
-  const result: unknown = JSON.parse(output);
-  if (result === null || typeof result !== "object" || Array.isArray(result)) {
-    throw new TranslationRequestError({
-      message: "The translation API returned an invalid result.",
-    });
-  }
-  return result as Record<string, unknown>;
+  return await parseStreamResult(response);
 }
 
 export async function readTranslationEvents(body: ReadableStream<Uint8Array>) {

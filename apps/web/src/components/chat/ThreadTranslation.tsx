@@ -352,6 +352,32 @@ export function useThreadTranslationToggle(target: ThreadTarget) {
   };
 }
 
+const EMPTY_PENDING_TRANSLATION_IDS: ReadonlySet<MessageId> = new Set();
+
+function isPendingTranslationDelivery(delivery: string | null): boolean {
+  return delivery === "pending" || delivery === "dispatching";
+}
+
+export function getPendingTranslationMessageIds(
+  entries: ReadonlyArray<{ readonly id: string; readonly delivery: string | null }> | undefined,
+): ReadonlySet<MessageId> {
+  if (!entries || entries.length === 0) return EMPTY_PENDING_TRANSLATION_IDS;
+  const ids = new Set<MessageId>();
+  for (const entry of entries) {
+    if (isPendingTranslationDelivery(entry.delivery)) {
+      ids.add(MessageKey.make(entry.id));
+    }
+  }
+  return ids.size > 0 ? ids : EMPTY_PENDING_TRANSLATION_IDS;
+}
+
+export function usePendingTranslationMessageIds(
+  target: ThreadTarget | null,
+): ReadonlySet<MessageId> {
+  const { state } = useThreadTranslation(target);
+  return getPendingTranslationMessageIds(state?.entries);
+}
+
 export function PendingTranslationMessages({ target }: { target: ThreadTarget }) {
   const gt = useGT();
   const { state } = useThreadTranslation(target);
@@ -359,9 +385,7 @@ export function PendingTranslationMessages({ target }: { target: ThreadTarget })
   const canOperate = useAtomValue(control.permissionAtom(target.environmentId));
   const run = useAtomCommand(control);
   if (!state) return null;
-  const pending = state.entries.filter(
-    (entry) => entry.delivery === "pending" || entry.delivery === "dispatching",
-  );
+  const pending = state.entries.filter((entry) => isPendingTranslationDelivery(entry.delivery));
   if (pending.length === 0) return null;
   return (
     <div className="messages-timeline-row-frame">

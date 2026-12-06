@@ -149,6 +149,7 @@ import {
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
+import { usePendingTranslationMessageIds } from "./chat/ThreadTranslation";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -1561,6 +1562,16 @@ export default function ChatView(props: ChatViewProps) {
     activePendingUserInput: activePendingUserInput?.requestId ?? null,
     threadError,
   });
+  const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
+  const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
+  const pendingTranslationMessageIds = usePendingTranslationMessageIds(displayedThreadRef);
+  const visibleOptimisticUserMessages =
+    pendingTranslationMessageIds.size === 0
+      ? optimisticUserMessages
+      : optimisticUserMessages.filter((message) => !pendingTranslationMessageIds.has(message.id));
+  const awaitingTranslationDispatch =
+    isSendBusy && optimisticUserMessages.length > 0 && visibleOptimisticUserMessages.length === 0;
+  const isTimelineSendBusy = isSendBusy && !awaitingTranslationDispatch;
   const optimisticCompactionMessage = optimisticUserMessages.at(-1);
   const latestServerUserItem = serverVisibleTurnItems.findLast(
     (row) => row.item.type === "user_message",
@@ -1601,7 +1612,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const isWorking = deriveTimelineWorking({
     phase,
-    isSendBusy,
+    isSendBusy: isTimelineSendBusy,
     isCompacting,
     runlessWorkStartedAt,
   });
@@ -1612,13 +1623,16 @@ export default function ChatView(props: ChatViewProps) {
   );
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
   const activeWorkStartedAt =
-    deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
-    runlessWorkStartedAt;
+    deriveActiveWorkStartedAt(
+      activeActivityRun,
+      activeRuntime,
+      awaitingTranslationDispatch ? null : localDispatchStartedAt,
+    ) ?? runlessWorkStartedAt;
   // Until the server has the run, a send shows the provider it is starting, not the thinking brain.
   const providerStartingRun =
     activeActivityRun?.providerStartingLabelMsg !== undefined
       ? activeActivityRun
-      : isSendBusy &&
+      : isTimelineSendBusy &&
           selectedProviderEntry !== undefined &&
           (activeActivityRun === null || !ACTIVE_RUN_STATUSES.has(activeActivityRun.status))
         ? presentProviderStarting({
@@ -1681,7 +1695,7 @@ export default function ChatView(props: ChatViewProps) {
         ],
   );
   const timelineEntriesInput = {
-    optimisticMessages: optimisticUserMessages,
+    optimisticMessages: visibleOptimisticUserMessages,
     anchoredMessages: anchoredTimelineMessages,
     attachmentUrlById: timelineAttachmentUrlById,
     ...(serverProjection === null
@@ -1702,7 +1716,7 @@ export default function ChatView(props: ChatViewProps) {
     ...timelineEntriesInput,
     visibleTurnItems: serverTimelineRows,
   });
-  const draftTimelineEntries = optimisticUserMessages.map(
+  const draftTimelineEntries = visibleOptimisticUserMessages.map(
     (message) =>
       ({
         id: message.id,
@@ -1715,9 +1729,10 @@ export default function ChatView(props: ChatViewProps) {
   const timelineMessages = timelineEntries.flatMap((entry) =>
     entry.kind === "message" ? [entry.message] : [],
   );
-  const timelineEmpty = timelineEntries.length === 0 && !hasStreamedTimelineRows;
-  const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
-  const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
+  const timelineEmpty =
+    timelineEntries.length === 0 &&
+    !hasStreamedTimelineRows &&
+    pendingTranslationMessageIds.size === 0;
   const {
     worktreeSetup,
     isPreparingWorktree,
@@ -3284,7 +3299,7 @@ export default function ChatView(props: ChatViewProps) {
           })}
           environmentId={activeThread.environmentId}
           threadId={activeThread.id}
-          optimisticMessages={optimisticUserMessages}
+          optimisticMessages={visibleOptimisticUserMessages}
           editingRunId={queuedRunEdit.editingRunId}
           editBlockedReason={queuedRunEditBlockedReason(
             { openQuestionCount: pendingUserInputs.length },
@@ -3348,7 +3363,7 @@ export default function ChatView(props: ChatViewProps) {
   // something, by its own rule: an optimistic message stops counting once the server has it.
   const hasQueuedTurns =
     queuedRunCount > 0 ||
-    optimisticUserMessages.some(
+    visibleOptimisticUserMessages.some(
       (message) =>
         message.inputIntent === "queued_turn" &&
         !serverProjection?.messages.some((committed) => committed.id === message.id),

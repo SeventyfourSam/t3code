@@ -237,4 +237,38 @@ describe("AuxModelRouter & ContextPolicy", () => {
       confidence: 0.6,
     });
   });
+
+  it("rotates across the entire model pool until success when rotateUntilSuccess is set", async () => {
+    const models = ["m1", "m2", "m3", "m4", "m5"];
+    let count = 0;
+    const mock = await startMockServer((body) => {
+      count += 1;
+      if (count <= 6) {
+        return { status: count % 2 === 0 ? 500 : 429, json: { error: "busy" } };
+      }
+      return {
+        status: 200,
+        json: { content: [{ type: "text", text: `ok-${body.model}` }] },
+      };
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "translation",
+      messages: [{ role: "user", content: "ping" }],
+      modelsOverride: models,
+      rotateUntilSuccess: true,
+      policyOverride: {
+        endpoint: mock.url,
+        apiKey: "test",
+        retryDelayMs: 10,
+        perRequestTimeoutMs: 5000,
+        totalTimeoutMs: 15,
+      },
+    });
+
+    expect(result.attempts).toBe(7);
+    expect(result.text).toMatch(/^ok-m\d$/);
+    const tried = new Set(mock.seen.map((c) => c.body.model));
+    expect(tried.size).toBe(5);
+  });
 });

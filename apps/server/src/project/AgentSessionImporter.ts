@@ -677,19 +677,21 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.flatMap((session) => session.readThreadSnapshot({ providerThread })),
         Effect.tap(() =>
-          Clock.currentTimeMillis.pipe(
-            Effect.tap((finishedAt) =>
-              Effect.sync(() =>
-                reportTrafficColdStart({
-                  provider: providerThread.driver,
-                  reason: "history_sync",
-                  threadId: thread.id,
-                  durationMs: Math.max(0, finishedAt - coldStartAt),
-                  detail: nativeThreadId,
-                }),
+          providerThread.driver === "claudeAgent"
+            ? Effect.void
+            : Clock.currentTimeMillis.pipe(
+                Effect.tap((finishedAt) =>
+                  Effect.sync(() =>
+                    reportTrafficColdStart({
+                      provider: providerThread.driver,
+                      reason: "history_sync",
+                      threadId: thread.id,
+                      durationMs: Math.max(0, finishedAt - coldStartAt),
+                      detail: nativeThreadId,
+                    }),
+                  ),
+                ),
               ),
-            ),
-          ),
         ),
         Effect.map((snapshot) =>
           file && snapshot.transcriptPath === file
