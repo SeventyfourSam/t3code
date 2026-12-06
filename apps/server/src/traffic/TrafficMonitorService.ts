@@ -300,7 +300,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
       topProcesses: store.queryTopProcesses(sinceMs, nowMs, 15),
       coldStarts: store.queryRecentColdStarts(sinceMs, 50),
       trippedThreads: [...trippedThreads.values()].toSorted((a, b) => b.trippedAt - a.trippedAt),
-      alerts: store.queryRecentAlerts(30),
+      alerts: store.queryRecentAlerts(1),
     };
   };
 

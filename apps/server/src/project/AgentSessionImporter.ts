@@ -809,6 +809,13 @@ const make = Effect.gen(function* () {
       provider.appThreadId !== threadId
     )
       return;
+    // Antigravity and ACP Registry threads are T3-native without external CLI session sharing;
+    // avoid spawning 5–10s ACP cold starts on every snapshot/transcript read.
+    if (
+      (provider.driver === "antigravity" || provider.driver === "acpRegistry") &&
+      binding.thread.historyOrigin !== "v1_import"
+    )
+      return;
     const project = yield* projects.getById(binding.thread.projectId);
     if (Option.isNone(project)) return;
     const snapshot = yield* readSnapshot(

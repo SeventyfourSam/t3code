@@ -202,6 +202,21 @@ describe("TrafficStore", () => {
       expect(store.countOpenAlerts()).toBe(1);
       expect(store.acknowledgeAlerts(alert.id, minuteMs + 4_000)).toBe(1);
       expect(store.countOpenAlerts()).toBe(0);
+
+      const latestAlert = store.recordAlert({
+        createdAt: minuteMs + 5_000,
+        kind: "manual_diagnosis",
+        severity: "info",
+        title: "All clear",
+        summary: "Latest snapshot is clean",
+        rootCause: "",
+        advice: [],
+        shouldNotify: false,
+        notifiedAt: null,
+        model: "deepseek-v4.1-flash-1017",
+      });
+      expect(store.queryRecentAlerts(10).map((entry) => entry.id)).toEqual([latestAlert.id]);
+      expect(store.countOpenAlerts()).toBe(1);
     } finally {
       store.close();
     }

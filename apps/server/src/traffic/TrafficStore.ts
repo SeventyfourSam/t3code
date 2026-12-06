@@ -208,8 +208,10 @@ export class TrafficStore {
         input.durationMs,
         input.detail,
       );
+    const insertedId = Number(result.lastInsertRowid);
+    this.db.prepare("DELETE FROM traffic_alerts WHERE id != ?").run(insertedId);
     return {
-      id: Number(result.lastInsertRowid),
+      id: insertedId,
       at: input.at,
       provider: input.provider,
       reason: input.reason,
@@ -241,8 +243,10 @@ export class TrafficStore {
         input.notifiedAt,
         input.model,
       );
+    const insertedId = Number(result.lastInsertRowid);
+    this.db.prepare("DELETE FROM traffic_alerts WHERE id != ?").run(insertedId);
     return {
-      id: Number(result.lastInsertRowid),
+      id: insertedId,
       createdAt: input.createdAt,
       kind: input.kind,
       severity: input.severity,
@@ -280,7 +284,16 @@ export class TrafficStore {
 
   countOpenAlerts(): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS count FROM traffic_alerts WHERE acknowledged_at IS NULL")
+      .prepare(`
+        SELECT COUNT(*) AS count
+        FROM (
+          SELECT acknowledged_at
+          FROM traffic_alerts
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1
+        )
+        WHERE acknowledged_at IS NULL
+      `)
       .get() as Record<string, unknown> | undefined;
     return asNumber(row?.count);
   }
