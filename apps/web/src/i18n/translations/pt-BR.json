@@ -12252,6 +12252,7 @@
   "8aa6404c8018ea67": "Início do T3 Code",
   "8e9626aa27cb188a": "Issues",
   "9d2fc1003e82feb1": "Uso",
+  "e834dacf587a8acc": "Traffic",
   "20283eb1dd6119f9": "{count, plural, one {{count} anexo} other {{count} anexos}}",
   "ffedb03b620f97a9": "Rascunho não enviado",
   "90a349d827d1dcf5": "Descartar rascunho",
@@ -12418,6 +12419,137 @@
   "ffaa75d2db1e7cc1": "A atualização não foi aplicada",
   "626bcbe04dc55f93": "O T3 Code ainda está na {current}. Instale a {version} novamente pelo botão de atualização.",
   "49214c047fbb1606": "Atualização do provedor interrompida",
+  "e11ca1f51721b604": "1h",
+  "17784911aaeeb7f9": "6h",
+  "9ee33b30fd881b64": "24h",
+  "49b997f29381c97b": "7d",
+  "d6525e0dc5629cd2": "Turn",
+  "8a172b24814f82fe": "Quota renew",
+  "e3352c4b6d268844": "Manual refresh",
+  "0ba3de8ae774ef13": "Auth",
+  "00b0d01281e8bb1b": "History sync",
+  "406d5afa9e3d023a": "Probe",
+  "c3ea24ac809a5ed5": "Title",
+  "4570932c6bdd0a3f": "Traffic monitor",
+  "4c251561e3391210": "Refresh traffic data",
+  "a25deb0d4ee8284f": "{count} conn",
+  "26f6b7b2df8b866d": "{count} cold starts",
+  "80fa06366c3e6ad8": "Traffic Monitor",
+  "da7898efaa681734": [
+    "Mihomo connected (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "ebdc637ef243c1d8": "Mihomo offline",
+  "e9b126c2f387e6ab": "T3 idle (0 runs)",
+  "3616c0eb0a2bac8a": [
+    "T3 active (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " runs)"
+  ],
+  "8d0fe6dab3716cca": "Analyzing...",
+  "e9c96d60cd7febc7": "58597 Diagnose",
+  "844254970a0e2166": "Diagnostics access is required to view traffic statistics.",
+  "f32424d828c22cc4": [
+    "Circuit breaker tripped for ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "idle thread(s) to prevent background cold-start loops."
+  ],
+  "4de583d5391475a3": [
+    "Collector (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "):",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "2a87ef25fa340d8d": [
+    "Metered (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "76dcfe12f57ace12": "Traffic attribution",
+  "530ebe1112381992": "T3 active",
+  "b96f2e658117724d": "External metered",
+  "a02ae4b94c164f64": "T3 idle",
+  "4ca2d89ad0100a64": "T3 cold starts",
+  "73677c494456e057": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " idle violations"
+  ],
+  "6f5fc378cf33ea6b": "0 idle violations",
+  "acc7e35150b09f0a": "Strict 0-tolerance for non-whitelisted idle starts",
+  "c1cc22dedbdce777": "58597 alerts",
+  "c7c8f2165b78eeea": "open",
+  "2f100738133bef81": [
+    "Tripped breakers: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "83b5008255ec4bb9": "Top domains",
+  "ac0a11becc5ba130": "Top processes",
+  "64509bf770e0c632": "Domains",
+  "965c943eed7e2529": "Processes",
+  "804ea52b1b7b97c1": "No domain traffic recorded in this window.",
+  "7a35512d7b0ffe0e": "No process traffic recorded in this window.",
+  "75efeca17ba6df93": "T3",
+  "2857641618ceea05": "External",
+  "83a82915db48da4f": "Recent T3 cold starts",
+  "0bfa7765af4b03a1": "No T3 cold starts recorded in this window.",
+  "12958064bced7305": "Idle violation",
+  "20eaa300b79dc6be": "58597 Analysis & Alert History",
+  "d6f66a0435751953": "Acknowledge all",
+  "c51cd2cf70c0b25a": "No alerts or diagnosis reports yet. Click “58597 Diagnose” to run an on-demand review.",
+  "ce0aa5604f370dad": "Bark sent",
+  "cc1fde7defa26a76": "Ack",
+  "06da93cff6ec5a98": [
+    "Root cause: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "d9b1d20ee9a56c31": "Traffic timeline",
+  "9806e62390da98c6": [
+    "Peak: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "52adbc863aeb5e59": "Falha ao copiar",
   "0944728904d886d2": "Saturação e brilho de {label}",
   "dded2cb4e4d26338": "Saturação de {label}",

@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -50,6 +51,10 @@ import type {
   ProviderHistoryTool,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import {
+  isTrafficThreadCircuitTripped,
+  reportTrafficColdStart,
+} from "../traffic/TrafficMonitorHook.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -642,6 +647,15 @@ const make = Effect.gen(function* () {
         return absent;
       }
     }
+    if (isTrafficThreadCircuitTripped(thread.id)) {
+      return {
+        providerThread,
+        messages: [],
+        runtimeRequests: [],
+        ...(file ? { historyProfile: file } : {}),
+      } satisfies ProviderAdapterV2ThreadSnapshot;
+    }
+    const coldStartAt = yield* Clock.currentTimeMillis;
     return yield* adapter
       .openSession({
         threadId: thread.id,
@@ -662,6 +676,21 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.flatMap((session) => session.readThreadSnapshot({ providerThread })),
+        Effect.tap(() =>
+          Clock.currentTimeMillis.pipe(
+            Effect.tap((finishedAt) =>
+              Effect.sync(() =>
+                reportTrafficColdStart({
+                  provider: providerThread.driver,
+                  reason: "history_sync",
+                  threadId: thread.id,
+                  durationMs: Math.max(0, finishedAt - coldStartAt),
+                  detail: nativeThreadId,
+                }),
+              ),
+            ),
+          ),
+        ),
         Effect.map((snapshot) =>
           file && snapshot.transcriptPath === file
             ? { ...snapshot, historyProfile: file }

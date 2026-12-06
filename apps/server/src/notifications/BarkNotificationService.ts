@@ -272,7 +272,7 @@ function extractRunContext(
   };
 }
 
-async function sendBarkNotification(options: {
+export async function sendBarkNotification(options: {
   readonly target: BarkTarget;
   readonly payload: BarkPushPayload;
   readonly fetchImpl?: typeof fetch;

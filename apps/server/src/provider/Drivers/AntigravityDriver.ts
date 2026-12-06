@@ -80,6 +80,7 @@ import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeL
 import { ProviderDriverError } from "../Errors.ts";
 import { makeAntigravityProvider } from "../AntigravityProvider.ts";
 import { antigravityAccountEmail, readAntigravityQuota } from "../antigravityQuota.ts";
+import { reportTrafficColdStart } from "../../traffic/TrafficMonitorHook.ts";
 import { FetchHttpClient } from "effect/http";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -658,6 +659,12 @@ export const AntigravityDriver: ProviderDriver<
             ),
             checkUsageLimits: Effect.gen(function* () {
               const renew = Effect.gen(function* () {
+                reportTrafficColdStart({
+                  provider: "antigravity",
+                  reason: "quota_renew",
+                  threadId: null,
+                  detail: "quota access_token refresh",
+                });
                 const processScope = yield* Scope.make();
                 yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
                 yield* authFlow

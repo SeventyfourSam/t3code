@@ -423,6 +423,17 @@ import {
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
+  TrafficAcknowledgeAlertsInput,
+  TrafficAcknowledgeAlertsResult,
+  TrafficAlertRecord,
+  TrafficDiagnoseInput,
+  TrafficOperationError,
+  TrafficResetCircuitBreakerInput,
+  TrafficResetCircuitBreakerResult,
+  TrafficSnapshot,
+  TrafficSnapshotInput,
+} from "./traffic.ts";
+import {
   StorageCleanupReport,
   DatabaseReclaimError,
   DatabaseStorageStatus,
@@ -652,6 +663,10 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetTrafficSnapshot: "server.getTrafficSnapshot",
+  serverDiagnoseTraffic: "server.diagnoseTraffic",
+  serverAcknowledgeTrafficAlerts: "server.acknowledgeTrafficAlerts",
+  serverResetTrafficCircuitBreaker: "server.resetTrafficCircuitBreaker",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -1213,6 +1228,33 @@ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates
   success: UsagePricing,
   error: EnvironmentAuthorizationError,
 });
+
+const WsServerGetTrafficSnapshotRpc = Rpc.make(WS_METHODS.serverGetTrafficSnapshot, {
+  payload: TrafficSnapshotInput,
+  success: TrafficSnapshot,
+  error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
+});
+
+const WsServerDiagnoseTrafficRpc = Rpc.make(WS_METHODS.serverDiagnoseTraffic, {
+  payload: TrafficDiagnoseInput,
+  success: TrafficAlertRecord,
+  error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
+});
+
+const WsServerAcknowledgeTrafficAlertsRpc = Rpc.make(WS_METHODS.serverAcknowledgeTrafficAlerts, {
+  payload: TrafficAcknowledgeAlertsInput,
+  success: TrafficAcknowledgeAlertsResult,
+  error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
+});
+
+const WsServerResetTrafficCircuitBreakerRpc = Rpc.make(
+  WS_METHODS.serverResetTrafficCircuitBreaker,
+  {
+    payload: TrafficResetCircuitBreakerInput,
+    success: TrafficResetCircuitBreakerResult,
+    error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
+  },
+);
 
 const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
   payload: ServerSignalProcessInput,
@@ -2626,6 +2668,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
+  WsServerGetTrafficSnapshotRpc,
+  WsServerDiagnoseTrafficRpc,
+  WsServerAcknowledgeTrafficAlertsRpc,
+  WsServerResetTrafficCircuitBreakerRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,

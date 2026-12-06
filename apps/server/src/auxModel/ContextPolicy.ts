@@ -83,11 +83,28 @@ export interface NotificationsPolicy {
   readonly bark: BarkNotificationPolicy;
 }
 
+export interface TrafficMonitorPolicy {
+  readonly enabled: boolean;
+  readonly mihomoSocketPath: string;
+  readonly mihomoUrl: string;
+  readonly mihomoSecret: string;
+  readonly pollIntervalMs: number;
+  readonly meteredProxies: ReadonlyArray<string>;
+  readonly hourlyBudgetBytes: number;
+  readonly dailyBudgetBytes: number;
+  readonly domainSpikeBytes: number;
+  readonly idleCircuitBreakerCount: number;
+  readonly idleCircuitBreakerWindowMs: number;
+  readonly alertCooldownMs: number;
+  readonly retentionDays: number;
+}
+
 export interface ContextPolicyConfig {
   readonly auxModel: AuxModelPolicy;
   readonly context: ContextThresholdsPolicy;
   readonly rollover: ContextRolloverPolicy;
   readonly notifications: NotificationsPolicy;
+  readonly traffic: TrafficMonitorPolicy;
 }
 
 export const CONTEXT_POLICY_FILENAME = "context-policy.json";
@@ -217,6 +234,21 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
       },
     },
   },
+  traffic: {
+    enabled: true,
+    mihomoSocketPath: "",
+    mihomoUrl: "",
+    mihomoSecret: "",
+    pollIntervalMs: 2_000,
+    meteredProxies: ["USB"],
+    hourlyBudgetBytes: 50 * 1024 * 1024,
+    dailyBudgetBytes: 200 * 1024 * 1024,
+    domainSpikeBytes: 30 * 1024 * 1024,
+    idleCircuitBreakerCount: 3,
+    idleCircuitBreakerWindowMs: 3 * 60 * 1_000,
+    alertCooldownMs: 30 * 60 * 1_000,
+    retentionDays: 14,
+  },
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -274,6 +306,7 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
   const notifications = asRecord(root.notifications);
   const bark = asRecord(notifications.bark);
   const barkEvents = asRecord(bark.events);
+  const traffic = asRecord(root.traffic);
   const def = DEFAULT_CONTEXT_POLICY;
 
   return {
@@ -405,6 +438,56 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
           failed: asBoolean(barkEvents.failed, def.notifications.bark.events.failed),
         },
       },
+    },
+    traffic: {
+      enabled: asBoolean(traffic.enabled, def.traffic.enabled),
+      mihomoSocketPath: asOptionalString(traffic.mihomoSocketPath, def.traffic.mihomoSocketPath),
+      mihomoUrl: asOptionalString(traffic.mihomoUrl, def.traffic.mihomoUrl),
+      mihomoSecret: asOptionalString(traffic.mihomoSecret, def.traffic.mihomoSecret),
+      pollIntervalMs: Math.max(
+        1_000,
+        Math.floor(asNumber(traffic.pollIntervalMs, def.traffic.pollIntervalMs, 1_000)),
+      ),
+      meteredProxies: asStringArray(traffic.meteredProxies, def.traffic.meteredProxies),
+      hourlyBudgetBytes: asNumber(
+        traffic.hourlyBudgetBytes,
+        def.traffic.hourlyBudgetBytes,
+        1024 * 1024,
+      ),
+      dailyBudgetBytes: asNumber(
+        traffic.dailyBudgetBytes,
+        def.traffic.dailyBudgetBytes,
+        1024 * 1024,
+      ),
+      domainSpikeBytes: asNumber(
+        traffic.domainSpikeBytes,
+        def.traffic.domainSpikeBytes,
+        1024 * 1024,
+      ),
+      idleCircuitBreakerCount: Math.max(
+        1,
+        Math.floor(
+          asNumber(traffic.idleCircuitBreakerCount, def.traffic.idleCircuitBreakerCount, 1),
+        ),
+      ),
+      idleCircuitBreakerWindowMs: Math.max(
+        10_000,
+        Math.floor(
+          asNumber(
+            traffic.idleCircuitBreakerWindowMs,
+            def.traffic.idleCircuitBreakerWindowMs,
+            10_000,
+          ),
+        ),
+      ),
+      alertCooldownMs: Math.max(
+        60_000,
+        Math.floor(asNumber(traffic.alertCooldownMs, def.traffic.alertCooldownMs, 60_000)),
+      ),
+      retentionDays: Math.max(
+        1,
+        Math.floor(asNumber(traffic.retentionDays, def.traffic.retentionDays, 1)),
+      ),
     },
   };
 }
