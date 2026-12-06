@@ -9360,12 +9360,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* publishSessionConfiguration(runtime);
         });
 
-        yield* configureSession(
-          started,
-          input.modelSelection,
-          input.runtimePolicy,
-          started.sessionId !== input.initialNativeThreadId ? unsetOptionDefaults : [],
-        );
+        if (!input.readHistoryOnly) {
+          yield* configureSession(
+            started,
+            input.modelSelection,
+            input.runtimePolicy,
+            started.sessionId !== input.initialNativeThreadId ? unsetOptionDefaults : [],
+          );
+        }
         yield* Ref.set(activeSelection, input.modelSelection);
         yield* Ref.set(activeInteractionMode, input.runtimePolicy.interactionMode);
         const createdAt = yield* DateTime.now;

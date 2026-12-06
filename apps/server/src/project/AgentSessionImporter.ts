@@ -1241,20 +1241,90 @@ const make = Effect.gen(function* () {
         Option.getOrElse((): string[] => []),
       );
       const watched = new Set<string>();
+      const watchSpecs = new Map<
+        string,
+        { readonly dir: string; readonly names: ReadonlySet<string> }
+      >();
+      const lastFingerprintByPath = new Map<string, string>();
+      let syncInFlight = 0;
+      const fingerprintFor = (dir: string, names: ReadonlySet<string>) =>
+        Effect.forEach([...names].toSorted(), (entry) =>
+          fs.stat(pathsService.join(dir, entry)).pipe(
+            Effect.map((info) => {
+              const size = Number(info.size);
+              if (size === 0 && (entry.endsWith("-wal") || entry.endsWith("-journal"))) {
+                return null;
+              }
+              const mtime = Option.getOrElse(
+                Option.map(info.mtime, (date) => date.getTime()),
+                () => 0,
+              );
+              return `${entry}:${size}:${mtime}`;
+            }),
+            Effect.orElseSucceed(() => null),
+          ),
+        ).pipe(
+          Effect.map((parts) => parts.filter((part): part is string => part !== null).join("|")),
+        );
+      const refreshFingerprints = Effect.forEach(
+        [...watchSpecs.entries()],
+        ([path, spec]) =>
+          fingerprintFor(spec.dir, spec.names).pipe(
+            Effect.tap((fingerprint) =>
+              Effect.sync(() => {
+                lastFingerprintByPath.set(path, fingerprint);
+              }),
+            ),
+          ),
+        { discard: true },
+      );
+      const runSync = Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          syncInFlight += 1;
+          return yield* restore(sync).pipe(
+            Effect.ensuring(
+              refreshFingerprints.pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    syncInFlight -= 1;
+                  }),
+                ),
+              ),
+            ),
+          );
+        }),
+      );
       const watch = Effect.fn("AgentSessionImporter.watchTranscript")(function* (path: string) {
         if (watched.has(path)) return;
         watched.add(path);
+        const dir = pathsService.dirname(path);
         const name = pathsService.basename(path);
         const watchNames = new Set([
           name,
           ...(name.endsWith(".db") ? [name + "-wal", name + "-journal"] : []),
         ]);
-        yield* fs.watch(pathsService.dirname(path)).pipe(
-          Stream.filter((event) => watchNames.has(pathsService.basename(event.path))),
+        watchSpecs.set(path, { dir, names: watchNames });
+        lastFingerprintByPath.set(path, yield* fingerprintFor(dir, watchNames));
+        yield* fs.watch(dir).pipe(
+          Stream.filter(
+            (event) => syncInFlight === 0 && watchNames.has(pathsService.basename(event.path)),
+          ),
           Stream.debounce("750 millis"),
-          Stream.runForEach(() => sync),
+          Stream.runForEach(() =>
+            Effect.gen(function* () {
+              const nextFingerprint = yield* fingerprintFor(dir, watchNames);
+              if (nextFingerprint === lastFingerprintByPath.get(path)) return;
+              yield* runSync;
+            }),
+          ),
           Effect.ignore,
-          Effect.ensuring(Effect.sync(() => watched.delete(path))),
+          Effect.ensuring(
+            Effect.sync(() => {
+              watched.delete(path);
+              watchSpecs.delete(path);
+              lastFingerprintByPath.delete(path);
+            }),
+          ),
           Effect.forkIn(scope),
         );
       });
@@ -1271,7 +1341,7 @@ const make = Effect.gen(function* () {
               (event.payload.providerThreadId === watchedProvider && watched.size > 0)
             )
               return;
-            const path = yield* sync;
+            const path = yield* runSync;
             if (path) {
               yield* watch(path);
               watchedProvider = event.payload.providerThreadId;
@@ -1281,7 +1351,7 @@ const make = Effect.gen(function* () {
         Effect.ignore,
         Effect.forkIn(scope),
       );
-      const nativePath = yield* sync;
+      const nativePath = yield* runSync;
       if (nativePath) yield* watch(nativePath);
     });
     yield* follow.pipe(

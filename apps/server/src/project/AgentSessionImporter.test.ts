@@ -28,6 +28,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -296,6 +297,7 @@ const makeImporter = Effect.fn(function* (
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
     syncBoundThread: importer.syncBoundThread,
+    followBoundThread: importer.followBoundThread,
     published,
   };
 });
@@ -1185,4 +1187,105 @@ it.effect("repeated imports reach linked-worktree sessions behind the scan budge
     );
     expect(oldest.worktreePath).toBe(worktree);
   }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
+);
+
+it.effect(
+  "followBoundThread ignores self-caused SQLite WAL events and still syncs real DB updates",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-follow-wal-" });
+      const dbPath = path.join(dir, "session-1.db");
+      const walPath = `${dbPath}-wal`;
+      yield* fs.writeFileString(dbPath, "initial-db");
+
+      const watchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      const watchStarted = yield* Deferred.make<void>();
+      const customFs: FileSystem.FileSystem = {
+        ...fs,
+        watch: (watchDir) =>
+          watchDir === dir
+            ? Stream.unwrap(
+                Deferred.succeed(watchStarted, undefined).pipe(
+                  Effect.as(Stream.fromQueue(watchEvents)),
+                ),
+              )
+            : Stream.never,
+      };
+
+      const source = candidate(CODEX_MODEL_SELECTION, "session-1");
+      const threadId = importId(source);
+      let openCount = 0;
+      const secondOpen = yield* Deferred.make<void>();
+      const adapter = {
+        openSession: () =>
+          Effect.gen(function* () {
+            openCount += 1;
+            if (openCount === 2) {
+              yield* Deferred.succeed(secondOpen, undefined);
+            }
+            // Simulate SQLite WAL sidecar create/delete caused by read-only open/close.
+            yield* fs.writeFileString(walPath, "");
+            yield* Queue.offer(watchEvents, { _tag: "Update", path: walPath });
+            yield* fs.remove(walPath);
+            yield* Queue.offer(watchEvents, { _tag: "Remove", path: walPath });
+            return {
+              readThreadSnapshot: ({
+                providerThread,
+              }: {
+                providerThread: OrchestrationV2ProviderThread;
+              }) =>
+                Effect.succeed({
+                  providerThread,
+                  transcriptPath: dbPath,
+                  historyProfile: dbPath,
+                  messages: source.thread.messages.map((m, index) => ({
+                    ...m,
+                    threadId,
+                    id: MessageId.make(`item-${index}`),
+                    createdAt: now,
+                    updatedAt: now,
+                    runId: null,
+                    nodeId: null,
+                    streaming: false,
+                    attachments: [],
+                    createdBy: m.role === "user" ? "user" : "agent",
+                    creationSource: "provider",
+                  })),
+                }),
+            };
+          }),
+      } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+
+      const importer = yield* makeImporter([source], Effect.void, () => Effect.succeed(adapter));
+      yield* importer.run;
+      yield* importer
+        .followBoundThread(threadId)
+        .pipe(Effect.provideService(FileSystem.FileSystem, customFs));
+      yield* Deferred.await(watchStarted);
+      expect(openCount).toBe(1);
+
+      // Delayed empty WAL event after sync must not re-trigger openSession.
+      yield* fs.writeFileString(walPath, "");
+      yield* Queue.offer(watchEvents, { _tag: "Update", path: walPath });
+      yield* fs.remove(walPath);
+      yield* Queue.offer(watchEvents, { _tag: "Remove", path: walPath });
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("2 seconds");
+      yield* Effect.yieldNow;
+      expect(openCount).toBe(1);
+
+      // A genuine external DB write must still trigger a single sync without looping.
+      yield* fs.writeFileString(dbPath, "initial-db-plus-external-turn");
+      yield* Queue.offer(watchEvents, { _tag: "Update", path: dbPath });
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.await(secondOpen);
+      expect(openCount).toBe(2);
+
+      yield* TestClock.adjust("2 seconds");
+      yield* Effect.yieldNow;
+      expect(openCount).toBe(2);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
 );
