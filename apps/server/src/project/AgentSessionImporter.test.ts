@@ -1202,8 +1202,20 @@ it.effect(
 
       const watchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
       const watchStarted = yield* Deferred.make<void>();
+      let secondReadCompleted = false;
+      const secondSyncRefreshed = yield* Deferred.make<void>();
       const customFs: FileSystem.FileSystem = {
         ...fs,
+        stat: (target) =>
+          fs
+            .stat(target)
+            .pipe(
+              Effect.tap(() =>
+                secondReadCompleted && target === dbPath
+                  ? Deferred.succeed(secondSyncRefreshed, undefined)
+                  : Effect.void,
+              ),
+            ),
         watch: (watchDir) =>
           watchDir === dir
             ? Stream.unwrap(
@@ -1235,8 +1247,11 @@ it.effect(
                 providerThread,
               }: {
                 providerThread: OrchestrationV2ProviderThread;
-              }) =>
-                Effect.succeed({
+              }) => {
+                if (openCount === 2) {
+                  secondReadCompleted = true;
+                }
+                return Effect.succeed({
                   providerThread,
                   transcriptPath: dbPath,
                   historyProfile: dbPath,
@@ -1253,39 +1268,69 @@ it.effect(
                     createdBy: m.role === "user" ? "user" : "agent",
                     creationSource: "provider",
                   })),
-                }),
+                });
+              },
             };
           }),
       } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
 
       const importer = yield* makeImporter([source], Effect.void, () => Effect.succeed(adapter));
       yield* importer.run;
-      yield* importer
-        .followBoundThread(threadId)
-        .pipe(Effect.provideService(FileSystem.FileSystem, customFs));
-      yield* Deferred.await(watchStarted);
-      expect(openCount).toBe(1);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* importer
+            .followBoundThread(threadId)
+            .pipe(Effect.provideService(FileSystem.FileSystem, customFs));
+          yield* Deferred.await(watchStarted);
+          expect(openCount).toBe(1);
 
-      // Delayed empty WAL event after sync must not re-trigger openSession.
-      yield* fs.writeFileString(walPath, "");
-      yield* Queue.offer(watchEvents, { _tag: "Update", path: walPath });
-      yield* fs.remove(walPath);
-      yield* Queue.offer(watchEvents, { _tag: "Remove", path: walPath });
-      yield* Effect.yieldNow;
-      yield* TestClock.adjust("2 seconds");
-      yield* Effect.yieldNow;
-      expect(openCount).toBe(1);
+          // Delayed empty WAL event after sync must not re-trigger openSession.
+          yield* fs.writeFileString(walPath, "");
+          yield* Queue.offer(watchEvents, { _tag: "Update", path: walPath });
+          yield* fs.remove(walPath);
+          yield* Queue.offer(watchEvents, { _tag: "Remove", path: walPath });
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          expect(openCount).toBe(1);
 
-      // A genuine external DB write must still trigger a single sync without looping.
-      yield* fs.writeFileString(dbPath, "initial-db-plus-external-turn");
-      yield* Queue.offer(watchEvents, { _tag: "Update", path: dbPath });
-      yield* Effect.yieldNow;
-      yield* TestClock.adjust("2 seconds");
-      yield* Deferred.await(secondOpen);
-      expect(openCount).toBe(2);
+          // A genuine external DB write must still trigger a single sync without looping.
+          yield* fs.writeFileString(dbPath, "initial-db-plus-external-turn");
+          yield* Queue.offer(watchEvents, { _tag: "Update", path: dbPath });
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(secondOpen);
+          yield* Deferred.await(secondSyncRefreshed);
+          expect(openCount).toBe(2);
 
-      yield* TestClock.adjust("2 seconds");
-      yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          expect(openCount).toBe(2);
+        }),
+      );
+
+      // Re-subscribing after closing the watcher must reuse the cached fingerprint without reopening.
+      const reopenWatchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      const reWatchStarted = yield* Deferred.make<void>();
+      const reopenFs: FileSystem.FileSystem = {
+        ...fs,
+        watch: (watchDir) =>
+          watchDir === dir
+            ? Stream.unwrap(
+                Deferred.succeed(reWatchStarted, undefined).pipe(
+                  Effect.as(Stream.fromQueue(reopenWatchEvents)),
+                ),
+              )
+            : Stream.never,
+      };
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* importer
+            .followBoundThread(threadId)
+            .pipe(Effect.provideService(FileSystem.FileSystem, reopenFs));
+          yield* Deferred.await(reWatchStarted);
+        }),
+      );
       expect(openCount).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
 );

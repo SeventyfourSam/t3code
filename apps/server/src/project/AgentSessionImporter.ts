@@ -1204,6 +1204,12 @@ const make = Effect.gen(function* () {
     ),
   );
   const watchers = new Map<ThreadId, { references: number; stop: () => Effect.Effect<void> }>();
+  const syncedTranscriptCache = new Map<
+    ThreadId,
+    { readonly path: string; readonly fingerprint: string }
+  >();
+  const watchNamesForPath = (name: string) =>
+    new Set([name, ...(name.endsWith(".db") ? [name + "-wal", name + "-journal"] : [])]);
   const followBoundThread = Effect.fn("AgentSessionImporter.followBoundThread")(function* (
     threadId: ThreadId,
   ) {
@@ -1266,22 +1272,30 @@ const make = Effect.gen(function* () {
         ).pipe(
           Effect.map((parts) => parts.filter((part): part is string => part !== null).join("|")),
         );
+      const recordSyncedPath = (path: string) =>
+        fingerprintFor(
+          pathsService.dirname(path),
+          watchNamesForPath(pathsService.basename(path)),
+        ).pipe(
+          Effect.tap((fingerprint) =>
+            Effect.sync(() => {
+              lastFingerprintByPath.set(path, fingerprint);
+              if (fingerprint.length > 0) {
+                syncedTranscriptCache.set(threadId, { path, fingerprint });
+              }
+            }),
+          ),
+        );
       const refreshFingerprints = Effect.forEach(
         [...watchSpecs.entries()],
-        ([path, spec]) =>
-          fingerprintFor(spec.dir, spec.names).pipe(
-            Effect.tap((fingerprint) =>
-              Effect.sync(() => {
-                lastFingerprintByPath.set(path, fingerprint);
-              }),
-            ),
-          ),
+        ([path]) => recordSyncedPath(path),
         { discard: true },
       );
       const runSync = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           syncInFlight += 1;
           return yield* restore(sync).pipe(
+            Effect.tap((syncedPath) => (syncedPath ? recordSyncedPath(syncedPath) : Effect.void)),
             Effect.ensuring(
               refreshFingerprints.pipe(
                 Effect.ensuring(
@@ -1299,12 +1313,13 @@ const make = Effect.gen(function* () {
         watched.add(path);
         const dir = pathsService.dirname(path);
         const name = pathsService.basename(path);
-        const watchNames = new Set([
-          name,
-          ...(name.endsWith(".db") ? [name + "-wal", name + "-journal"] : []),
-        ]);
+        const watchNames = watchNamesForPath(name);
         watchSpecs.set(path, { dir, names: watchNames });
-        lastFingerprintByPath.set(path, yield* fingerprintFor(dir, watchNames));
+        const initialFingerprint = yield* fingerprintFor(dir, watchNames);
+        lastFingerprintByPath.set(path, initialFingerprint);
+        if (initialFingerprint.length > 0) {
+          syncedTranscriptCache.set(threadId, { path, fingerprint: initialFingerprint });
+        }
         yield* fs.watch(dir).pipe(
           Stream.filter(
             (event) => syncInFlight === 0 && watchNames.has(pathsService.basename(event.path)),
@@ -1351,6 +1366,17 @@ const make = Effect.gen(function* () {
         Effect.ignore,
         Effect.forkIn(scope),
       );
+      const cached = syncedTranscriptCache.get(threadId);
+      if (cached) {
+        const cachedFingerprint = yield* fingerprintFor(
+          pathsService.dirname(cached.path),
+          watchNamesForPath(pathsService.basename(cached.path)),
+        );
+        if (cachedFingerprint.length > 0 && cachedFingerprint === cached.fingerprint) {
+          yield* watch(cached.path);
+          return;
+        }
+      }
       const nativePath = yield* runSync;
       if (nativePath) yield* watch(nativePath);
     });
