@@ -60,6 +60,9 @@ export class TranslationStore {
     this.database.exec(`
       UPDATE translation_jobs SET status='retrying',retry_at=0,revision=revision+1
       WHERE claude_scope=1 AND delivery IS NULL AND status='failed' AND role IN ('assistant','memory');
+      UPDATE translation_jobs SET status='ready',retry_at=0,revision=revision+1
+      WHERE delivery IS NULL AND text IS NULL AND status IN ('queued','retrying')
+        AND id LIKE 'turn-item:%thinking%';
     `);
   }
 
@@ -253,24 +256,27 @@ export class TranslationStore {
   }
 
   next(outbound: boolean) {
-    return this.database
-      .prepare(`
-      SELECT job.* FROM translation_jobs job
-      WHERE (
-        (
-          ?=1 AND job.delivery='pending' AND job.status IN ('queued','retrying','ready')
+    if (outbound) {
+      return this.database
+        .prepare(`
+        SELECT job.* FROM translation_jobs job
+        WHERE job.delivery='pending' AND job.status IN ('queued','retrying','ready')
           AND NOT EXISTS (
             SELECT 1 FROM translation_jobs p WHERE p.thread=job.thread
             AND p.delivery IN ('pending','dispatching') AND p.rowid<job.rowid
           )
-        ) OR (
-          ?=0 AND job.claude_scope=1 AND job.delivery IS NULL AND job.status IN ('queued','retrying')
-          AND COALESCE((SELECT enabled FROM translation_threads t WHERE t.thread=job.thread),1)=1
-        )
-      )
-      ORDER BY job.retry_at, job.role='memory', job.rowid LIMIT 1
+        ORDER BY job.retry_at, job.rowid LIMIT 1
+      `)
+        .get() as TranslationJob | undefined;
+    }
+    return this.database
+      .prepare(`
+      SELECT job.* FROM translation_jobs job
+      WHERE job.claude_scope=1 AND job.delivery IS NULL AND job.status IN ('queued','retrying')
+        AND COALESCE((SELECT enabled FROM translation_threads t WHERE t.thread=job.thread),1)=1
+      ORDER BY job.retry_at, job.role='memory', job.id LIKE 'turn-item:%', job.at DESC, job.rowid DESC LIMIT 1
     `)
-      .get(Number(outbound), Number(outbound)) as TranslationJob | undefined;
+      .get() as TranslationJob | undefined;
   }
 
   setWorking(job: TranslationJob) {

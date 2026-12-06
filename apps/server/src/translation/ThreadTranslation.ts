@@ -226,30 +226,6 @@ function observeAssistant(
   });
 }
 
-function observeReasoning(
-  db: TranslationStore,
-  threadId: ThreadId,
-  item: OrchestrationV2TurnItem,
-  shouldTranslate: boolean,
-) {
-  if (
-    item.type !== "reasoning" ||
-    item.threadId !== threadId ||
-    item.parentItemId !== null ||
-    item.streaming ||
-    !item.text.trim()
-  )
-    return;
-  db.observe({
-    thread: threadId,
-    id: item.id,
-    role: "assistant",
-    original: item.text,
-    at: (item.startedAt ?? item.updatedAt).epochMilliseconds,
-    translate: shouldTranslate && needsReadTranslation(item.text),
-  });
-}
-
 function observeProposedPlan(
   db: TranslationStore,
   threadId: ThreadId,
@@ -1162,10 +1138,7 @@ const make = Effect.gen(function* () {
     shouldTranslate: boolean,
   ) {
     const translatableItems = items.filter(
-      (item) =>
-        item.type === "reasoning" ||
-        item.type === "proposed_plan" ||
-        item.type === "user_input_request",
+      (item) => item.type === "proposed_plan" || item.type === "user_input_request",
     );
     const runIds = [
       ...new Set(
@@ -1198,9 +1171,7 @@ const make = Effect.gen(function* () {
     }
     for (const item of translatableItems) {
       if (!item.runId || !claudeRuns.has(item.runId)) continue;
-      if (item.type === "reasoning") observeReasoning(db, threadId, item, shouldTranslate);
-      else if (item.type === "proposed_plan")
-        observeProposedPlan(db, threadId, item, shouldTranslate);
+      if (item.type === "proposed_plan") observeProposedPlan(db, threadId, item, shouldTranslate);
       else if (item.type === "user_input_request")
         observeUserInputRequest(db, threadId, item, shouldTranslate);
     }
@@ -1551,11 +1522,7 @@ const make = Effect.gen(function* () {
         const missing = new Set<MessageId>();
         for (const item of items) {
           if (item.threadId !== threadId) continue;
-          if (
-            item.type === "reasoning" ||
-            item.type === "proposed_plan" ||
-            item.type === "user_input_request"
-          ) {
+          if (item.type === "proposed_plan" || item.type === "user_input_request") {
             translatableItems.push(item);
             if (item.type === "user_input_request") {
               ids.add(runtimeRequestAnswerTranslationId(item.requestId));

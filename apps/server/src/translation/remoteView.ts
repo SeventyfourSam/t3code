@@ -167,15 +167,13 @@ export function remoteView(
       const existing = presented.get(i.id);
       if (existing) return existing;
       const result =
-        i.type === "reasoning"
-          ? text(i, i.id, false)
-          : i.type === "proposed_plan"
-            ? proposedPlan(i)
-            : i.type === "user_input_request"
-              ? userInput(i)
-              : i.type === "user_message" || i.type === "assistant_message"
-                ? text(i, i.messageId, i.type === "user_message")
-                : i;
+        i.type === "proposed_plan"
+          ? proposedPlan(i)
+          : i.type === "user_input_request"
+            ? userInput(i)
+            : i.type === "user_message" || i.type === "assistant_message"
+              ? text(i, i.messageId, i.type === "user_message")
+              : i;
       presented.set(i.id, result);
       return result;
     };
@@ -230,9 +228,7 @@ export function remoteView(
       e.type === "turn-item.updated" &&
       (e.payload.type === "user_message" ||
         e.payload.type === "user_input_request" ||
-        ((e.payload.type === "reasoning" ||
-          e.payload.type === "assistant_message" ||
-          e.payload.type === "proposed_plan") &&
+        ((e.payload.type === "assistant_message" || e.payload.type === "proposed_plan") &&
           !e.payload.streaming))
     ) {
       const v = yield* present(thread, [], [e.payload], canOperate);

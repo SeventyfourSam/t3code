@@ -172,6 +172,69 @@ describe("translation queue", () => {
     }
   });
 
+  it("prioritizes newest assistant messages over turn-items and clears legacy queued thinking jobs on startup", () => {
+    using directory = NodeFS.mkdtempDisposableSync(
+      NodePath.join(NodeOS.tmpdir(), "t3-translation-"),
+    );
+    const file = NodePath.join(directory.path, "translations.sqlite3");
+    const initial = new TranslationStore(file);
+    initial.observe({
+      thread: "thread",
+      id: "turn-item:provider:claudeAgent:native-item:msg_1%3Athinking%3A0",
+      role: "assistant",
+      at: 100,
+      original: "Old thinking block",
+      translate: true,
+    });
+    initial.observe({
+      thread: "thread",
+      id: "turn-item:provider:claudeAgent:native-item:msg_2%3Aplan%3A0",
+      role: "assistant",
+      at: 200,
+      original: "Proposed plan",
+      translate: true,
+    });
+    initial.observe({
+      thread: "thread",
+      id: "message:provider:claudeAgent:native-item:msg_3%3Atext%3A0",
+      role: "assistant",
+      at: 300,
+      original: "Older reply",
+      translate: true,
+    });
+    initial.observe({
+      thread: "thread",
+      id: "message:provider:claudeAgent:native-item:msg_4%3Atext%3A0",
+      role: "assistant",
+      at: 400,
+      original: "Latest reply",
+      translate: true,
+    });
+    initial.close();
+
+    const db = new TranslationStore(file);
+    try {
+      expect(
+        db.get("thread", "turn-item:provider:claudeAgent:native-item:msg_1%3Athinking%3A0")?.status,
+      ).toBe("ready");
+
+      const first = db.next(false)!;
+      expect(first.id).toBe("message:provider:claudeAgent:native-item:msg_4%3Atext%3A0");
+      expect(db.setWorking(first)).toBe(true);
+      expect(db.finish(first, "最新回复", 500)).toBe(true);
+
+      const second = db.next(false)!;
+      expect(second.id).toBe("message:provider:claudeAgent:native-item:msg_3%3Atext%3A0");
+      expect(db.setWorking(second)).toBe(true);
+      expect(db.finish(second, "旧回复", 501)).toBe(true);
+
+      const third = db.next(false)!;
+      expect(third.id).toBe("turn-item:provider:claudeAgent:native-item:msg_2%3Aplan%3A0");
+    } finally {
+      db.close();
+    }
+  });
+
   it("replays the same admitted command across restart and keeps the translation for history", () => {
     using directory = NodeFS.mkdtempDisposableSync(
       NodePath.join(NodeOS.tmpdir(), "t3-translation-"),

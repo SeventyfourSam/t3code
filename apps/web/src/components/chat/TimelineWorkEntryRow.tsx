@@ -35,7 +35,7 @@ import {
 } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { TurnItemId } from "@t3tools/contracts";
-import { useTranslatedQuestionAnswer, useTranslatedText } from "./ThreadTranslation";
+import { useTranslatedQuestionAnswer } from "./ThreadTranslation";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { workGroupImageGallery } from "./markdownImageGallery";
@@ -223,28 +223,20 @@ function TranslatedReasoning({
   streaming: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
-  const translation = useTranslatedText(
-    streaming || ctx.turnItemSource ? null : ctx.threadRef,
-    { itemId: entry.projectedItem?.item.id ?? TurnItemId.make(entry.id) },
-    entry.detail ?? "",
-  );
   return (
-    <>
-      <ChatMarkdown
-        className="text-foreground"
-        text={translation.text}
-        cwd={ctx.markdownCwd}
-        threadRef={ctx.threadRef ?? undefined}
-        skills={ctx.skills}
-        isStreaming={streaming}
-        streamingId={entry.id}
-        headingLevelOffset={MESSAGE_HEADING_LEVEL}
-        onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-        onImageExpand={ctx.onImageExpand}
-        lineBreaks
-      />
-      {translation.action}
-    </>
+    <ChatMarkdown
+      className="text-foreground"
+      text={entry.detail ?? ""}
+      cwd={ctx.markdownCwd}
+      threadRef={ctx.threadRef ?? undefined}
+      skills={ctx.skills}
+      isStreaming={streaming}
+      streamingId={entry.id}
+      headingLevelOffset={MESSAGE_HEADING_LEVEL}
+      onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+      onImageExpand={ctx.onImageExpand}
+      lineBreaks
+    />
   );
 }
 

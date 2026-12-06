@@ -704,7 +704,7 @@ it.effect(
 );
 
 it.live(
-  "drops pruned reasoning translations via retention stream and skips internal rollover messages",
+  "drops pruned turn-item translations via retention stream, skips reasoning, and skips internal rollover messages",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -713,7 +713,8 @@ it.live(
         const rolloverRunId = RunId.make("run-rollover");
         const answerMessageId = MessageId.make("msg-answer");
         const rolloverMessageId = MessageId.make("msg-rollover-anchor");
-        const reasoningItemId = TurnItemId.make("ti-reasoning-pruned");
+        const planItemId = TurnItemId.make("ti-plan-pruned");
+        const reasoningItemId = TurnItemId.make("ti-reasoning-skipped");
         const now = DateTime.makeUnsafe("2026-12-05T00:00:00.000Z");
         const prunedPubSub =
           yield* PubSub.unbounded<ThreadRetentionService.ThreadRetentionPrunedItemsEvent>();
@@ -748,8 +749,8 @@ it.live(
           createdAt: now,
           updatedAt: now,
         };
-        const reasoningItem = {
-          id: reasoningItemId,
+        const planItem = {
+          id: planItemId,
           threadId,
           runId: normalRunId,
           nodeId: NodeId.make("node-normal"),
@@ -763,8 +764,28 @@ it.live(
           startedAt: now,
           completedAt: now,
           updatedAt: now,
+          type: "proposed_plan" as const,
+          planId: "plan-pruned",
+          markdown: "# 待剪枝的计划",
+          streaming: false,
+        };
+        const reasoningItem = {
+          id: reasoningItemId,
+          threadId,
+          runId: normalRunId,
+          nodeId: NodeId.make("node-normal"),
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
           type: "reasoning" as const,
-          text: "待剪枝的内部思考",
+          text: "Internal reasoning that should not be translated",
           streaming: false,
         };
 
@@ -839,7 +860,12 @@ it.live(
                 ),
               getTurnItem: ({ itemId }) =>
                 Effect.succeed({
-                  item: itemId === reasoningItemId ? reasoningItem : null,
+                  item:
+                    itemId === planItemId
+                      ? planItem
+                      : itemId === reasoningItemId
+                        ? reasoningItem
+                        : null,
                 } as never),
               getThreadRecords: (_id, _fields, options) =>
                 Effect.succeed({
@@ -863,7 +889,7 @@ it.live(
                       ],
                   nodes: [],
                   runtimeRequests: [],
-                  turnItems: [reasoningItem],
+                  turnItems: [planItem, reasoningItem],
                   messages: [answerMessage, rolloverMessage],
                 } as never),
               getThreadSnapshotWindow: (id) =>
@@ -882,7 +908,7 @@ it.live(
               {
                 threadId,
                 messageIds: [answerMessageId, rolloverMessageId],
-                itemIds: [reasoningItemId],
+                itemIds: [planItemId, reasoningItemId],
               },
               true,
             )
@@ -890,20 +916,21 @@ it.live(
               Stream.filter(
                 (frame) =>
                   frame.entries.some((e) => e.id === answerMessageId) &&
-                  frame.entries.some((e) => e.id === reasoningItemId),
+                  frame.entries.some((e) => e.id === planItemId),
               ),
               Stream.runHead,
             );
           const initialFrame = Option.getOrThrow(initial);
-          // Internal rollover message must never be indexed for translation.
+          // Internal rollover messages and reasoning items must never be indexed for translation.
           expect(initialFrame.entries.some((e) => e.id === rolloverMessageId)).toBe(false);
+          expect(initialFrame.entries.some((e) => e.id === reasoningItemId)).toBe(false);
 
           const afterPruneFiber = yield* translation
             .observe(
               {
                 threadId,
                 messageIds: [answerMessageId],
-                itemIds: [reasoningItemId],
+                itemIds: [planItemId],
               },
               false,
             )
@@ -911,14 +938,14 @@ it.live(
               Stream.filter(
                 (frame) =>
                   frame.entries.some((e) => e.id === answerMessageId) &&
-                  !frame.entries.some((e) => e.id === reasoningItemId),
+                  !frame.entries.some((e) => e.id === planItemId),
               ),
               Stream.runHead,
               Effect.forkChild,
             );
 
           yield* Effect.yieldNow;
-          yield* PubSub.publish(prunedPubSub, { threadId, itemIds: [reasoningItemId] });
+          yield* PubSub.publish(prunedPubSub, { threadId, itemIds: [planItemId] });
 
           const afterPrune = Option.getOrThrow(yield* Fiber.join(afterPruneFiber));
           expect(afterPrune.entries.map((e) => e.id)).toEqual([answerMessageId]);

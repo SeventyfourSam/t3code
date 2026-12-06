@@ -144,8 +144,6 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
         "gpt-6-sol",
         "gpt-5.6-sol",
         "gpt-6-luna",
-        "qwen3.7-plus",
-        "qwen3.7-max",
       ],
       vision: [
         "deepseek-v4.1-flash-1017",
@@ -156,7 +154,6 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
         "gpt-6-sol",
         "gpt-5.6-sol",
         "gpt-6-luna",
-        "qwen3.7-plus",
       ],
       translation: [
         "deepseek-v4.1-flash-1017",
@@ -167,17 +164,9 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
         "gpt-6-sol",
         "gpt-6.1-sol",
         "gpt-6.2-sol",
-        "qwen3.7-plus",
-        "qwen3.7-max",
       ],
     },
-    thinkingModels: [
-      "deepseek-v4.1-flash-1017",
-      "qwen3.8-max",
-      "qwen3.8-flash",
-      "qwen3.7-plus",
-      "qwen3.7-max",
-    ],
+    thinkingModels: ["deepseek-v4.1-flash-1017", "qwen3.8-max", "qwen3.8-flash"],
     headers: DEFAULT_CLAUDE_CODE_HEADERS,
   },
   context: {
