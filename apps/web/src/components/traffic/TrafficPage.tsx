@@ -111,6 +111,9 @@ export function TrafficPage() {
   const [windowHours, setWindowHours] = useState<WindowHoursChoice>(24);
   const [rankingTab, setRankingTab] = useState<"domains" | "processes">("domains");
   const [hoveredBucketIndex, setHoveredBucketIndex] = useState<number | null>(null);
+  const [isDiagnosing, setIsDiagnosing] = useState(false);
+  const [isAcknowledging, setIsAcknowledging] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
 
   const environmentEntries = [...presentations.entries()];
   const activeEnvironmentId =
@@ -138,13 +141,9 @@ export function TrafficPage() {
   const snapshot: TrafficSnapshot | null = AsyncResult.getOrElse(snapshotResult, () => null);
   const isRefreshing = snapshotResult.waiting;
 
-  const [diagnoseTraffic, diagnoseState] = useAtomCommand(serverEnvironment.diagnoseTraffic);
-  const [acknowledgeAlerts, acknowledgeState] = useAtomCommand(
-    serverEnvironment.acknowledgeTrafficAlerts,
-  );
-  const [resetCircuitBreaker, resetState] = useAtomCommand(
-    serverEnvironment.resetTrafficCircuitBreaker,
-  );
+  const diagnoseTraffic = useAtomCommand(serverEnvironment.diagnoseTraffic);
+  const acknowledgeAlerts = useAtomCommand(serverEnvironment.acknowledgeTrafficAlerts);
+  const resetCircuitBreaker = useAtomCommand(serverEnvironment.resetTrafficCircuitBreaker);
 
   const refreshSnapshot = () => {
     if (snapshotAtom !== null) {
@@ -162,31 +161,37 @@ export function TrafficPage() {
   }, [snapshotAtom]);
 
   const handleDiagnose = () => {
-    if (activeEnvironmentId === null || !canOperate) return;
+    if (activeEnvironmentId === null || !canOperate || isDiagnosing) return;
+    setIsDiagnosing(true);
     void diagnoseTraffic({
       environmentId: activeEnvironmentId,
       input: { windowHours },
     }).finally(() => {
+      setIsDiagnosing(false);
       refreshSnapshot();
     });
   };
 
   const handleAcknowledge = (alertId?: number) => {
-    if (activeEnvironmentId === null || !canOperate) return;
+    if (activeEnvironmentId === null || !canOperate || isAcknowledging) return;
+    setIsAcknowledging(true);
     void acknowledgeAlerts({
       environmentId: activeEnvironmentId,
       input: alertId === undefined ? {} : { alertId },
     }).finally(() => {
+      setIsAcknowledging(false);
       refreshSnapshot();
     });
   };
 
   const handleResetBreaker = (threadId?: string) => {
-    if (activeEnvironmentId === null || !canOperate) return;
+    if (activeEnvironmentId === null || !canOperate || isResetting) return;
+    setIsResetting(true);
     void resetCircuitBreaker({
       environmentId: activeEnvironmentId,
       input: threadId === undefined ? {} : { threadId },
     }).finally(() => {
+      setIsResetting(false);
       refreshSnapshot();
     });
   };
@@ -303,11 +308,11 @@ export function TrafficPage() {
             <Button
               size="sm"
               variant="outline"
-              disabled={!canOperate || diagnoseState.pending}
+              disabled={!canOperate || isDiagnosing}
               onClick={handleDiagnose}
             >
               <BotIcon />
-              {diagnoseState.pending ? <T>Analyzing...</T> : <T>58597 Diagnose</T>}
+              {isDiagnosing ? <T>Analyzing...</T> : <T>58597 Diagnose</T>}
             </Button>
 
             <Button
@@ -316,7 +321,7 @@ export function TrafficPage() {
               aria-label={gt("Refresh traffic data")}
               onClick={refreshSnapshot}
             >
-              <RefreshIcon spinning={isRefreshing} />
+              <RefreshIcon refreshing={isRefreshing} />
             </Button>
 
             <AppRouteModalClose />
@@ -350,7 +355,7 @@ export function TrafficPage() {
                           key={entry.threadId}
                           size="xs"
                           variant="outline"
-                          disabled={!canOperate || resetState.pending}
+                          disabled={!canOperate || isResetting}
                           onClick={() => handleResetBreaker(entry.threadId)}
                         >
                           <RotateCcwIcon />
@@ -361,7 +366,7 @@ export function TrafficPage() {
                         <Button
                           size="xs"
                           variant="destructive"
-                          disabled={!canOperate || resetState.pending}
+                          disabled={!canOperate || isResetting}
                           onClick={() => handleResetBreaker()}
                         >
                           <T>Reset all</T>
@@ -723,7 +728,7 @@ export function TrafficPage() {
                         <Button
                           size="xs"
                           variant="outline"
-                          disabled={!canOperate || acknowledgeState.pending}
+                          disabled={!canOperate || isAcknowledging}
                           onClick={() => handleAcknowledge()}
                         >
                           <CheckCheckIcon />
@@ -777,7 +782,7 @@ export function TrafficPage() {
                                 <Button
                                   size="xs"
                                   variant="ghost"
-                                  disabled={!canOperate || acknowledgeState.pending}
+                                  disabled={!canOperate || isAcknowledging}
                                   onClick={() => handleAcknowledge(alert.id)}
                                 >
                                   <T>Ack</T>
