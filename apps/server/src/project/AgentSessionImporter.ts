@@ -778,6 +778,15 @@ const make = Effect.gen(function* () {
     return yield* commit(messages);
   });
 
+  const PATHLESS_SYNC_COOLDOWN_MS = 5 * 60_000;
+  const syncedPathlessCache = new Map<
+    ThreadId,
+    {
+      readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+      readonly syncedAtMs: number;
+    }
+  >();
+
   const reconcile = Effect.fn("AgentSessionImporter.reconcile")(function* (threadId: ThreadId) {
     const binding = yield* orchestrator.getThreadRecords(threadId, ["providerThreads", "runs"], {
       runStatuses: ["preparing", "starting", "running", "waiting", "queued"],
@@ -1206,6 +1215,12 @@ const make = Effect.gen(function* () {
         if (events.length) yield* eventSink.write({ events });
       }),
     );
+    if (snapshot.transcriptPath) {
+      syncedPathlessCache.delete(threadId);
+    } else {
+      const syncedAtMs = yield* Clock.currentTimeMillis;
+      syncedPathlessCache.set(threadId, { providerThreadId: provider.id, syncedAtMs });
+    }
     return snapshot.transcriptPath;
   });
   const reads = new Map<
@@ -1376,19 +1391,26 @@ const make = Effect.gen(function* () {
       // A new thread or a running turn may not have a watchable transcript at subscription time.
       const afterSequence = yield* eventSink.latestSequence({ threadId });
       let watchedProvider: OrchestrationV2ProviderThread["id"] | null = null;
+      let pathlessProvider: OrchestrationV2ProviderThread["id"] | null = null;
       yield* eventSink.stream({ threadId, afterSequence, eventType: "run.updated" }).pipe(
         Stream.runForEach(({ event }) =>
           Effect.gen(function* () {
             if (
               event.type !== "run.updated" ||
               !["completed", "failed", "cancelled"].includes(event.payload.status) ||
-              (event.payload.providerThreadId === watchedProvider && watched.size > 0)
+              (event.payload.providerThreadId === watchedProvider && watched.size > 0) ||
+              event.payload.providerThreadId === pathlessProvider
             )
               return;
             const path = yield* runSync;
             if (path) {
               yield* watch(path);
               watchedProvider = event.payload.providerThreadId;
+              pathlessProvider = null;
+            } else if (
+              syncedPathlessCache.get(threadId)?.providerThreadId === event.payload.providerThreadId
+            ) {
+              pathlessProvider = event.payload.providerThreadId;
             }
           }),
         ),
@@ -1406,8 +1428,32 @@ const make = Effect.gen(function* () {
           return;
         }
       }
+      const pathlessCached = syncedPathlessCache.get(threadId);
+      if (pathlessCached) {
+        const [nowMs, activeProviderId] = yield* Effect.all([
+          Clock.currentTimeMillis,
+          orchestrator.getThreadRecords(threadId, [], {}).pipe(
+            Effect.map((records) => records.thread.activeProviderThreadId),
+            Effect.orElseSucceed(() => null),
+          ),
+        ]);
+        if (
+          activeProviderId === pathlessCached.providerThreadId &&
+          nowMs - pathlessCached.syncedAtMs < PATHLESS_SYNC_COOLDOWN_MS
+        ) {
+          pathlessProvider = activeProviderId;
+          return;
+        }
+      }
       const nativePath = yield* runSync;
-      if (nativePath) yield* watch(nativePath);
+      if (nativePath) {
+        yield* watch(nativePath);
+      } else {
+        const syncedPathless = syncedPathlessCache.get(threadId);
+        if (syncedPathless) {
+          pathlessProvider = syncedPathless.providerThreadId;
+        }
+      }
     });
     yield* follow.pipe(
       Effect.catch((cause) =>

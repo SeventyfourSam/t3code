@@ -1334,3 +1334,85 @@ it.effect(
       expect(openCount).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
 );
+
+it.effect(
+  "followBoundThread caches pathless ACP syncs during cooldown and avoids post-turn re-syncs",
+  () =>
+    Effect.gen(function* () {
+      const source = candidate(CODEX_MODEL_SELECTION, "pathless-session-1");
+      const threadId = importId(source);
+      let openCount = 0;
+      const firstOpenDone = yield* Deferred.make<void>();
+      const secondOpenDone = yield* Deferred.make<void>();
+      const adapter = {
+        openSession: () =>
+          Effect.sync(() => {
+            openCount += 1;
+            return {
+              readThreadSnapshot: ({
+                providerThread,
+              }: {
+                providerThread: OrchestrationV2ProviderThread;
+              }) =>
+                Effect.succeed({
+                  providerThread,
+                  messages: source.thread.messages.map((m, index) => ({
+                    ...m,
+                    threadId,
+                    id: MessageId.make(`pathless-item-${index}`),
+                    createdAt: now,
+                    updatedAt: now,
+                    runId: null,
+                    nodeId: null,
+                    streaming: false,
+                    attachments: [],
+                    createdBy: m.role === "user" ? "user" : "agent",
+                    creationSource: "provider",
+                  })),
+                }).pipe(
+                  Effect.tap(() =>
+                    openCount === 1
+                      ? Deferred.succeed(firstOpenDone, undefined)
+                      : Deferred.succeed(secondOpenDone, undefined),
+                  ),
+                ),
+            };
+          }),
+      } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+
+      const importer = yield* makeImporter([source], Effect.void, () => Effect.succeed(adapter));
+      yield* importer.run;
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* importer.followBoundThread(threadId);
+          yield* Deferred.await(firstOpenDone);
+          yield* Effect.yieldNow;
+          expect(openCount).toBe(1);
+        }),
+      );
+
+      // Re-subscribing within the 5-minute cooldown must not cold-start again.
+      yield* TestClock.adjust("2 minutes");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* importer.followBoundThread(threadId);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("5 seconds");
+          yield* Effect.yieldNow;
+          expect(openCount).toBe(1);
+        }),
+      );
+
+      // After the 5-minute cooldown expires, re-subscribing may sync once more.
+      yield* TestClock.adjust("4 minutes");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* importer.followBoundThread(threadId);
+          yield* Deferred.await(secondOpenDone);
+          yield* Effect.yieldNow;
+          expect(openCount).toBe(2);
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
+);
