@@ -1554,22 +1554,37 @@ export default function FilePreviewPanel({
   const fileTranslationEntry = fileTranslationKey
     ? fileTranslationState?.entries.find((entry) => entry.id === fileTranslationKey)
     : undefined;
-  const [fileTranslationPreferredByPath, setFileTranslationPreferredByPath] = useState<
-    Readonly<Record<string, boolean>>
-  >({});
+  const [fileTranslationPreferredContentsByKey, setFileTranslationPreferredContentsByKey] =
+    useState<Readonly<Record<string, string>>>({});
+  const fileTranslationPreferenceKey =
+    relativePath !== null ? `${threadRef.threadId}\0${relativePath}` : null;
+  const fileTranslationMatchesSource = Boolean(
+    fileTranslationEntry &&
+    file.data !== null &&
+    !file.data.truncated &&
+    fileTranslationEntry.original === file.data.contents,
+  );
   const showFileTranslationPreferred =
-    relativePath !== null && fileTranslationPreferredByPath[relativePath] === true;
-  const fileTranslationReadyText = fileTranslationEntry?.text;
+    fileTranslationPreferenceKey !== null &&
+    file.data !== null &&
+    !file.data.truncated &&
+    fileTranslationPreferredContentsByKey[fileTranslationPreferenceKey] === file.data.contents;
+  const fileTranslationReadyText = fileTranslationMatchesSource
+    ? fileTranslationEntry?.text
+    : undefined;
   const showingFileTranslation = Boolean(
     showFileTranslationPreferred && fileTranslationReadyText !== undefined,
   );
   const isFileTranslating = Boolean(
+    fileTranslationMatchesSource &&
     fileTranslationEntry &&
     (fileTranslationEntry.status === "queued" ||
       fileTranslationEntry.status === "working" ||
       fileTranslationEntry.status === "retrying"),
   );
-  const isFileTranslationRetrying = fileTranslationEntry?.status === "retrying";
+  const isFileTranslationRetrying = Boolean(
+    fileTranslationMatchesSource && fileTranslationEntry?.status === "retrying",
+  );
   const canTranslateFile = Boolean(
     attachment === undefined &&
     relativePath !== null &&
@@ -1581,7 +1596,7 @@ export default function FilePreviewPanel({
     !isDocument &&
     fileTranslationState?.available === true,
   );
-  const lastAutoRetranslateRef = useRef<string | null>(null);
+  const lastInvalidatedFileTranslationRef = useRef<string | null>(null);
   const triggerFileTranslate = useEffectEvent((path: string, content: string) => {
     void controlFileTranslation({
       environmentId,
@@ -1600,26 +1615,19 @@ export default function FilePreviewPanel({
       },
     });
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto re-translates previously translated files when their source contents change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deletes cached file translations when source contents change or become truncated
   useEffect(() => {
-    if (
-      !relativePath ||
-      attachment !== undefined ||
-      !file.data ||
-      file.data.truncated ||
-      !fileTranslationEntry
-    ) {
+    if (!relativePath || attachment !== undefined || !file.data || !fileTranslationEntry) {
+      lastInvalidatedFileTranslationRef.current = null;
       return;
     }
-    if (
-      fileTranslationEntry.original !== file.data.contents &&
-      fileTranslationEntry.status !== "queued" &&
-      fileTranslationEntry.status !== "working"
-    ) {
-      const key = `${threadRef.threadId}\0${relativePath}\0${file.data.contents}`;
-      if (lastAutoRetranslateRef.current === key) return;
-      lastAutoRetranslateRef.current = key;
-      triggerFileTranslate(relativePath, file.data.contents);
+    if (file.data.truncated || fileTranslationEntry.original !== file.data.contents) {
+      const key = `${threadRef.threadId}\0${relativePath}\0${fileTranslationEntry.original}`;
+      if (lastInvalidatedFileTranslationRef.current === key) return;
+      lastInvalidatedFileTranslationRef.current = key;
+      triggerFileRemove(relativePath);
+    } else {
+      lastInvalidatedFileTranslationRef.current = null;
     }
   }, [attachment, file.data, fileTranslationEntry, relativePath, threadRef.threadId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up cached file translations when the source file disappears
@@ -1785,22 +1793,24 @@ export default function FilePreviewPanel({
               }
               pressed={showingFileTranslation || isFileTranslating}
               onPress={() => {
+                if (!fileTranslationPreferenceKey) return;
                 if (showingFileTranslation) {
-                  setFileTranslationPreferredByPath((current) => ({
-                    ...current,
-                    [relativePath]: false,
-                  }));
+                  setFileTranslationPreferredContentsByKey((current) => {
+                    if (!(fileTranslationPreferenceKey in current)) return current;
+                    const next = { ...current };
+                    delete next[fileTranslationPreferenceKey];
+                    return next;
+                  });
                   return;
                 }
-                setFileTranslationPreferredByPath((current) => ({
+                setFileTranslationPreferredContentsByKey((current) => ({
                   ...current,
-                  [relativePath]: true,
+                  [fileTranslationPreferenceKey]: file.data!.contents,
                 }));
                 if (
-                  !fileTranslationEntry ||
-                  fileTranslationEntry.original !== file.data!.contents ||
-                  fileTranslationEntry.status === "failed" ||
-                  fileTranslationEntry.status === "cancelled"
+                  !fileTranslationMatchesSource ||
+                  fileTranslationEntry?.status === "failed" ||
+                  fileTranslationEntry?.status === "cancelled"
                 ) {
                   triggerFileTranslate(relativePath, file.data!.contents);
                 }
