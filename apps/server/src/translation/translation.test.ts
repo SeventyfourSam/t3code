@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TranslationStore } from "./TranslationStore.ts";
 import {
+  extractHtmlTextSpans,
   extractSvgTextSpans,
   maskTranslationSource,
   needsReadTranslation,
@@ -567,6 +568,59 @@ describe("translation endpoint", () => {
         '  <text x="10" y="20">  输入 &amp; 输出 &lt;主&gt;  <tspan dy="16">100%</tspan><tspan dy="16">渲染循环</tspan></text>',
         '  <foreignObject x="0" y="50" width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml"><span>用户请求</span></div></foreignObject>',
         "</svg>",
+      ].join("\n"),
+    );
+  });
+
+  it("extracts and replaces HTML text nodes while skipping scripts, styles, code, and base64 images", () => {
+    const html = [
+      "<!doctype html>",
+      '<html><head><meta charset="utf-8">',
+      "<style>.row > .wide { color: red; }</style>",
+      "<script>if (a < b && c > d) { console.log('Keep English'); }</script>",
+      "</head><body>",
+      "  <!-- HTML comment -->",
+      '  <img src="data:image/png;base64,iVBORw0KGgo=">',
+      "  <h2>Shore &amp; Collision</h2>",
+      "  <p><b>Original.</b> Red = gameplay boundary in <code>Docs/Terrain3D.md</code>.</p>",
+      "  <p>在 UE 5.8 中使用 Nanite</p>",
+      '  <svg><path d="M0 0"/><text>Legend Label</text></svg>',
+      "</body></html>",
+    ].join("\n");
+
+    const spans = extractHtmlTextSpans(html);
+    expect(spans.map((span) => span.text)).toEqual([
+      "Shore & Collision",
+      "Original.",
+      "Red = gameplay boundary in",
+      "Legend Label",
+    ]);
+
+    const translated = replaceSvgTextSpans(
+      html,
+      spans,
+      new Map([
+        ["Shore & Collision", "水岸与碰撞"],
+        ["Original.", "原版。"],
+        ["Red = gameplay boundary in", "红色 = 玩法边界，见"],
+        ["Legend Label", "图例标签"],
+      ]),
+    );
+
+    expect(translated).toBe(
+      [
+        "<!doctype html>",
+        '<html><head><meta charset="utf-8">',
+        "<style>.row > .wide { color: red; }</style>",
+        "<script>if (a < b && c > d) { console.log('Keep English'); }</script>",
+        "</head><body>",
+        "  <!-- HTML comment -->",
+        '  <img src="data:image/png;base64,iVBORw0KGgo=">',
+        "  <h2>水岸与碰撞</h2>",
+        "  <p><b>原版。</b> 红色 = 玩法边界，见 <code>Docs/Terrain3D.md</code>.</p>",
+        "  <p>在 UE 5.8 中使用 Nanite</p>",
+        '  <svg><path d="M0 0"/><text>图例标签</text></svg>',
+        "</body></html>",
       ].join("\n"),
     );
   });

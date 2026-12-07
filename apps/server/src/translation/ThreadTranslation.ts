@@ -23,6 +23,7 @@ import {
   type UserInputAttachments,
 } from "@t3tools/contracts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -41,6 +42,8 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerConfig from "../config.ts";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import { createAttachmentId, resolveAttachmentPathById } from "../attachmentStore.ts";
 import { hasContextPolicyFile, readContextPolicySync } from "../auxModel/ContextPolicy.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -61,6 +64,7 @@ import {
   sourceHash,
   summarize,
   translate,
+  translateHtml,
   translateSvg,
   TranslationRequestError,
   isTranslationRequestError,
@@ -282,6 +286,38 @@ function observeUserInputRequest(
   });
 }
 
+function observeHtmlRender(
+  db: TranslationStore,
+  threadId: ThreadId,
+  item: OrchestrationV2TurnItem,
+  shouldTranslate: boolean,
+) {
+  if (
+    item.type !== "dynamic_tool" ||
+    item.status !== "completed" ||
+    item.threadId !== threadId ||
+    item.parentItemId !== null
+  )
+    return;
+  const htmlRender = htmlRenderFromToolItem(item);
+  if (htmlRender === undefined) return;
+  const payload = JSON.stringify({
+    kind: "html_render",
+    originalAttachmentId: htmlRender.attachmentId,
+    originalTitle: htmlRender.title,
+  });
+  db.observe({
+    thread: threadId,
+    id: item.id,
+    role: "assistant",
+    original: htmlRender.title,
+    hash: sourceHash(payload),
+    payload,
+    at: (item.startedAt ?? item.updatedAt).epochMilliseconds,
+    translate: shouldTranslate,
+  });
+}
+
 export class ThreadTranslation extends Context.Service<
   ThreadTranslation,
   {
@@ -357,6 +393,7 @@ function encodeRequest(request: DeliveryRequest) {
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const settings = yield* ServerSettings.ServerSettingsService;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -772,13 +809,33 @@ const make = Effect.gen(function* () {
       deliveryRequest.value.answers !== undefined
         ? yield* readUserInputContext(threadId, deliveryRequest.value.requestId)
         : undefined;
+    const structuredJob = parseThreadTranslationPayload(job.payload);
+    const htmlRenderSource =
+      job.role === "assistant" && structuredJob?.kind === "html_render"
+        ? yield* Effect.gen(function* () {
+            const attachmentPath = resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: structuredJob.originalAttachmentId,
+            });
+            if (!attachmentPath) return undefined;
+            return yield* fileSystem
+              .readFileString(attachmentPath)
+              .pipe(Effect.orElseSucceed(() => undefined));
+          })
+        : undefined;
     // @effect-diagnostics-next-line abortControllerInEffect:off -- A cancellation RPC can abort a job in another fiber.
     const controller = new AbortController();
     const key = jobKey(job.thread, job.id);
     active.set(key, controller);
     yield* notify(threadId);
     const result = yield* Effect.tryPromise({
-      try: async (signal): Promise<{ readonly text: string; readonly payload?: string }> => {
+      try: async (
+        signal,
+      ): Promise<{
+        readonly text: string;
+        readonly payload?: string;
+        readonly translatedHtml?: string;
+      }> => {
         if (endpoint === undefined)
           throw new TranslationRequestError({
             message: "The translation endpoint is not configured.",
@@ -907,10 +964,40 @@ const make = Effect.gen(function* () {
             }),
           };
         }
+        if (job.role === "assistant" && structured?.kind === "html_render") {
+          if (htmlRenderSource === undefined) {
+            throw new TranslationRequestError({
+              message: "The HTML render attachment could not be read.",
+            });
+          }
+          const translatedHtml = await translateHtml(endpoint, htmlRenderSource, abort);
+          const translatedTitle = needsReadTranslation(structured.originalTitle)
+            ? await translate(
+                endpoint,
+                { source: structured.originalTitle, role: "assistant", history, memory },
+                abort,
+              )
+            : structured.originalTitle;
+          return {
+            text: translatedTitle,
+            ...(translatedHtml !== htmlRenderSource ? { translatedHtml } : {}),
+            payload: encodeJson({
+              kind: "html_render",
+              originalAttachmentId: structured.originalAttachmentId,
+              originalTitle: structured.originalTitle,
+              translatedTitle,
+            }),
+          };
+        }
         if (job.id.startsWith("file:")) {
           if (/\.svg$/i.test(job.id)) {
             return {
               text: await translateSvg(endpoint, job.original, abort),
+            };
+          }
+          if (/\.html?$/i.test(job.id)) {
+            return {
+              text: await translateHtml(endpoint, job.original, abort),
             };
           }
           return {
@@ -943,19 +1030,47 @@ const make = Effect.gen(function* () {
               ? "The translation request timed out."
               : "The translation request could not be completed.",
     }).pipe(Effect.result, Effect.ensuring(Effect.sync(() => active.delete(key))));
-    const now = (yield* DateTime.now).epochMilliseconds;
+    let finishedText = result._tag === "Success" ? result.success.text : null;
+    let finishedPayload = result._tag === "Success" ? result.success.payload : undefined;
     if (
-      db.finish(
-        job,
-        result._tag === "Success" ? result.success.text : null,
-        now,
-        result._tag === "Success" ? result.success.payload : undefined,
-      )
+      result._tag === "Success" &&
+      result.success.translatedHtml !== undefined &&
+      structuredJob?.kind === "html_render"
     ) {
+      const translatedAttachmentId = createAttachmentId(threadId, "html");
+      const targetPath =
+        translatedAttachmentId === null
+          ? null
+          : resolveAttachmentRelativePath({
+              attachmentsDir: config.attachmentsDir,
+              relativePath: `${translatedAttachmentId}.html`,
+            });
+      const written =
+        translatedAttachmentId !== null && targetPath !== null
+          ? yield* fileSystem.writeFileString(targetPath, result.success.translatedHtml).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            )
+          : false;
+      if (written && translatedAttachmentId !== null) {
+        finishedPayload = encodeJson({
+          kind: "html_render",
+          originalAttachmentId: structuredJob.originalAttachmentId,
+          originalTitle: structuredJob.originalTitle,
+          translatedAttachmentId,
+          translatedTitle: result.success.text,
+        });
+      } else {
+        finishedText = null;
+        finishedPayload = undefined;
+      }
+    }
+    const now = (yield* DateTime.now).epochMilliseconds;
+    if (db.finish(job, finishedText, now, finishedPayload)) {
       if (
-        result._tag === "Success" &&
+        finishedText !== null &&
         job.role === "assistant" &&
-        (result.success.text !== job.original || result.success.payload !== undefined)
+        (finishedText !== job.original || finishedPayload !== undefined)
       ) {
         yield* PubSub.publish(remoteChanges, threadId);
       }
@@ -1159,7 +1274,12 @@ const make = Effect.gen(function* () {
     shouldTranslate: boolean,
   ) {
     const translatableItems = items.filter(
-      (item) => item.type === "proposed_plan" || item.type === "user_input_request",
+      (item) =>
+        item.type === "proposed_plan" ||
+        item.type === "user_input_request" ||
+        (item.type === "dynamic_tool" &&
+          item.status === "completed" &&
+          htmlRenderFromToolItem(item) !== undefined),
     );
     const runIds = [
       ...new Set(
@@ -1195,6 +1315,7 @@ const make = Effect.gen(function* () {
       if (item.type === "proposed_plan") observeProposedPlan(db, threadId, item, shouldTranslate);
       else if (item.type === "user_input_request")
         observeUserInputRequest(db, threadId, item, shouldTranslate);
+      else if (item.type === "dynamic_tool") observeHtmlRender(db, threadId, item, shouldTranslate);
     }
   });
 
@@ -1577,7 +1698,13 @@ const make = Effect.gen(function* () {
         const missing = new Set<MessageId>();
         for (const item of items) {
           if (item.threadId !== threadId) continue;
-          if (item.type === "proposed_plan" || item.type === "user_input_request") {
+          if (
+            item.type === "proposed_plan" ||
+            item.type === "user_input_request" ||
+            (item.type === "dynamic_tool" &&
+              item.status === "completed" &&
+              htmlRenderFromToolItem(item) !== undefined)
+          ) {
             translatableItems.push(item);
             if (item.type === "user_input_request") {
               ids.add(runtimeRequestAnswerTranslationId(item.requestId));

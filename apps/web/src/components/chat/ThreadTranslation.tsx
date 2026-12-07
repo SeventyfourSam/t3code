@@ -14,6 +14,7 @@ import {
   type TranslatedUserInputAnswerValue,
 } from "@t3tools/contracts";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { T, useGT } from "gt-react";
 import { LanguagesIcon } from "lucide-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -238,6 +239,80 @@ export function useTranslatedUserInputQuestions(
     </SharedTooltipTrigger>
   ) : null;
   return { questions: displayedQuestions, action };
+}
+
+export function useTranslatedHtmlRender(
+  target: ThreadTarget | null,
+  itemId: TurnItemId | undefined,
+  htmlRender: HtmlRenderReference,
+) {
+  const gt = useGT();
+  const [preferTranslation, setPreferTranslation] = useState<boolean | null>(null);
+  const { state } = useThreadTranslation(
+    target && itemId ? target : null,
+    [],
+    itemId ? [itemId] : [],
+  );
+  const entry = itemId ? state?.entries.find((candidate) => candidate.id === itemId) : undefined;
+  const parsed =
+    entry?.status === "ready" ? parseThreadTranslationPayload(entry.payload) : undefined;
+  const translatedAttachmentId =
+    parsed?.kind === "html_render" &&
+    parsed.originalAttachmentId === htmlRender.attachmentId &&
+    parsed.translatedAttachmentId
+      ? parsed.translatedAttachmentId
+      : undefined;
+  const translatedTitle =
+    parsed?.kind === "html_render" && parsed.originalAttachmentId === htmlRender.attachmentId
+      ? (parsed.translatedTitle ?? htmlRender.title)
+      : htmlRender.title;
+  const showTranslated = preferTranslation ?? state?.enabled === true;
+  const activeHtmlRender: HtmlRenderReference =
+    showTranslated && translatedAttachmentId
+      ? {
+          ...htmlRender,
+          attachmentId: translatedAttachmentId,
+          title: translatedTitle,
+        }
+      : htmlRender;
+  const toggleLabel = showTranslated ? gt("Show original") : gt("Show translation");
+  const isTranslating = Boolean(
+    !translatedAttachmentId &&
+    entry &&
+    (entry.status === "queued" ||
+      entry.status === "working" ||
+      entry.status === "retrying" ||
+      entry.status === "failed"),
+  );
+  const isRetrying = entry?.status === "retrying" || entry?.status === "failed";
+  const action = translatedAttachmentId ? (
+    <SharedTooltipTrigger
+      label={toggleLabel}
+      side="left"
+      render={
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="glass"
+          aria-label={toggleLabel}
+          onClick={() => setPreferTranslation(!showTranslated)}
+        />
+      }
+    >
+      <LanguagesIcon className="size-3.5" />
+    </SharedTooltipTrigger>
+  ) : isTranslating ? (
+    <TranslationOrbitBadge
+      retrying={isRetrying}
+      label={isRetrying ? gt("Retrying translation…") : gt("Translating…")}
+    />
+  ) : null;
+  return {
+    htmlRender: activeHtmlRender,
+    action,
+    isTranslating,
+    showingTranslation: Boolean(showTranslated && translatedAttachmentId),
+  };
 }
 
 export function useTranslatedQuestionAnswer(

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, TurnItemId } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   htmlRenderFileName,
@@ -16,7 +16,9 @@ import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
+import { useTranslatedHtmlRender } from "./ThreadTranslation";
 import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
@@ -37,11 +39,18 @@ function rememberContentHeight(attachmentId: string, height: number) {
 export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
+  readonly itemId?: TurnItemId | undefined;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const gt = useGT();
-  const { attachmentId, title } = props.htmlRender;
+  const translation = useTranslatedHtmlRender(
+    props.threadRef ?? null,
+    props.itemId,
+    props.htmlRender,
+  );
+  const activeHtmlRender = translation.htmlRender;
+  const { attachmentId, title } = activeHtmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   const observeBox = (box: HTMLDivElement) => {
     setWidth(box.clientWidth);
@@ -53,7 +62,7 @@ export function HtmlRenderFrame(props: {
   const [contentHeight, setContentHeight] = useState(() =>
     measuredContentHeights.get(attachmentId),
   );
-  const height = htmlRenderFrameHeight(props.htmlRender, width, contentHeight);
+  const height = htmlRenderFrameHeight(activeHtmlRender, width, contentHeight);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -62,14 +71,22 @@ export function HtmlRenderFrame(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  // The frame keeps the first URL it loads, so later mints do not reload the page.
-  const [loaded, setLoaded] = useState<{ src: string; expiresAt: number } | null>(null);
-  const assetUrl = useLongLivedAssetUrl(loaded === null ? props.environmentId : null, resource);
-  if (loaded === null && assetUrl._tag === "Success") {
-    setLoaded({ src: assetUrl.url, expiresAt: assetUrl.expiresAt });
+  // The frame keeps the first URL it loads for an attachment, so later mints do not reload the page.
+  const [loaded, setLoaded] = useState<{
+    attachmentId: string;
+    src: string;
+    expiresAt: number;
+  } | null>(null);
+  const currentLoaded = loaded?.attachmentId === attachmentId ? loaded : null;
+  const assetUrl = useLongLivedAssetUrl(
+    currentLoaded === null ? props.environmentId : null,
+    resource,
+  );
+  if (currentLoaded === null && assetUrl._tag === "Success") {
+    setLoaded({ attachmentId, src: assetUrl.url, expiresAt: assetUrl.expiresAt });
   }
-  const src = loaded?.src ?? null;
-  const failed = loaded === null && assetUrl._tag === "Failure";
+  const src = currentLoaded?.src ?? null;
+  const failed = currentLoaded === null && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
   const { onFullscreenChange } = props;
@@ -88,6 +105,7 @@ export function HtmlRenderFrame(props: {
       {src !== null ? (
         <>
           <HtmlRenderDocument
+            key={attachmentId}
             src={src}
             title={title}
             threadRef={props.threadRef}
@@ -99,7 +117,13 @@ export function HtmlRenderFrame(props: {
             }}
             onFullscreenChange={onFullscreenChange}
           />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+          <div
+            className={cn(
+              "absolute end-2 top-2 flex items-center gap-1 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100",
+              translation.isTranslating ? "opacity-100" : "opacity-0",
+            )}
+          >
+            {translation.action}
             <SharedTooltipTrigger
               render={
                 <Button
@@ -108,7 +132,8 @@ export function HtmlRenderFrame(props: {
                   variant="glass"
                   onClick={async () => {
                     const url =
-                      loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+                      currentLoaded !== null &&
+                      currentLoaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
                         ? src
                         : await refresh().catch(() => null);
                     if (url !== null) setExpandedSrc(url);
@@ -134,7 +159,7 @@ export function HtmlRenderFrame(props: {
           {expandedSrc !== null ? (
             <HtmlRenderDialog
               src={expandedSrc}
-              htmlRender={props.htmlRender}
+              htmlRender={activeHtmlRender}
               threadRef={props.threadRef}
               onClose={() => setExpandedSrc(null)}
             />

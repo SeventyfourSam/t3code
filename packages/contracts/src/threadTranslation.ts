@@ -38,6 +38,13 @@ export type ThreadTranslationPayload =
       readonly translated?: Readonly<Record<string, TranslatedUserInputAnswerValue>>;
       readonly feedbackOriginal?: string;
       readonly feedbackTranslated?: string;
+    }
+  | {
+      readonly kind: "html_render";
+      readonly originalAttachmentId: string;
+      readonly originalTitle: string;
+      readonly translatedAttachmentId?: string;
+      readonly translatedTitle?: string;
     };
 
 export function parseThreadTranslationPayload(
@@ -47,7 +54,11 @@ export function parseThreadTranslationPayload(
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || !("kind" in parsed)) return undefined;
-    if (parsed.kind === "user_input_questions" || parsed.kind === "user_input_answers") {
+    if (
+      parsed.kind === "user_input_questions" ||
+      parsed.kind === "user_input_answers" ||
+      parsed.kind === "html_render"
+    ) {
       return parsed as ThreadTranslationPayload;
     }
     return undefined;
