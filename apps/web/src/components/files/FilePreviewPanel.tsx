@@ -1558,11 +1558,18 @@ export default function FilePreviewPanel({
     useState<Readonly<Record<string, string>>>({});
   const fileTranslationPreferenceKey =
     relativePath !== null ? `${threadRef.threadId}\0${relativePath}` : null;
+  const fileTranslationMismatchesSource = Boolean(
+    fileTranslationEntry &&
+    file.data !== null &&
+    (file.data.truncated ||
+      (fileTranslationEntry.original !== undefined &&
+        fileTranslationEntry.original !== file.data.contents)),
+  );
   const fileTranslationMatchesSource = Boolean(
     fileTranslationEntry &&
     file.data !== null &&
     !file.data.truncated &&
-    fileTranslationEntry.original === file.data.contents,
+    !fileTranslationMismatchesSource,
   );
   const showFileTranslationPreferred =
     fileTranslationPreferenceKey !== null &&
@@ -1621,15 +1628,22 @@ export default function FilePreviewPanel({
       lastInvalidatedFileTranslationRef.current = null;
       return;
     }
-    if (file.data.truncated || fileTranslationEntry.original !== file.data.contents) {
-      const key = `${threadRef.threadId}\0${relativePath}\0${fileTranslationEntry.original}`;
+    if (fileTranslationMismatchesSource) {
+      const key = `${threadRef.threadId}\0${relativePath}\0${fileTranslationEntry.original ?? ""}`;
       if (lastInvalidatedFileTranslationRef.current === key) return;
       lastInvalidatedFileTranslationRef.current = key;
       triggerFileRemove(relativePath);
     } else {
       lastInvalidatedFileTranslationRef.current = null;
     }
-  }, [attachment, file.data, fileTranslationEntry, relativePath, threadRef.threadId]);
+  }, [
+    attachment,
+    file.data,
+    fileTranslationEntry,
+    fileTranslationMismatchesSource,
+    relativePath,
+    threadRef.threadId,
+  ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up cached file translations when the source file disappears
   useEffect(() => {
     if (!relativePath || attachment !== undefined || !file.readError || !fileTranslationEntry) {

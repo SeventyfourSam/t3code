@@ -435,7 +435,9 @@ export class TranslationStore {
       delivery: job.delivery,
       revision: job.revision,
       ...(job.status !== "cancelled" &&
-      (job.command !== null || (job.text !== null && job.text !== job.original))
+      (job.command !== null ||
+        job.view_id.startsWith("file:") ||
+        (job.text !== null && job.text !== job.original))
         ? { original: job.original }
         : {}),
       ...(job.text !== null && job.text !== job.original ? { text: job.text } : {}),

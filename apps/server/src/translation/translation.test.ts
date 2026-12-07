@@ -483,6 +483,13 @@ describe("translation endpoint", () => {
       });
 
       expect(db.readIds("thread")).toEqual([]);
+      expect(db.entries("thread", ["file:Docs/Terrain3D.md"])).toEqual([
+        expect.objectContaining({
+          id: "file:Docs/Terrain3D.md",
+          status: "queued",
+          original: "# Terrain v1",
+        }),
+      ]);
       const job = db.next(false);
       expect(job).toMatchObject({ id: "file:Docs/Terrain3D.md", status: "queued" });
       expect(db.setWorking(job!)).toBe(true);
