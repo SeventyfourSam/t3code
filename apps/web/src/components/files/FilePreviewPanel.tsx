@@ -57,6 +57,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
+import * as Base64 from "effect/encoding/Base64";
 import * as Schema from "effect/Schema";
 import {
   lazy,
@@ -205,6 +206,7 @@ function WorkspaceImagePreview(props: {
   readonly workspaceRoot: string;
   readonly alt: string;
   readonly workspaceMutationId: string | null;
+  readonly translatedSvg?: string | null;
 }) {
   const resource = workspaceAssetResource({
     kind:
@@ -222,15 +224,20 @@ function WorkspaceImagePreview(props: {
       ? ""
       : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}workspace-revision=${encodeURIComponent(props.workspaceMutationId)}`;
   const imageUrl = assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
+  const translatedImageUrl =
+    props.translatedSvg !== null && props.translatedSvg !== undefined
+      ? `data:image/svg+xml;base64,${Base64.encode(new TextEncoder().encode(props.translatedSvg))}`
+      : null;
+  const displayImageUrl = translatedImageUrl ?? imageUrl;
   const actionsSource: MediaActionSource = {
     kind: "image",
     name: props.alt,
-    src: imageUrl,
+    src: displayImageUrl,
     reference: mediaFileReference(props.absolutePath, props.workspaceRoot),
     asset: { environmentId: props.environmentId, resource },
   };
 
-  if (assetUrl._tag === "Failure") {
+  if (translatedImageUrl === null && assetUrl._tag === "Failure") {
     return (
       <MediaActions source={actionsSource}>
         <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs leading-relaxed text-destructive">
@@ -240,10 +247,10 @@ function WorkspaceImagePreview(props: {
     );
   }
 
-  return assetUrl._tag === "Success" && imageUrl !== null ? (
+  return displayImageUrl !== null ? (
     <MediaActions source={actionsSource}>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <PreviewImage key={imageUrl} src={imageUrl} name={props.alt} />
+        <PreviewImage key={displayImageUrl} src={displayImageUrl} name={props.alt} />
       </div>
     </MediaActions>
   ) : (
@@ -1317,6 +1324,7 @@ export default function FilePreviewPanel({
   const isVideo = relativePath !== null && isWorkspaceVideoPreviewPath(relativePath);
   const isAudio = relativePath !== null && !isVideo && isWorkspaceAudioPreviewPath(relativePath);
   const isImage = relativePath !== null && !isVideo && isWorkspaceImagePreviewPath(relativePath);
+  const isSvg = isImage && relativePath !== null && /\.svg$/i.test(relativePath);
   const isMedia = isImage || isVideo || isAudio;
   const isPdf = relativePath !== null && isPdfPreviewFile(relativePath);
   const isDocument =
@@ -1598,7 +1606,7 @@ export default function FilePreviewPanel({
     file.data !== null &&
     !file.data.truncated &&
     !isFolder &&
-    !isMedia &&
+    (!isMedia || isSvg) &&
     !isPdf &&
     !isDocument &&
     fileTranslationState?.available === true,
@@ -1657,8 +1665,8 @@ export default function FilePreviewPanel({
     canReadFiles &&
       attachment === undefined &&
       relativePath !== null &&
-      // Skip mutation reads for media and documents; folders still detect conversion to files.
-      (isFolder || (!isMedia && !isPdf && !isDocument)) &&
+      // Skip mutation reads for media and documents; folders and SVGs still refresh text contents.
+      (isFolder || isSvg || (!isMedia && !isPdf && !isDocument)) &&
       !selectedFilePending
       ? revisionedQuery(
           getProjectFileQueryAtom(environmentId, cwd, relativePath),
@@ -1957,6 +1965,11 @@ export default function FilePreviewPanel({
               workspaceRoot={cwd}
               alt={relativePath}
               workspaceMutationId={workspaceMutationId}
+              translatedSvg={
+                isSvg && showingFileTranslation && fileTranslationReadyText !== undefined
+                  ? fileTranslationReadyText
+                  : null
+              }
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview

@@ -61,6 +61,7 @@ import {
   sourceHash,
   summarize,
   translate,
+  translateSvg,
   TranslationRequestError,
   isTranslationRequestError,
   type TranslationEndpoint,
@@ -907,6 +908,11 @@ const make = Effect.gen(function* () {
           };
         }
         if (job.id.startsWith("file:")) {
+          if (/\.svg$/i.test(job.id)) {
+            return {
+              text: await translateSvg(endpoint, job.original, abort),
+            };
+          }
           return {
             text: await translate(
               endpoint,

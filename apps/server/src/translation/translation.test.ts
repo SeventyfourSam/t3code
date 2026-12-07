@@ -6,9 +6,11 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TranslationStore } from "./TranslationStore.ts";
 import {
+  extractSvgTextSpans,
   maskTranslationSource,
   needsReadTranslation,
   readTranslationEvents,
+  replaceSvgTextSpans,
   restoreTranslation,
 } from "./translate.ts";
 
@@ -522,5 +524,50 @@ describe("translation endpoint", () => {
     } finally {
       db.close();
     }
+  });
+
+  it("extracts and replaces only translatable SVG text nodes while preserving markup, styles, and entities", () => {
+    const svg = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">',
+      "  <!-- Comment: Do not translate -->",
+      "  <style>.label { font-family: sans-serif; }</style>",
+      "  <title>Architecture Diagram</title>",
+      '  <path d="M0 0 L100 100" data-note="a > b"/>',
+      '  <text x="10" y="20">  Input &amp; Output  <tspan dy="16">100%</tspan><tspan dy="16">Render Loop</tspan></text>',
+      '  <foreignObject x="0" y="50" width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml"><span>User Request</span></div></foreignObject>',
+      "</svg>",
+    ].join("\n");
+
+    const spans = extractSvgTextSpans(svg);
+    expect(spans.map((span) => span.text)).toEqual([
+      "Architecture Diagram",
+      "Input & Output",
+      "Render Loop",
+      "User Request",
+    ]);
+
+    const translated = replaceSvgTextSpans(
+      svg,
+      spans,
+      new Map([
+        ["Architecture Diagram", "架构图"],
+        ["Input & Output", "输入 & 输出 <主>"],
+        ["Render Loop", "渲染循环"],
+        ["User Request", "用户请求"],
+      ]),
+    );
+
+    expect(translated).toBe(
+      [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">',
+        "  <!-- Comment: Do not translate -->",
+        "  <style>.label { font-family: sans-serif; }</style>",
+        "  <title>架构图</title>",
+        '  <path d="M0 0 L100 100" data-note="a > b"/>',
+        '  <text x="10" y="20">  输入 &amp; 输出 &lt;主&gt;  <tspan dy="16">100%</tspan><tspan dy="16">渲染循环</tspan></text>',
+        '  <foreignObject x="0" y="50" width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml"><span>用户请求</span></div></foreignObject>',
+        "</svg>",
+      ].join("\n"),
+    );
   });
 });
