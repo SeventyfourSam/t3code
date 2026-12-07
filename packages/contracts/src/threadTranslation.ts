@@ -9,6 +9,10 @@ export function approvalFeedbackTranslationId(requestId: string): MessageId {
   return MessageId.make(`approval-feedback:${requestId}`);
 }
 
+export function fileTranslationId(relativePath: string): MessageId {
+  return MessageId.make(`file:${relativePath}`);
+}
+
 export interface TranslatedUserInputOption {
   readonly label: string;
   readonly description: string;
@@ -99,6 +103,15 @@ export const ThreadTranslationControl = Schema.Struct({
     Schema.Struct({ type: Schema.Literal("setEnabled"), enabled: Schema.Boolean }),
     Schema.Struct({ type: Schema.Literal("cancel"), messageId: MessageId }),
     Schema.Struct({ type: Schema.Literal("retry"), id: Schema.String }),
+    Schema.Struct({
+      type: Schema.Literal("translateFile"),
+      path: Schema.String.check(Schema.isNonEmpty()),
+      content: Schema.String,
+    }),
+    Schema.Struct({
+      type: Schema.Literal("removeFile"),
+      path: Schema.String.check(Schema.isNonEmpty()),
+    }),
   ]),
 });
 export type ThreadTranslationControl = typeof ThreadTranslationControl.Type;

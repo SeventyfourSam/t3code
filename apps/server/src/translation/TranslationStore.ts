@@ -89,7 +89,7 @@ export class TranslationStore {
   readIds(thread: string) {
     return this.database
       .prepare(
-        "SELECT id FROM translation_jobs WHERE thread=? AND role='assistant' AND delivery IS NULL",
+        "SELECT id FROM translation_jobs WHERE thread=? AND role='assistant' AND delivery IS NULL AND id NOT LIKE 'file:%'",
       )
       .all(thread)
       .map((row) => String(row.id));
@@ -273,7 +273,7 @@ export class TranslationStore {
       .prepare(`
       SELECT job.* FROM translation_jobs job
       WHERE job.claude_scope=1 AND job.delivery IS NULL AND job.status IN ('queued','retrying')
-        AND COALESCE((SELECT enabled FROM translation_threads t WHERE t.thread=job.thread),1)=1
+        AND (COALESCE((SELECT enabled FROM translation_threads t WHERE t.thread=job.thread),1)=1 OR job.id LIKE 'file:%')
       ORDER BY job.retry_at, job.role='memory', job.id LIKE 'turn-item:%', job.at DESC, job.rowid DESC LIMIT 1
     `)
       .get() as TranslationJob | undefined;
@@ -359,6 +359,7 @@ export class TranslationStore {
       .prepare(`
       SELECT original,text,role FROM translation_jobs
       WHERE thread=? AND claude_scope=1 AND role<>'memory' AND status<>'cancelled'
+      AND id NOT LIKE 'file:%'
       AND (delivery='sent' OR delivery IS NULL)
       AND (at,id)<(?,?) AND (? IS NULL OR (at,id)>(?,?))
       ORDER BY at DESC,id DESC LIMIT ?

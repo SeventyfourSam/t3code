@@ -1,5 +1,6 @@
 import {
   approvalFeedbackTranslationId,
+  fileTranslationId,
   MessageId,
   OrchestrationV2Command,
   OrchestrationV2ThreadLaunchInput,
@@ -905,6 +906,20 @@ const make = Effect.gen(function* () {
             }),
           };
         }
+        if (job.id.startsWith("file:")) {
+          return {
+            text: await translate(
+              endpoint,
+              {
+                source: job.original,
+                role: "assistant",
+                history: [],
+                memory: readTranslationMemory(undefined),
+              },
+              abort,
+            ),
+          };
+        }
         return {
           text: await translate(
             endpoint,
@@ -1406,6 +1421,15 @@ const make = Effect.gen(function* () {
         let indexed = false;
         const snapshot = Effect.gen(function* () {
           const config = yield* serverSettings;
+          const fileOnly = ids.length > 0 && ids.every((id) => id.startsWith("file:"));
+          if (fileOnly) {
+            const available = config.translation !== undefined;
+            return {
+              available,
+              enabled: available,
+              entries: db.entries(input.threadId, ids),
+            };
+          }
           const shell = yield* threadShell(input.threadId);
           const claude =
             shell !== null &&
@@ -1458,7 +1482,11 @@ const make = Effect.gen(function* () {
     action,
   }: ThreadTranslationControl) {
     const { store: db, endpoint } = yield* open();
-    if (action.type !== "cancel") {
+    if (
+      action.type !== "cancel" &&
+      action.type !== "translateFile" &&
+      action.type !== "removeFile"
+    ) {
       const shell = yield* threadShell(threadId);
       if (
         !shell ||
@@ -1475,6 +1503,27 @@ const make = Effect.gen(function* () {
       db.setEnabled(threadId, action.enabled);
       yield* PubSub.publish(remoteChanges, threadId);
       yield* Queue.offer(readWake, undefined);
+    } else if (action.type === "translateFile") {
+      if (!endpoint) return yield* fail("The translation endpoint is not configured.");
+      const id = fileTranslationId(action.path);
+      const now = (yield* DateTime.now).epochMilliseconds;
+      db.observe({
+        thread: threadId,
+        id,
+        role: "assistant",
+        original: action.content,
+        at: now,
+        translate: true,
+      });
+      const existing = db.get(threadId, id);
+      if (existing && existing.status === "failed") {
+        db.retry(threadId, id);
+      }
+      yield* Queue.offer(readWake, undefined);
+    } else if (action.type === "removeFile") {
+      const id = fileTranslationId(action.path);
+      active.get(jobKey(threadId, id))?.abort();
+      db.removeItems(threadId, [id]);
     } else if (action.type === "cancel") {
       const job = db.get(threadId, action.messageId);
       if (!job || !db.cancel(threadId, action.messageId))

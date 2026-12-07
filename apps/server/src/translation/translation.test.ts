@@ -418,4 +418,52 @@ describe("translation endpoint", () => {
     await expect(readTranslationEvents(response("max_tokens", true))).rejects.toThrow("complete");
     await expect(readTranslationEvents(response("end_turn", false))).rejects.toThrow("complete");
   });
+
+  it("queues manual file translations even when thread translation is disabled, isolates context, re-queues on change, and cleans up with the thread", () => {
+    const db = new TranslationStore(":memory:");
+    try {
+      db.setEnabled("thread", false);
+      db.observe({
+        thread: "thread",
+        id: "file:Docs/Terrain3D.md",
+        at: 100,
+        original: "# Terrain v1",
+        role: "assistant",
+        translate: true,
+      });
+
+      expect(db.readIds("thread")).toEqual([]);
+      const job = db.next(false);
+      expect(job).toMatchObject({ id: "file:Docs/Terrain3D.md", status: "queued" });
+      expect(db.setWorking(job!)).toBe(true);
+      expect(db.finish(job!, "# 地形 v1", 101)).toBe(true);
+
+      // File translations must not pollute chat translation context.
+      const msg = submit(db, "prompt", 200);
+      expect(db.context(msg, 8)).toEqual([]);
+
+      // When the file changes, observing the new content re-queues translation automatically.
+      expect(
+        db.observe({
+          thread: "thread",
+          id: "file:Docs/Terrain3D.md",
+          at: 300,
+          original: "# Terrain v2",
+          role: "assistant",
+          translate: true,
+        }),
+      ).toBe(true);
+      expect(db.next(false)).toMatchObject({
+        id: "file:Docs/Terrain3D.md",
+        status: "queued",
+        original: "# Terrain v2",
+      });
+
+      // Thread deletion removes cached file translations.
+      db.removeHistory("thread");
+      expect(db.get("thread", "file:Docs/Terrain3D.md")).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
 });
