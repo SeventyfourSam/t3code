@@ -419,6 +419,56 @@ describe("translation endpoint", () => {
     await expect(readTranslationEvents(response("end_turn", false))).rejects.toThrow("complete");
   });
 
+  it("aborts stalled translation event streams on idle or thinking-only first-text timeout", async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start() {
+        // Never emits chunks or closes.
+      },
+    });
+    const controller1 = new AbortController();
+    await expect(
+      readTranslationEvents(stalled, {
+        controller: controller1,
+        timeouts: { idleTimeoutMs: 60, firstTextTimeoutMs: 500, totalTimeoutMs: 1000 },
+      }),
+    ).rejects.toThrow(/stalled/i);
+    expect(controller1.signal.aborted).toBe(true);
+
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const thinkingOnly = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        const encoder = new TextEncoder();
+        // @effect-diagnostics-next-line globalTimers:off -- Mock SSE emitter timer in unit test.
+        timer = setInterval(() => {
+          try {
+            ctrl.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "." } })}\n\n`,
+              ),
+            );
+          } catch {
+            clearInterval(timer);
+          }
+        }, 20);
+      },
+      cancel() {
+        clearInterval(timer);
+      },
+    });
+    const controller2 = new AbortController();
+    try {
+      await expect(
+        readTranslationEvents(thinkingOnly, {
+          controller: controller2,
+          timeouts: { idleTimeoutMs: 500, firstTextTimeoutMs: 100, totalTimeoutMs: 1000 },
+        }),
+      ).rejects.toThrow(/no text/i);
+      expect(controller2.signal.aborted).toBe(true);
+    } finally {
+      clearInterval(timer);
+    }
+  });
+
   it("queues manual file translations even when thread translation is disabled, isolates context, re-queues on change, and cleans up with the thread", () => {
     const db = new TranslationStore(":memory:");
     try {

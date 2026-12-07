@@ -321,7 +321,7 @@ async function defaultSummarizeWithAux(
       messages: [{ role: "user", content: buildAuxUserPrompt(input) }],
       maxTokens: 128,
       policyOverride: {
-        perRequestTimeoutMs: policy.summaryTimeoutMs,
+        perRequestTimeoutMs: Math.max(2_000, Math.floor(policy.summaryTimeoutMs / 2)),
         totalTimeoutMs: policy.summaryTimeoutMs,
       },
     });

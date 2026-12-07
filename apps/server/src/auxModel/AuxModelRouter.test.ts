@@ -13,6 +13,7 @@ describe("AuxModelRouter & ContextPolicy", () => {
 
   afterEach(async () => {
     for (const s of servers.splice(0)) {
+      s.closeAllConnections?.();
       await new Promise<void>((resolve) => s.close(() => resolve()));
     }
     for (const dir of tempDirs.splice(0)) {
@@ -270,5 +271,189 @@ describe("AuxModelRouter & ContextPolicy", () => {
     expect(result.text).toMatch(/^ok-m\d$/);
     const tried = new Set(mock.seen.map((c) => c.body.model));
     expect(tried.size).toBe(5);
+  });
+
+  it("aborts a stalled SSE stream on idle timeout and rotates to the next model", async () => {
+    const seenModels: string[] = [];
+    let stalledClosed = false;
+    const server = NodeHttp.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw) as { model?: string };
+        const model = parsed.model ?? "";
+        seenModels.push(model);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (seenModels.length === 1) {
+          res.write(`event: message_start\ndata: ${JSON.stringify({ type: "message_start" })}\n\n`);
+          req.on("close", () => {
+            stalledClosed = true;
+          });
+          return;
+        }
+        res.write(
+          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: `ok-from-${model}` } })}\n\n`,
+        );
+        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+        res.end();
+      });
+    });
+    servers.push(server);
+    const port = await new Promise<number>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        resolve(typeof addr === "object" && addr ? addr.port : 0);
+      });
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "decision",
+      messages: [{ role: "user", content: "ping" }],
+      modelsOverride: ["m1", "m2"],
+      policyOverride: {
+        endpoint: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`,
+        apiKey: "test",
+        retryDelayMs: 20,
+        perRequestTimeoutMs: 5000,
+        totalTimeoutMs: 5000,
+        streamIdleTimeoutMs: 80,
+        streamFirstTextTimeoutMs: 500,
+        streamTotalTimeoutMs: 2000,
+      },
+    });
+
+    expect(seenModels.length).toBe(2);
+    expect(seenModels[0]).not.toBe(seenModels[1]);
+    expect(result.model).toBe(seenModels[1]);
+    expect(result.text).toBe(`ok-from-${seenModels[1]}`);
+    expect(stalledClosed).toBe(true);
+  });
+
+  it("aborts a thinking-only SSE stream on first-text timeout and rotates to the next model", async () => {
+    const seenModels: string[] = [];
+    const intervals: Array<ReturnType<typeof setInterval>> = [];
+    const server = NodeHttp.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw) as { model?: string };
+        const model = parsed.model ?? "";
+        seenModels.push(model);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (seenModels.length === 1) {
+          res.flushHeaders();
+          // Keeps sending thinking_delta so idle timeout never fires, but no text_delta ever arrives.
+          // @effect-diagnostics-next-line globalTimers:off -- Mock SSE emitter timer in unit test.
+          const timer = setInterval(() => {
+            if (res.writableEnded || res.destroyed) {
+              clearInterval(timer);
+              return;
+            }
+            res.write(
+              `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "." } })}\n\n`,
+            );
+          }, 25);
+          intervals.push(timer);
+          res.on("close", () => clearInterval(timer));
+          return;
+        }
+        res.write(
+          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: `real-text-${model}` } })}\n\n`,
+        );
+        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+        res.end();
+      });
+    });
+    servers.push(server);
+    const port = await new Promise<number>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        resolve(typeof addr === "object" && addr ? addr.port : 0);
+      });
+    });
+
+    try {
+      const result = await completeAuxText(undefined, {
+        profile: "vision",
+        messages: [{ role: "user", content: "describe" }],
+        modelsOverride: ["think-hang", "fast-ok"],
+        policyOverride: {
+          endpoint: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`,
+          apiKey: "test",
+          retryDelayMs: 20,
+          perRequestTimeoutMs: 5000,
+          totalTimeoutMs: 5000,
+          streamIdleTimeoutMs: 500,
+          streamFirstTextTimeoutMs: 120,
+          streamTotalTimeoutMs: 2000,
+        },
+      });
+
+      expect(seenModels.length).toBe(2);
+      expect(result.model).toBe(seenModels[1]);
+      expect(result.text).toBe(`real-text-${seenModels[1]}`);
+    } finally {
+      for (const timer of intervals) clearInterval(timer);
+    }
+  });
+
+  it("rotates to the next model when the first model emits an SSE error or empty text", async () => {
+    const seenModels: string[] = [];
+    const server = NodeHttp.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => {
+        raw += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw) as { model?: string };
+        const model = parsed.model ?? "";
+        seenModels.push(model);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (seenModels.length === 1) {
+          res.write(
+            `event: error\ndata: ${JSON.stringify({ type: "error", error: { message: "upstream reset" } })}\n\n`,
+          );
+          res.end();
+          return;
+        }
+        if (seenModels.length === 2) {
+          res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+          res.end();
+          return;
+        }
+        res.write(
+          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: `third-ok-${model}` } })}\n\n`,
+        );
+        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+        res.end();
+      });
+    });
+    servers.push(server);
+    const port = await new Promise<number>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        resolve(typeof addr === "object" && addr ? addr.port : 0);
+      });
+    });
+
+    const result = await completeAuxText(undefined, {
+      profile: "decision",
+      messages: [{ role: "user", content: "ping" }],
+      modelsOverride: ["m1", "m2", "m3"],
+      policyOverride: {
+        endpoint: `http://127.0.0.1:${port}/v1/anthropic/v1/messages`,
+        apiKey: "test",
+        retryDelayMs: 20,
+        perRequestTimeoutMs: 5000,
+        totalTimeoutMs: 5000,
+      },
+    });
+
+    expect(seenModels.length).toBe(3);
+    expect(result.text).toBe(`third-ok-${seenModels[2]}`);
   });
 });

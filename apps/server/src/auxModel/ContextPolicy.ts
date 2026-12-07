@@ -11,6 +11,9 @@ export interface AuxModelPolicy {
   readonly retryDelayMs: number;
   readonly perRequestTimeoutMs: number;
   readonly totalTimeoutMs: number;
+  readonly streamIdleTimeoutMs: number;
+  readonly streamFirstTextTimeoutMs: number;
+  readonly streamTotalTimeoutMs: number;
   readonly profiles: {
     readonly decision: ReadonlyArray<string>;
     readonly vision: ReadonlyArray<string>;
@@ -134,6 +137,9 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
     retryDelayMs: 1_000,
     perRequestTimeoutMs: 20_000,
     totalTimeoutMs: 35_000,
+    streamIdleTimeoutMs: 20_000,
+    streamFirstTextTimeoutMs: 25_000,
+    streamTotalTimeoutMs: 120_000,
     profiles: {
       decision: [
         "deepseek-v4.1-flash-1017",
@@ -309,6 +315,21 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
         2000,
       ),
       totalTimeoutMs: asNumber(aux.totalTimeoutMs, def.auxModel.totalTimeoutMs, 5000),
+      streamIdleTimeoutMs: asNumber(
+        aux.streamIdleTimeoutMs,
+        def.auxModel.streamIdleTimeoutMs,
+        1000,
+      ),
+      streamFirstTextTimeoutMs: asNumber(
+        aux.streamFirstTextTimeoutMs,
+        def.auxModel.streamFirstTextTimeoutMs,
+        1000,
+      ),
+      streamTotalTimeoutMs: asNumber(
+        aux.streamTotalTimeoutMs,
+        def.auxModel.streamTotalTimeoutMs,
+        5000,
+      ),
       profiles: {
         decision: asStringArray(profiles.decision, def.auxModel.profiles.decision),
         vision: asStringArray(profiles.vision, def.auxModel.profiles.vision),

@@ -3,8 +3,13 @@ import * as NodeCrypto from "node:crypto";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 
 import * as Schema from "effect/Schema";
-import { isAuxModelError, requestAuxMessages } from "../auxModel/AuxModelRouter.ts";
-import { DEFAULT_CLAUDE_CODE_HEADERS } from "../auxModel/ContextPolicy.ts";
+import {
+  type AuxStreamTimeouts,
+  isAuxModelError,
+  readStreamChunksWithTimeouts,
+  runAuxWithFailover,
+} from "../auxModel/AuxModelRouter.ts";
+import { DEFAULT_CLAUDE_CODE_HEADERS, DEFAULT_CONTEXT_POLICY } from "../auxModel/ContextPolicy.ts";
 
 /** Messages are safe to log without including translated text, credentials, or response bodies. */
 export class TranslationRequestError extends Schema.TaggedError<TranslationRequestError>()(
@@ -21,6 +26,10 @@ export interface TranslationEndpoint {
   readonly maxTokens?: number;
   readonly models?: ReadonlyArray<string>;
   readonly retryDelayMs?: number;
+  readonly perRequestTimeoutMs?: number;
+  readonly streamIdleTimeoutMs?: number;
+  readonly streamFirstTextTimeoutMs?: number;
+  readonly streamTotalTimeoutMs?: number;
   readonly thinkingModels?: ReadonlyArray<string>;
   readonly stateDir?: string;
 }
@@ -217,14 +226,21 @@ async function request(
       message: "The translation API key environment variable is unset.",
     });
   }
-  const parseStreamResult = async (response: Response): Promise<Record<string, unknown>> => {
+  const parseStreamResult = async (
+    response: Response,
+    controller?: AbortController,
+    timeouts?: AuxStreamTimeouts,
+  ): Promise<Record<string, unknown>> => {
     if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
       await response.body?.cancel();
       throw new TranslationRequestError({
         message: "The translation API did not return an event stream.",
       });
     }
-    const output = await readTranslationEvents(response.body);
+    const output = await readTranslationEvents(response.body, {
+      ...(controller ? { controller } : {}),
+      ...(timeouts ? { timeouts } : {}),
+    });
     const result: unknown = JSON.parse(output);
     if (result === null || typeof result !== "object" || Array.isArray(result)) {
       throw new TranslationRequestError({
@@ -235,14 +251,10 @@ async function request(
   };
 
   if (config.models && config.models.length > 0) {
-    let streamFailures = 0;
-    while (true) {
-      if (signal.aborted) {
-        throw new TranslationRequestError({ message: "The translation request was aborted." });
-      }
-      let response: Response;
-      try {
-        const routed = await requestAuxMessages(config.stateDir, {
+    try {
+      const routed = await runAuxWithFailover(
+        config.stateDir,
+        {
           profile: "translation",
           system,
           messages: [{ role: "user", content: JSON.stringify(data) }],
@@ -255,101 +267,108 @@ async function request(
             endpoint: config.endpoint,
             apiKey: apiKey ?? "",
             ...(config.retryDelayMs !== undefined ? { retryDelayMs: config.retryDelayMs } : {}),
+            ...(config.perRequestTimeoutMs !== undefined
+              ? { perRequestTimeoutMs: config.perRequestTimeoutMs }
+              : {}),
+            ...(config.streamIdleTimeoutMs !== undefined
+              ? { streamIdleTimeoutMs: config.streamIdleTimeoutMs }
+              : {}),
+            ...(config.streamFirstTextTimeoutMs !== undefined
+              ? { streamFirstTextTimeoutMs: config.streamFirstTextTimeoutMs }
+              : {}),
+            ...(config.streamTotalTimeoutMs !== undefined
+              ? { streamTotalTimeoutMs: config.streamTotalTimeoutMs }
+              : {}),
             ...(config.thinkingModels !== undefined
               ? { thinkingModels: config.thinkingModels }
               : {}),
           },
-        });
-        response = routed.response;
-      } catch (error) {
-        if (signal.aborted) {
-          throw new TranslationRequestError({
-            message: isAuxModelError(error)
-              ? error.message
-              : error instanceof Error
-                ? error.message
-                : "The translation API request failed.",
-          });
-        }
-        continue;
+        },
+        ({ response, controller, streamTimeouts }) =>
+          parseStreamResult(response, controller, streamTimeouts),
+      );
+      return routed.value;
+    } catch (error) {
+      if (isTranslationRequestError(error)) {
+        throw error;
       }
-      try {
-        return await parseStreamResult(response);
-      } catch (error) {
-        if (signal.aborted) {
-          throw isTranslationRequestError(error)
-            ? error
-            : new TranslationRequestError({
-                message:
-                  error instanceof Error
-                    ? error.message
-                    : "The translation API request was aborted.",
-              });
-        }
-        streamFailures += 1;
-        if (streamFailures >= config.models.length) {
-          streamFailures = 0;
-          const delayMs = Math.max(10, config.retryDelayMs ?? 1_000);
-          await new Promise<void>((resolve, reject) => {
-            if (signal.aborted) {
-              reject(signal.reason ?? new Error("Aborted"));
-              return;
-            }
-            // @effect-diagnostics-next-line globalTimers:off -- Plain async retry backoff outside Effect.
-            const timer = setTimeout(() => {
-              signal.removeEventListener("abort", onAbort);
-              resolve();
-            }, delayMs);
-            const onAbort = () => {
-              clearTimeout(timer);
-              reject(signal.reason ?? new Error("Aborted"));
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-          }).catch(() => {
-            throw new TranslationRequestError({ message: "The translation request was aborted." });
-          });
-        }
-        continue;
-      }
+      throw new TranslationRequestError({
+        message: isAuxModelError(error)
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "The translation API request failed.",
+      });
     }
   }
 
-  // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
-  const response = await fetch(endpoint, {
-    method: "POST",
-    redirect: "error",
-    signal,
-    headers: {
-      ...DEFAULT_CLAUDE_CODE_HEADERS,
-      "x-stainless-retry-count": "0",
-      "x-claude-code-session-id": NodeCrypto.randomUUID(),
-      ...(apiKey ? { "x-api-key": apiKey } : {}),
-    },
-    body: JSON.stringify({
-      model: config.model,
-      max_tokens: config.maxTokens ?? DEFAULT_TRANSLATION_MAX_TOKENS,
-      stream: true,
-      system: [{ type: "text", text: system }],
-      messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(data) }] }],
-    }),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new TranslationRequestError({
-      message: `The translation API returned HTTP ${response.status}.`,
-    });
+  const defaultAux = DEFAULT_CONTEXT_POLICY.auxModel;
+  const connectTimeoutMs = config.perRequestTimeoutMs ?? defaultAux.perRequestTimeoutMs;
+  const streamTimeouts: AuxStreamTimeouts = {
+    idleTimeoutMs: config.streamIdleTimeoutMs ?? defaultAux.streamIdleTimeoutMs,
+    firstTextTimeoutMs: config.streamFirstTextTimeoutMs ?? defaultAux.streamFirstTextTimeoutMs,
+    totalTimeoutMs: config.streamTotalTimeoutMs ?? defaultAux.streamTotalTimeoutMs,
+  };
+  // @effect-diagnostics-next-line abortControllerInEffect:off -- Per-request controller aborts stalled connect/SSE calls.
+  const attemptController = new AbortController();
+  const onOuterAbort = () => attemptController.abort(signal.reason);
+  if (signal.aborted) {
+    throw new TranslationRequestError({ message: "The translation request was aborted." });
   }
-  return await parseStreamResult(response);
+  signal.addEventListener("abort", onOuterAbort, { once: true });
+  // @effect-diagnostics-next-line globalTimers:off -- Plain async connect timeout outside Effect.
+  const connectTimer = setTimeout(() => {
+    attemptController.abort(new DOMException("The translation request timed out.", "TimeoutError"));
+  }, connectTimeoutMs);
+
+  try {
+    // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
+    const response = await fetch(endpoint, {
+      method: "POST",
+      redirect: "error",
+      signal: attemptController.signal,
+      headers: {
+        ...DEFAULT_CLAUDE_CODE_HEADERS,
+        "x-stainless-retry-count": "0",
+        "x-claude-code-session-id": NodeCrypto.randomUUID(),
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model,
+        max_tokens: config.maxTokens ?? DEFAULT_TRANSLATION_MAX_TOKENS,
+        stream: true,
+        system: [{ type: "text", text: system }],
+        messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(data) }] }],
+      }),
+    });
+    clearTimeout(connectTimer);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new TranslationRequestError({
+        message: `The translation API returned HTTP ${response.status}.`,
+      });
+    }
+    return await parseStreamResult(response, attemptController, streamTimeouts);
+  } finally {
+    clearTimeout(connectTimer);
+    signal.removeEventListener("abort", onOuterAbort);
+  }
 }
 
-export async function readTranslationEvents(body: ReadableStream<Uint8Array>) {
-  const reader = body.getReader();
+export async function readTranslationEvents(
+  body: ReadableStream<Uint8Array>,
+  options?: {
+    readonly controller?: AbortController;
+    readonly signal?: AbortSignal;
+    readonly timeouts?: AuxStreamTimeouts;
+  },
+) {
   const decoder = new TextDecoder();
   let buffer = "";
   let output = "";
   let stopReason: string | undefined;
   let completed = false;
-  const readEvent = (line: string) => {
+  const readEvent = (line: string, markTextReceived: () => void) => {
     if (!line.startsWith("data:")) return;
     const data = line.slice(5).trim();
     if (!data || data === "[DONE]") return;
@@ -363,35 +382,52 @@ export async function readTranslationEvents(body: ReadableStream<Uint8Array>) {
         message: "The translation API interrupted the response.",
       });
     if (event.type === "content_block_start" && event.content_block?.type === "text") {
-      output += event.content_block.text ?? "";
+      const text = event.content_block.text ?? "";
+      if (text.length > 0) {
+        output += text;
+        markTextReceived();
+      }
     }
     if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
-      output += event.delta.text ?? "";
+      const text = event.delta.text ?? "";
+      if (text.length > 0) {
+        output += text;
+        markTextReceived();
+      }
     }
     if (event.type === "message_delta") stopReason = event.delta?.stop_reason ?? stopReason;
     if (event.type === "message_stop") completed = true;
   };
   try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        readEvent(buffer + decoder.decode());
-        break;
-      }
-      buffer += decoder.decode(chunk.value, { stream: true });
-      const lines = buffer.split(/\r?\n/u);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) readEvent(line);
-      if (buffer.length + output.length > 4_000_000) {
-        throw new TranslationRequestError({
-          message: "The translation API response is too large.",
-        });
-      }
-      if (completed) break;
+    await readStreamChunksWithTimeouts(body, {
+      ...(options?.controller ? { controller: options.controller } : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.timeouts ? { timeouts: options.timeouts } : {}),
+      label: "The translation API",
+      onChunk: (chunk, markTextReceived) => {
+        buffer += decoder.decode(chunk, { stream: true });
+        const lines = buffer.split(/\r?\n/u);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) readEvent(line, markTextReceived);
+        if (buffer.length + output.length > 4_000_000) {
+          throw new TranslationRequestError({
+            message: "The translation API response is too large.",
+          });
+        }
+        return completed;
+      },
+      onDone: () => {
+        readEvent(buffer + decoder.decode(), () => undefined);
+      },
+    });
+  } catch (error) {
+    if (isTranslationRequestError(error)) {
+      throw error;
     }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    if (isAuxModelError(error)) {
+      throw new TranslationRequestError({ message: error.message });
+    }
+    throw error;
   }
   if (!completed || stopReason !== "end_turn" || !output.trim()) {
     throw new TranslationRequestError({
