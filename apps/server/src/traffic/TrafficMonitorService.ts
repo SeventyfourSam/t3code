@@ -54,6 +54,22 @@ const WHITELISTED_IDLE_REASONS = new Set<TrafficColdStartReason>([
 ]);
 
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
+const DAILY_BUDGET_MIN_RECENT_HOUR_BYTES = 10 * 1024 * 1024;
+const DAILY_BUDGET_MIN_COOLDOWN_MS = 6 * 3_600_000;
+
+export function shouldTriggerDailyBudgetReview(input: {
+  readonly dailyMeteredBytes: number;
+  readonly dailyBudgetBytes: number;
+  readonly recentHourMeteredBytes: number;
+  readonly hourlyBudgetBytes: number;
+}): boolean {
+  if (input.dailyMeteredBytes < input.dailyBudgetBytes) return false;
+  const minRecentHourBytes = Math.min(
+    DAILY_BUDGET_MIN_RECENT_HOUR_BYTES,
+    Math.max(1, Math.floor(input.hourlyBudgetBytes * 0.25)),
+  );
+  return input.recentHourMeteredBytes >= minRecentHourBytes;
+}
 
 const DIAGNOSIS_SYSTEM_PROMPT = `你是 T3 Code 本地流量监控与省流诊断助手。
 请根据提供的本机 Mihomo 代理流量汇总、计费出口（如 USB）消耗、进程/域名排行、以及 T3 内部冷启动记录，判断是否存在真正的异常偷跑或高价值省流优化空间。
@@ -69,9 +85,11 @@ const DIAGNOSIS_SYSTEM_PROMPT = `你是 T3 Code 本地流量监控与省流诊�
 }
 判定原则：
 1. 若属于用户正常主动对话产生的大流量（例如活跃回合期间的 API/图片传输，且无空闲违规冷启动），请将 shouldNotify 设为 false、severity 设为 "info"，避免无意义打扰。
-2. 若发现 T3 空闲期间的异常后台冷启动、死循环、或计费出口被非预期进程/非必要域名显著消耗，请将 shouldNotify 设为 true，severity 设为 "warn" 或 "critical"，并给出 1-3 条具体可执行的中文优化建议。
-3. 提醒：不要建议把 *.googleapis.com 移出计费出口（用户明确保留）。
-4. barkSummary 控制在 45 个汉字以内，精炼直观。`;
+2. 区分“近 1 小时实时增量”与“24 小时历史累计”：若近 1 小时计费流量很低（如 < 10 MB）且近 1 小时空闲违规冷启动为 0，说明高额 24h 累计只是历史旧数据，必须将 shouldNotify 设为 false、severity 设为 "info"。
+3. agy/claude 等进程名可能包含用户在 T3 外部直接运行的独立 CLI；若无近期 T3 空闲违规冷启动（idle=true 且 whitelisted=false），不要将外部 CLI 流量归因于 T3 空闲偷跑。
+4. 若发现近期 T3 空闲期间的异常后台冷启动、死循环、或计费出口正在被非预期进程/非必要域名显著消耗，请将 shouldNotify 设为 true，severity 设为 "warn" 或 "critical"，并给出 1-3 条具体可执行的中文优化建议。
+5. 提醒：不要建议把 *.googleapis.com 移出计费出口（用户明确保留）。
+6. barkSummary 控制在 45 个汉字以内，精炼直观。`;
 
 export interface AuxDiagnosisParsed {
   readonly shouldNotify: boolean;
@@ -304,14 +322,24 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
     };
   };
 
-  const buildDiagnosisPrompt = (triggerReason: string, snapshot: TrafficSnapshot): string => {
+  const buildDiagnosisPrompt = (
+    triggerReason: string,
+    snapshot: TrafficSnapshot,
+    recentHourKpis: {
+      readonly meteredBytes: number;
+      readonly t3IdleBytes: number;
+      readonly idleViolationCount: number;
+    },
+  ): string => {
     const lines = [
       `触发原因: ${triggerReason}`,
       `统计窗口: 最近 ${snapshot.windowHours} 小时`,
       `T3 当前状态: ${snapshot.idleState.isIdle ? "空闲 (0 活跃回合)" : `活跃 (${snapshot.idleState.activeRuns} 个活跃回合)`}`,
-      `计费出口 (${snapshot.policy.meteredProxies.join("/") || "无"}): ${formatBytesCompact(snapshot.kpis.meteredBytes)} (上传 ${formatBytesCompact(snapshot.kpis.meteredUploadBytes)} / 下载 ${formatBytesCompact(snapshot.kpis.meteredDownloadBytes)})`,
+      `近 1 小时实时增量: 计费出口=${formatBytesCompact(recentHourKpis.meteredBytes)}, T3 空闲=${formatBytesCompact(recentHourKpis.t3IdleBytes)}, 空闲违规=${recentHourKpis.idleViolationCount} 次`,
+      `窗口计费出口 (${snapshot.policy.meteredProxies.join("/") || "无"}): ${formatBytesCompact(snapshot.kpis.meteredBytes)} (上传 ${formatBytesCompact(snapshot.kpis.meteredUploadBytes)} / 下载 ${formatBytesCompact(snapshot.kpis.meteredDownloadBytes)})`,
       `分类汇总: T3 活跃=${formatBytesCompact(snapshot.kpis.t3ActiveBytes)}, T3 空闲=${formatBytesCompact(snapshot.kpis.t3IdleBytes)}, 外部计费进程=${formatBytesCompact(snapshot.kpis.externalMeteredBytes)}`,
       `T3 冷启动: 总计 ${snapshot.kpis.coldStartCount} 次，空闲违规 ${snapshot.kpis.idleViolationCount} 次，熔断线程 ${snapshot.trippedThreads.length} 个`,
+      `说明: agy/claude 进程名可能包含用户在 T3 外部直接运行的独立 CLI，仅当存在近期 T3 空闲违规冷启动时才归因于 T3 后台偷跑。`,
       "",
       "Top 域名:",
       ...snapshot.topDomains
@@ -350,7 +378,8 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
   }) {
     const nowMs = yield* Clock.currentTimeMillis;
     const snapshot = buildSnapshotSync(input.windowHours, nowMs);
-    const prompt = buildDiagnosisPrompt(input.triggerReason, snapshot);
+    const recentHourKpis = store.queryWindowKpis(nowMs - 3_600_000, nowMs);
+    const prompt = buildDiagnosisPrompt(input.triggerReason, snapshot, recentHourKpis);
 
     const auxResult = yield* Effect.tryPromise({
       try: async () => {
@@ -550,11 +579,20 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
       return;
     }
 
-    // 3. Metered proxy daily budget check -> review via 58597.
+    // 3. Metered proxy daily budget check -> review via 58597 only when recent traffic is still active.
     const dailyMetered = store.queryRecentMeteredBytes(nowMs - 24 * 3_600_000);
     if (
-      dailyMetered >= policy.dailyBudgetBytes &&
-      canTriggerKind("budget_daily", nowMs, policy.alertCooldownMs * 2)
+      shouldTriggerDailyBudgetReview({
+        dailyMeteredBytes: dailyMetered,
+        dailyBudgetBytes: policy.dailyBudgetBytes,
+        recentHourMeteredBytes: hourlyMetered,
+        hourlyBudgetBytes: policy.hourlyBudgetBytes,
+      }) &&
+      canTriggerKind(
+        "budget_daily",
+        nowMs,
+        Math.max(policy.alertCooldownMs * 6, DAILY_BUDGET_MIN_COOLDOWN_MS),
+      )
     ) {
       yield* runAuxReview({
         kind: "budget_daily",

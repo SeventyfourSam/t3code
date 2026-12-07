@@ -6,7 +6,7 @@ import {
   normalizeProcessName,
 } from "./MihomoTrafficCollector.ts";
 import { TrafficStore } from "./TrafficStore.ts";
-import { parseAuxDiagnosisJson } from "./TrafficMonitorService.ts";
+import { parseAuxDiagnosisJson, shouldTriggerDailyBudgetReview } from "./TrafficMonitorService.ts";
 
 describe("MihomoTrafficCollector", () => {
   it("normalizes process names and identifies T3-related processes", () => {
@@ -245,5 +245,42 @@ describe("parseAuxDiagnosisJson", () => {
     expect(parsed.shouldNotify).toBe(false);
     expect(parsed.title).toBe("fallback title");
     expect(parsed.summary).toBe("fallback summary");
+  });
+});
+
+describe("shouldTriggerDailyBudgetReview", () => {
+  const MB = 1024 * 1024;
+
+  it("suppresses stale 24h daily budget re-alerts when the last hour is quiet", () => {
+    expect(
+      shouldTriggerDailyBudgetReview({
+        dailyMeteredBytes: 1200 * MB,
+        dailyBudgetBytes: 200 * MB,
+        recentHourMeteredBytes: 0.5 * MB,
+        hourlyBudgetBytes: 50 * MB,
+      }),
+    ).toBe(false);
+  });
+
+  it("triggers daily budget review when both 24h budget is exceeded and recent hour is active", () => {
+    expect(
+      shouldTriggerDailyBudgetReview({
+        dailyMeteredBytes: 250 * MB,
+        dailyBudgetBytes: 200 * MB,
+        recentHourMeteredBytes: 12 * MB,
+        hourlyBudgetBytes: 50 * MB,
+      }),
+    ).toBe(true);
+  });
+
+  it("does not trigger when 24h metered bytes are still below daily budget", () => {
+    expect(
+      shouldTriggerDailyBudgetReview({
+        dailyMeteredBytes: 150 * MB,
+        dailyBudgetBytes: 200 * MB,
+        recentHourMeteredBytes: 30 * MB,
+        hourlyBudgetBytes: 50 * MB,
+      }),
+    ).toBe(false);
   });
 });
