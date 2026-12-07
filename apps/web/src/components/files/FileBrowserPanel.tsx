@@ -8,7 +8,7 @@ import type {
 } from "@pierre/trees";
 import type { ContextMenuSource, EnvironmentId, ProjectEntry } from "@t3tools/contracts";
 import { FileTree, useFileTree, useFileTreeSearch, useFileTreeSelector } from "@pierre/trees/react";
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
@@ -24,8 +24,14 @@ import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
 import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh";
+import { resolveAssetUrl } from "~/assets/assetUrls";
 import { useFileContextMenu, type FileContextMenuAction } from "~/fileContextMenu";
 import { readLocalApi } from "~/localApi";
+import { useRemoteOpenResolution } from "~/remoteOpen";
+import { assetEnvironment } from "~/state/assets";
+import { useFilesystemReadAccess } from "~/state/filesystem";
+import { usePreparedConnection } from "~/state/session";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { T3_PIERRE_ICONS } from "~/pierre-icons";
 import {
   PIERRE_TREE_UNSAFE_CSS,
@@ -186,6 +192,14 @@ export default function FileBrowserPanel({
   const { resolvedTheme } = useTheme();
   const composerRef = useComposerHandleContext();
   const fileContextMenu = useFileContextMenu(environmentId);
+  const remoteOpen = useRemoteOpenResolution(environmentId);
+  const isRemoteEnvironment = remoteOpen.isResolved && remoteOpen.state.mode !== "local-exec";
+  const { canReadFiles } = useFilesystemReadAccess(environmentId);
+  const preparedConnection = usePreparedConnection(environmentId);
+  const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+    reportFailure: false,
+    refresh: true,
+  });
   const {
     entries: directoryEntries,
     load,
@@ -245,12 +259,18 @@ export default function FileBrowserPanel({
         isDirectory: item.kind === "directory",
       };
       const fileMenuItems = fileContextMenu.buildItems(fileTarget);
+      const canDownloadFile =
+        item.kind === "file" &&
+        isRemoteEnvironment &&
+        canReadFiles &&
+        preparedConnection._tag === "Some";
       // The app menu owns focus; the tree's outside-click handler would dismiss it before click.
       context.close({ restoreFocus: !pointerIsFresh });
       void settlePromise(async () => {
         const clicked = await api.contextMenu.show(
           [
             ...fileMenuItems,
+            ...(canDownloadFile ? [{ id: "download", label: gt("Download") }] : []),
             { id: "copy-path", label: gt("Copy path") },
             { id: "copy-mention", label: gt("Copy mention") },
             { id: "add-to-chat", label: gt("Add to chat") },
@@ -264,6 +284,55 @@ export default function FileBrowserPanel({
           fileMenuItems.some((entry) => entry.id === clicked) || clicked.startsWith("editor:");
         if (isFileMenuAction) {
           await fileContextMenu.activate(clicked as FileContextMenuAction, fileTarget);
+          return;
+        }
+        if (clicked === "download") {
+          const fileName = relativePath.split(/[\\/]/).at(-1) || relativePath;
+          const httpBaseUrl =
+            preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null;
+          if (httpBaseUrl === null) {
+            toastManager.add({
+              type: "error",
+              title: gt("Could not download {name}", { name: fileName }),
+              description: gt("Reconnect to the environment and try again."),
+            });
+            return;
+          }
+          try {
+            const result = await createAssetUrl({
+              environmentId,
+              input: {
+                resource: {
+                  _tag: "draft-workspace-file",
+                  cwd,
+                  path: joinHostPath(cwd, relativePath),
+                  disposition: "attachment",
+                },
+              },
+            });
+            if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+            const assetUrl = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
+            if (assetUrl === null) {
+              throw new Error(gt("Reconnect to the environment and try again."));
+            }
+            const response = await fetch(assetUrl);
+            if (!response.ok) {
+              throw new Error(gt("The file could not be loaded. Try again."));
+            }
+            // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
+            const downloadUrl = URL.createObjectURL(await response.blob());
+            setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
+            const anchor = document.createElement("a");
+            anchor.href = downloadUrl;
+            anchor.download = fileName;
+            anchor.click();
+          } catch (error) {
+            toastManager.add({
+              type: "error",
+              title: gt("Could not download {name}", { name: fileName }),
+              description: thrownErrorMessage(error, m) ?? gt("Try again."),
+            });
+          }
           return;
         }
         if (clicked === "copy-path" || clicked === "copy-mention") {
