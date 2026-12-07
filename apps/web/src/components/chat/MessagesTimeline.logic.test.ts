@@ -660,7 +660,9 @@ describe("deriveMessagesTimelineRows", () => {
     const [history0, history1, history2, liveUser, , liveAssistant] = fixture.visibleTurnItems;
     if (liveUser?.item.type !== "user_message" || liveAssistant?.item.type !== "assistant_message")
       throw new Error("Expected live fixture items");
-    const compactPrompt = (idleCompaction: "beforeCacheExpires" | "onReturn" | undefined) => ({
+    const compactPrompt = (
+      idleCompaction: "beforeCacheExpires" | "onReturn" | "contextGuardian" | undefined,
+    ) => ({
       ...liveUser,
       item: { ...liveUser.item, text: "/compact", idleCompaction },
     });
@@ -703,6 +705,15 @@ describe("deriveMessagesTimelineRows", () => {
           label: "Compacting before the cache expires…",
         },
         "Auto-compacted before cache expiry",
+      ],
+      [
+        "contextGuardian",
+        {
+          kind: "context-compaction",
+          active: true,
+          label: "Auto-compacting context…",
+        },
+        "Auto-compacted context",
       ],
       ["onReturn", { kind: "working", compacting: true }, "Context compacted before sending"],
       [undefined, { kind: "context-compaction", active: true }, undefined],

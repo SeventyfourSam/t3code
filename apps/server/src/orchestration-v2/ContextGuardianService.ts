@@ -219,6 +219,7 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
       attachments: [],
       createdBy: "agent",
       creationSource: "server",
+      idleCompaction: "contextGuardian",
       dispatchMode: { type: "start_immediately" },
     });
   });

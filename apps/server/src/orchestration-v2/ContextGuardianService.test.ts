@@ -251,7 +251,7 @@ describe("ContextGuardianService", () => {
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const data = makeProjection({ driver: "antigravity", usedTokens: 305_000 });
-      const dispatched: string[] = [];
+      const dispatched: Array<{ text: string; idleCompaction?: string | undefined }> = [];
       const done = yield* Deferred.make<void>();
       const tracer = Tracer.make({
         span(options) {
@@ -278,7 +278,9 @@ describe("ContextGuardianService", () => {
           }),
           dispatch: (cmd) =>
             Effect.sync(() => {
-              if (cmd.type === "message.dispatch") dispatched.push(cmd.text);
+              if (cmd.type === "message.dispatch") {
+                dispatched.push({ text: cmd.text, idleCompaction: cmd.idleCompaction });
+              }
               return { sequence: 1, storedEvents: [] };
             }),
           updateProviderThreadContextTelemetry: () => Effect.void,
@@ -310,7 +312,7 @@ describe("ContextGuardianService", () => {
         yield* Deferred.await(done);
       }).pipe(Effect.provide(deps), Effect.withTracer(tracer));
 
-      expect(dispatched).toEqual(["/compact"]);
+      expect(dispatched).toEqual([{ text: "/compact", idleCompaction: "contextGuardian" }]);
     }),
   );
 
@@ -324,7 +326,7 @@ describe("ContextGuardianService", () => {
           usedTokens: 120_000,
           imageAttachments: 26,
         });
-        const dispatched: string[] = [];
+        const dispatched: Array<{ text: string; idleCompaction?: string | undefined }> = [];
         let evalCalls = 0;
         const done = yield* Deferred.make<void>();
         const tracer = Tracer.make({
@@ -352,7 +354,9 @@ describe("ContextGuardianService", () => {
             }),
             dispatch: (cmd) =>
               Effect.sync(() => {
-                if (cmd.type === "message.dispatch") dispatched.push(cmd.text);
+                if (cmd.type === "message.dispatch") {
+                  dispatched.push({ text: cmd.text, idleCompaction: cmd.idleCompaction });
+                }
                 return { sequence: 1, storedEvents: [] };
               }),
             updateProviderThreadContextTelemetry: () => Effect.void,
@@ -396,7 +400,7 @@ describe("ContextGuardianService", () => {
         }).pipe(Effect.provide(deps), Effect.withTracer(tracer));
 
         expect(evalCalls).toBe(1);
-        expect(dispatched).toEqual(["/compact"]);
+        expect(dispatched).toEqual([{ text: "/compact", idleCompaction: "contextGuardian" }]);
       }),
   );
 });

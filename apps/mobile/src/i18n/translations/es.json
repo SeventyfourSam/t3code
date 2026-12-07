@@ -5722,5 +5722,7 @@
   "3942aca05a4634e0": "{count, plural, one {Se inspeccionó {count} imagen} other {Se inspeccionaron {count} imágenes}}",
   "e3a1f52c4575d208": "{count, plural, one {Se intentó inspeccionar {count} imagen} other {Se intentó inspeccionar {count} imágenes}}",
   "5cf194e68cea0eb2": "{count, plural, one {Se buscaron herramientas de T3 {count} vez} other {Se buscaron herramientas de T3 {count} veces}}",
-  "062ff57ed9ac49bc": "{count, plural, one {Se intentó buscar herramientas de T3 {count} vez} other {Se intentó buscar herramientas de T3 {count} veces}}"
+  "062ff57ed9ac49bc": "{count, plural, one {Se intentó buscar herramientas de T3 {count} vez} other {Se intentó buscar herramientas de T3 {count} veces}}",
+  "e3bc510a547b8c88": "Compactando contexto automáticamente…",
+  "dc2975cb5479f678": "Contexto compactado automáticamente"
 }

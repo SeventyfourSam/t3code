@@ -638,6 +638,7 @@ export function isProviderNativeSubagentThread(
 export const IDLE_COMPACTION_TEXT = "/compact";
 
 interface CompactionMessageFields {
+  readonly id?: string | undefined;
   readonly role: string;
   readonly text: string;
   readonly attachments?: ReadonlyArray<unknown> | undefined;
@@ -724,10 +725,13 @@ export function idleCompactionOf(
 ): OrchestrationV2IdleCompaction | undefined {
   if (!isCompactionCommandMessage(message)) return undefined;
   if (message.idleCompaction !== undefined) return message.idleCompaction;
-  // Servers before `idleCompaction` marked their own as agent-created.
-  return message.createdBy === "agent" && message.creationSource === "server"
-    ? "beforeCacheExpires"
-    : undefined;
+  if (message.createdBy === "agent" && message.creationSource === "server") {
+    if (typeof message.id === "string" && message.id.startsWith("context-guardian:")) {
+      return "contextGuardian";
+    }
+    return "beforeCacheExpires";
+  }
+  return undefined;
 }
 
 export const OrchestrationV2RunStatus = Schema.Literals([
@@ -1619,7 +1623,11 @@ export const OrchestrationV2Notification = Schema.Struct({
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
 /** Why T3 Code compacted a thread on its own, on the `/compact` it sent. */
-export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpires", "onReturn"]);
+export const OrchestrationV2IdleCompaction = Schema.Literals([
+  "beforeCacheExpires",
+  "onReturn",
+  "contextGuardian",
+]);
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
 export const OrchestrationV2RolloverKind = Schema.Literals(["summary_request", "anchor"]);
