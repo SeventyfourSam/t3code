@@ -219,7 +219,6 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
       attachments: [],
       createdBy: "agent",
       creationSource: "server",
-      idleCompaction: "contextGuardian",
       dispatchMode: { type: "start_immediately" },
     });
   });
@@ -354,6 +353,7 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
         providerThread: state.providerThread,
         messages: records.messages,
         turnItems: records.turnItems,
+        runs: records.runs,
       });
 
       // Always publish fresh active image telemetry & hot thresholds (clear advice after a /compact run).
@@ -416,6 +416,7 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
           providerThread: shortState.providerThread,
           messages: afterShort.messages,
           turnItems: afterShort.turnItems,
+          runs: afterShort.runs,
         });
         const underShortPressure =
           shortState.usedTokens >= freshPolicy.context.evaluation.shortIdleMinTokens ||
@@ -452,6 +453,7 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
           providerThread: longState.providerThread,
           messages: afterLong.messages,
           turnItems: afterLong.turnItems,
+          runs: afterLong.runs,
         });
         const underLongPressure =
           longState.usedTokens >= longPolicy.context.evaluation.longIdleMinTokens ||

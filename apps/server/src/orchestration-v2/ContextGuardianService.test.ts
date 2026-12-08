@@ -29,7 +29,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { DEFAULT_CONTEXT_POLICY } from "../auxModel/ContextPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { scanClaudeSessionImages } from "./ActiveImageTracker.ts";
+import { inspectActiveThreadImages, scanClaudeSessionImages } from "./ActiveImageTracker.ts";
 import * as ContextGuardianService from "./ContextGuardianService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -244,6 +244,97 @@ describe("ActiveImageTracker", () => {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("excludes pre-compaction and pre-rollover images on a fresh providerThread", () => {
+    const oldProviderThreadId = ProviderThreadId.make(
+      "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3At1%3Aordinal%3A1",
+    );
+    const newProviderThreadId = ProviderThreadId.make(
+      "provider-thread:provider:claudeAgent:native-thread:pending%3Arun%3Athread%3At1%3Aordinal%3A10",
+    );
+    const oldRunId = RunId.make("run-old");
+    const newRunId = RunId.make("run-new");
+
+    const oldImageMsg = {
+      id: MessageId.make("m-old"),
+      threadId: ThreadId.make("t-1"),
+      runId: oldRunId,
+      nodeId: null,
+      role: "user" as const,
+      text: "earlier image",
+      attachments: [
+        {
+          type: "image" as const,
+          id: "att-1",
+          name: "old.png",
+          mimeType: "image/png",
+          sizeBytes: 1_500_000,
+        },
+      ],
+      streaming: false,
+      createdAt: DateTime.makeUnsafe(NOW_MS - 120 * 60_000),
+      updatedAt: DateTime.makeUnsafe(NOW_MS - 120 * 60_000),
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+    };
+
+    const newImageMsg = {
+      ...oldImageMsg,
+      id: MessageId.make("m-new"),
+      runId: newRunId,
+      text: "fresh image",
+      attachments: [
+        {
+          type: "image" as const,
+          id: "att-2",
+          name: "new.png",
+          mimeType: "image/png",
+          sizeBytes: 250_000,
+        },
+      ],
+      createdAt: DateTime.makeUnsafe(NOW_MS - 5 * 60_000),
+      updatedAt: DateTime.makeUnsafe(NOW_MS - 5 * 60_000),
+    };
+
+    const compactionOnOldCore = {
+      id: "turn-item-compact",
+      type: "compaction" as const,
+      status: "completed" as const,
+      providerThreadId: oldProviderThreadId,
+      completedAt: DateTime.makeUnsafe(NOW_MS - 30 * 60_000),
+      updatedAt: DateTime.makeUnsafe(NOW_MS - 30 * 60_000),
+    } as unknown as OrchestrationV2ThreadProjection["turnItems"][number];
+
+    // After rollover following compaction on the old providerThread, old images are excluded.
+    const afterCompactionRollover = inspectActiveThreadImages({
+      providerThread: {
+        id: newProviderThreadId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+      },
+      messages: [oldImageMsg],
+      turnItems: [compactionOnOldCore],
+      runs: [{ id: oldRunId, providerThreadId: oldProviderThreadId }],
+    });
+    expect(afterCompactionRollover.count).toBe(0);
+    expect(afterCompactionRollover.bytes).toBe(0);
+
+    // Without a compaction item (e.g. provider-switch handoff), runs filter excludes old core images
+    // while keeping images belonging to the current providerThread.
+    const afterHandoff = inspectActiveThreadImages({
+      providerThread: {
+        id: newProviderThreadId,
+        driver: ProviderDriverKind.make("antigravity"),
+      },
+      messages: [oldImageMsg, newImageMsg],
+      turnItems: [],
+      runs: [
+        { id: oldRunId, providerThreadId: oldProviderThreadId },
+        { id: newRunId, providerThreadId: newProviderThreadId },
+      ],
+    });
+    expect(afterHandoff.count).toBe(1);
+    expect(afterHandoff.bytes).toBe(250_000);
+  });
 });
 
 describe("ContextGuardianService", () => {
@@ -312,7 +403,7 @@ describe("ContextGuardianService", () => {
         yield* Deferred.await(done);
       }).pipe(Effect.provide(deps), Effect.withTracer(tracer));
 
-      expect(dispatched).toEqual([{ text: "/compact", idleCompaction: "contextGuardian" }]);
+      expect(dispatched).toEqual([{ text: "/compact", idleCompaction: undefined }]);
     }),
   );
 
@@ -400,7 +491,7 @@ describe("ContextGuardianService", () => {
         }).pipe(Effect.provide(deps), Effect.withTracer(tracer));
 
         expect(evalCalls).toBe(1);
-        expect(dispatched).toEqual([{ text: "/compact", idleCompaction: "contextGuardian" }]);
+        expect(dispatched).toEqual([{ text: "/compact", idleCompaction: undefined }]);
       }),
   );
 });

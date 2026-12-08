@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 
@@ -237,12 +238,17 @@ function extractNativeThreadId(providerThreadId: string): string | null {
  * and falls back to projection attachments/image_view items for other providers.
  */
 export function inspectActiveThreadImages(input: {
-  readonly providerThread: Pick<OrchestrationV2ProviderThread, "id" | "driver">;
+  readonly providerThread: Pick<OrchestrationV2ProviderThread, "id" | "driver"> & {
+    readonly nativeThreadRef?: OrchestrationV2ProviderThread["nativeThreadRef"];
+  };
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly runs?: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "providerThreadId">>;
 }): ActiveImageStats {
   if (input.providerThread.driver === "claudeAgent") {
-    const nativeId = extractNativeThreadId(input.providerThread.id);
+    const nativeId =
+      input.providerThread.nativeThreadRef?.nativeId ??
+      extractNativeThreadId(input.providerThread.id);
     if (nativeId) {
       const scanned = scanClaudeSessionImages(nativeId);
       if (scanned !== null) return scanned;
@@ -251,15 +257,16 @@ export function inspectActiveThreadImages(input: {
 
   let compactedAtMs = 0;
   for (const item of input.turnItems) {
-    if (
-      item.type === "compaction" &&
-      item.status === "completed" &&
-      (item.providerThreadId === undefined || item.providerThreadId === input.providerThread.id)
-    ) {
+    if (item.type === "compaction" && item.status === "completed") {
       const ts = item.completedAt?.epochMilliseconds ?? item.updatedAt.epochMilliseconds;
       if (ts > compactedAtMs) compactedAtMs = ts;
     }
   }
+
+  const runProviderThreadById =
+    input.runs !== undefined
+      ? new Map(input.runs.map((run) => [run.id, run.providerThreadId] as const))
+      : null;
 
   let count = 0;
   let bytes = 0;
@@ -269,6 +276,16 @@ export function inspectActiveThreadImages(input: {
     if (message.role !== "user") continue;
     const ts = message.createdAt.epochMilliseconds;
     if (ts <= compactedAtMs) continue;
+    if (runProviderThreadById !== null && message.runId !== null) {
+      const msgProviderThreadId = runProviderThreadById.get(message.runId);
+      if (
+        msgProviderThreadId !== undefined &&
+        msgProviderThreadId !== null &&
+        msgProviderThreadId !== input.providerThread.id
+      ) {
+        continue;
+      }
+    }
     for (const attachment of message.attachments ?? []) {
       if (attachment.type === "image") {
         count += 1;
