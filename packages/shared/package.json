@@ -568,6 +568,10 @@
       "types": "./src/proposedPlanText.ts",
       "import": "./src/proposedPlanText.ts"
     },
+    "./markdownCjkStrong": {
+      "types": "./src/markdownCjkStrong.ts",
+      "import": "./src/markdownCjkStrong.ts"
+    },
     "./markdownWindowsPaths": {
       "types": "./src/markdownWindowsPaths.ts",
       "import": "./src/markdownWindowsPaths.ts"
