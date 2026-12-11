@@ -532,4 +532,52 @@ describe("live body deduper", () => {
     const first = reply(1, "a");
     expect([first, message(2, "a")].map(makeLiveBodyDeduper())[0]).toBe(first);
   });
+
+  it("strips contextGuardian idleCompaction from wire payloads while preserving upstream values", () => {
+    const userItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> = {
+      ...base,
+      type: "user_message",
+      messageId: MessageId.make("context-guardian:short_idle:t1:r1"),
+      text: "/compact",
+      attachments: [],
+      inputIntent: "turn_start",
+      createdBy: "agent",
+      creationSource: "server",
+      idleCompaction: "contextGuardian",
+    };
+    expect(projectTurnItemForWire(userItem)).not.toHaveProperty("idleCompaction");
+    expect(projectTurnItemForDetail(userItem)).not.toHaveProperty("idleCompaction");
+
+    const beforeExpiryItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> = {
+      ...userItem,
+      idleCompaction: "beforeCacheExpires",
+    };
+    expect(projectTurnItemForWire(beforeExpiryItem)).toMatchObject({
+      idleCompaction: "beforeCacheExpires",
+    });
+
+    const msgEvent: OrchestrationV2DomainEvent = {
+      id: EventId.make("cg-msg"),
+      type: "message.updated",
+      threadId: base.threadId,
+      occurredAt: base.updatedAt,
+      payload: {
+        id: MessageId.make("context-guardian:short_idle:t1:r1"),
+        threadId: base.threadId,
+        runId: null,
+        nodeId: null,
+        role: "user",
+        text: "/compact",
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "server",
+        idleCompaction: "contextGuardian",
+        createdAt: base.updatedAt,
+        updatedAt: base.updatedAt,
+      },
+    };
+    const projectedMsgEvent = projectDomainEventForWire(msgEvent);
+    expect(projectedMsgEvent.payload).not.toHaveProperty("idleCompaction");
+  });
 });

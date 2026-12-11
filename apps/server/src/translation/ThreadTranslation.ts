@@ -1774,7 +1774,9 @@ const make = Effect.gen(function* () {
         value.type === "message.dispatch" &&
         value.guestMessageId === undefined &&
         (value.rolloverKind !== undefined ||
-          (value.idleCompaction !== undefined && value.text.trim() === "/compact") ||
+          ((value.idleCompaction !== undefined ||
+            value.messageId.startsWith("context-guardian:")) &&
+            value.text.trim() === "/compact") ||
           ((value.manualContinuationOfRunId !== undefined ||
             value.usageLimitContinuationOfRunId !== undefined) &&
             !value.text.trim()))
