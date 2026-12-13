@@ -50,15 +50,60 @@ export const sourceHash = (text: string) =>
 
 const placeholder = /⟦T\d+⟧/gu;
 const literals =
-  /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*(?=\r?$)|(?![\s\S]))|`+[^\n`]+`+|<!--[^]*?-->|(?<=\]\()[^\s)]*(?:\([^\s)]*\)[^\s)]*)*|(?:https?:\/\/|file:\/\/)[^\s<>]+|(?:[A-Za-z]:[\\/]|(?:\.{1,2})?[\\/])[^\s<>`]+|\b[\w.-]+(?:[\\/][\w.-]+)+|\b[\w-]+\.(?:tsx?|jsx?|json|md|py|rs|go|yaml|yml|toml|css|sh)\b|(?<![\w-])--?[a-z][\w-]*|(?<![\w$])\$[\w-]+|^ {0,3}(?:#{1,6}|>|[-*+]|\d+[.)])(?=[\t ])|⟦T\d+⟧/gmu;
+  /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*(?=\r?$)|(?![\s\S]))|`+[^\n`]+`+|<!--[^]*?-->|(?<=\]\()[^\s)]*(?:\([^\s)]*\)[^\s)]*)*|(?<bareUrl>(?:https?:\/\/|file:\/\/)[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF“”‘’\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)|(?<barePath>(?:[A-Za-z]:[\\/]|(?:\.{1,2})?[\\/])[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF“”‘’\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+)|\b[\w.-]+(?:[\\/][\w.-]+)+|\b[\w-]+\.(?:tsx?|jsx?|json|md|py|rs|go|yaml|yml|toml|css|sh)\b|(?<![\w-])--?[a-z][\w-]*|(?<![\w$])\$[\w-]+|^ {0,3}(?:#{1,6}|>|[-*+]|\d+[.)])(?=[\t ])|⟦T\d+⟧/gmu;
+const barePathPrefix = /^(?:[A-Za-z]:[\\/]|(?:\.{1,2})?[\\/])/;
+const trailingLiteralPunctuation = /[.,;:!?]/;
+const closingToOpeningBracket: Readonly<Record<string, string>> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+};
+
+function trimBareLiteralLength(value: string): number {
+  let end = value.length;
+  while (end > 0) {
+    const ch = value[end - 1]!;
+    if (trailingLiteralPunctuation.test(ch)) {
+      end -= 1;
+      continue;
+    }
+    const open = closingToOpeningBracket[ch];
+    if (open) {
+      let opens = 0;
+      let closes = 0;
+      for (let i = 0; i < end; i++) {
+        if (value[i] === open) opens += 1;
+        else if (value[i] === ch) closes += 1;
+      }
+      if (closes > opens) {
+        end -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return end;
+}
 
 export function maskTranslationSource(text: string) {
+  const literalSpans: Array<{ start: number; end: number }> = [];
+  for (const match of text.matchAll(literals)) {
+    const raw = match[0];
+    let length = raw.length;
+    if (match.groups?.bareUrl !== undefined) {
+      length = trimBareLiteralLength(raw);
+      const prefixLength = raw.indexOf("://") + 3;
+      if (length <= prefixLength) continue;
+    } else if (match.groups?.barePath !== undefined) {
+      length = trimBareLiteralLength(raw);
+      const prefixLength = barePathPrefix.exec(raw)?.[0].length ?? 0;
+      if (length <= prefixLength) continue;
+    }
+    literalSpans.push({ start: match.index, end: match.index + length });
+  }
   const spans = [
     ...(text.startsWith("Ultrathink:\n") ? [{ start: 0, end: "Ultrathink:".length }] : []),
-    ...Array.from(text.matchAll(literals), (match) => ({
-      start: match.index,
-      end: match.index + match[0].length,
-    })),
+    ...literalSpans,
     ...collectComposerContextReferences(text).map(({ start, end }) => ({ start, end })),
   ].sort((a, b) => a.start - b.start || b.end - a.end);
   const protectedText: string[] = [];

@@ -811,10 +811,12 @@ const make = Effect.gen(function* () {
       provider.appThreadId !== threadId
     )
       return;
-    // Antigravity and ACP Registry threads are T3-native without external CLI session sharing;
-    // avoid spawning 5–10s ACP cold starts on every snapshot/transcript read.
+    // Antigravity, ACP Registry, and T3-native Codex threads do not need background CLI cold starts
+    // to re-read history that T3 itself just executed; keep reconcile only for v1_import sessions.
     if (
-      (provider.driver === "antigravity" || provider.driver === "acpRegistry") &&
+      (provider.driver === "antigravity" ||
+        provider.driver === "acpRegistry" ||
+        provider.driver === "codex") &&
       binding.thread.historyOrigin !== "v1_import"
     )
       return;
@@ -1407,10 +1409,13 @@ const make = Effect.gen(function* () {
             if (
               event.type !== "run.updated" ||
               !["completed", "failed", "cancelled"].includes(event.payload.status) ||
-              (event.payload.providerThreadId === watchedProvider && watched.size > 0) ||
               event.payload.providerThreadId === pathlessProvider
             )
               return;
+            if (event.payload.providerThreadId === watchedProvider && watched.size > 0) {
+              yield* refreshFingerprints;
+              return;
+            }
             const path = yield* runSync;
             if (path) {
               yield* watch(path);

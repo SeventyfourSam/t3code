@@ -397,6 +397,29 @@ describe("translation endpoint", () => {
     expect(() => restoreTranslation(command, "prefix " + command.masked)).toThrow("slash command");
   });
 
+  it("stops bare URLs and local paths before CJK prose, full-width punctuation, and unmatched delimiters", () => {
+    const cjk = maskTranslationSource(
+      "可以参考文档（https://aaronneal.online/docs/m4/），本地也有一份（D:\\projects\\M4）可以参考它多种材质的混合思路，以及如何使用噪声。",
+    );
+    expect(cjk.protectedText).toEqual(["https://aaronneal.online/docs/m4/", "D:\\projects\\M4"]);
+    expect(cjk.masked).toBe(
+      "可以参考文档（⟦T0⟧），本地也有一份（⟦T1⟧）可以参考它多种材质的混合思路，以及如何使用噪声。",
+    );
+
+    const balanced = maskTranslationSource(
+      "See (https://en.wikipedia.org/wiki/Foo_(bar)), and (./src/app/(auth)/page.tsx).",
+    );
+    expect(balanced.protectedText).toEqual([
+      "https://en.wikipedia.org/wiki/Foo_(bar)",
+      "./src/app/(auth)/page.tsx",
+    ]);
+    expect(balanced.masked).toBe("See (⟦T0⟧), and (⟦T1⟧).");
+
+    const tightCjk = maskTranslationSource("看下 /apps/server/src/index.ts的逻辑，或者苹果/香蕉");
+    expect(tightCjk.protectedText).toEqual(["/apps/server/src/index.ts"]);
+    expect(tightCjk.masked).toBe("看下 ⟦T0⟧的逻辑，或者苹果/香蕉");
+  });
+
   it("recognizes a complete event stream and discards a truncated response", async () => {
     const response = (stopReason: string, done: boolean) =>
       new ReadableStream<Uint8Array>({
