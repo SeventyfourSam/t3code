@@ -289,6 +289,7 @@ import {
   OrchestrationV2GetNativeChildWorkError,
   OrchestrationV2GetThreadContextDetailsError,
   OrchestrationV2GetThreadSessionMetricsError,
+  OrchestrationV2SetThreadPendingRolloverError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
   OrchestrationV2DispatchCommandError,
@@ -2325,6 +2326,18 @@ const WsOrchestrationV2GetThreadSessionMetricsRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2SetThreadPendingRolloverRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover,
+  {
+    payload: OrchestrationV2RpcSchemas.setThreadPendingRollover.input,
+    success: OrchestrationV2RpcSchemas.setThreadPendingRollover.output,
+    error: Schema.Union([
+      OrchestrationV2SetThreadPendingRolloverError,
+      EnvironmentAuthorizationError,
+    ]),
+  },
+);
+
 const WsOrchestrationV2GetThreadContextDetailsRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
   {
@@ -2833,6 +2846,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2GetThreadSessionMetricsRpc,
+  WsOrchestrationV2SetThreadPendingRolloverRpc,
   WsOrchestrationV2GetThreadContextDetailsRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,

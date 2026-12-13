@@ -124,6 +124,7 @@ import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ThreadContextDetailsQuery from "./orchestration-v2/ThreadContextDetailsQuery.ts";
+import * as ContextRolloverService from "./orchestration-v2/ContextRolloverService.ts";
 import * as ThreadSessionMetricsQuery from "./orchestration-v2/ThreadSessionMetricsQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -1564,6 +1565,7 @@ export const layerWsRpc = (
       const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
       const threadSessionMetrics = yield* ThreadSessionMetricsQuery.ThreadSessionMetricsQuery;
+      const contextRollover = yield* ContextRolloverService.ContextRolloverService;
       const threadContextDetails = yield* ThreadContextDetailsQuery.ThreadContextDetailsQuery;
       const keybindings = yield* Keybindings.Keybindings;
       const featureFlags = yield* FeatureFlags.FeatureFlags;
@@ -2193,6 +2195,8 @@ export const layerWsRpc = (
           nativeChildWork.getNativeChildWork(input),
         [ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics]: (input) =>
           threadSessionMetrics.getThreadSessionMetrics(input),
+        [ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover]: (input) =>
+          contextRollover.setThreadPendingRollover(input),
         [ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails]: (input) =>
           threadContextDetails.getThreadContextDetails(input),
         [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>

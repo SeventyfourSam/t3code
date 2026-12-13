@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadSessionCoreMetrics,
   ThreadId,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
 import { useGT } from "gt-react";
 import {
@@ -148,6 +149,7 @@ export function SessionDetailsPanel(props: {
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [reanalyzing, setReanalyzing] = useState(false);
+  const [togglingRollover, setTogglingRollover] = useState(false);
 
   const metricsQuery = useEnvironmentQuery(
     props.visible
@@ -168,6 +170,10 @@ export function SessionDetailsPanel(props: {
   );
 
   const runReanalyze = useAtomCommand(orchestrationEnvironment.reanalyzeThreadContextFiles);
+  const runSetPendingRollover = useAtomCommand(orchestrationEnvironment.setThreadPendingRollover);
+  const canToggleRollover = useAtomValue(
+    orchestrationEnvironment.setThreadPendingRollover.permissionAtom(props.environmentId),
+  );
 
   const metrics = metricsQuery.data;
   const contextDetails = contextQuery.data;
@@ -194,6 +200,23 @@ export function SessionDetailsPanel(props: {
   const handleRefreshAll = () => {
     metricsQuery.refresh();
     contextQuery.refresh();
+  };
+
+  const handleToggleRollover = () => {
+    if (!metrics) return;
+    setTogglingRollover(true);
+    void runSetPendingRollover({
+      environmentId: props.environmentId,
+      input: {
+        threadId: props.threadId,
+        pendingRollover: !metrics.pendingRollover,
+      },
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        setTogglingRollover(false);
+        metricsQuery.refresh();
+      });
   };
 
   const handleReanalyze = () => {
@@ -349,10 +372,24 @@ export function SessionDetailsPanel(props: {
             </Badge>
           ) : null}
         </div>
-        <Button size="xs" variant="outline" disabled={isRefreshing} onClick={handleRefreshAll}>
-          <RefreshCwIcon className={cn("size-3", isRefreshing && "animate-spin")} aria-hidden />
-          {gt("Refresh")}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {canToggleRollover &&
+          metrics?.rolloverEnabled &&
+          (metrics.totals.activeCoreCount ?? 0) > 0 ? (
+            <Button
+              size="xs"
+              variant={metrics.pendingRollover ? "secondary" : "outline"}
+              disabled={togglingRollover}
+              onClick={handleToggleRollover}
+            >
+              {metrics.pendingRollover ? gt("Cancel rollover") : gt("Rollover next turn")}
+            </Button>
+          ) : null}
+          <Button size="xs" variant="outline" disabled={isRefreshing} onClick={handleRefreshAll}>
+            <RefreshCwIcon className={cn("size-3", isRefreshing && "animate-spin")} aria-hidden />
+            {gt("Refresh")}
+          </Button>
+        </div>
       </div>
 
       <ScrollArea scrollFade className="min-h-0 flex-1">

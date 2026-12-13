@@ -4235,6 +4235,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   getThreadSessionMetrics: "orchestration.getThreadSessionMetrics",
+  setThreadPendingRollover: "orchestration.setThreadPendingRollover",
   getThreadContextDetails: "orchestration.getThreadContextDetails",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
@@ -4833,6 +4834,29 @@ export const OrchestrationV2GetThreadSessionMetricsResult = Schema.Struct({
 export type OrchestrationV2GetThreadSessionMetricsResult =
   typeof OrchestrationV2GetThreadSessionMetricsResult.Type;
 
+export const OrchestrationV2SetThreadPendingRolloverInput = Schema.Struct({
+  threadId: ThreadId,
+  pendingRollover: Schema.Boolean,
+});
+export type OrchestrationV2SetThreadPendingRolloverInput =
+  typeof OrchestrationV2SetThreadPendingRolloverInput.Type;
+
+export const OrchestrationV2SetThreadPendingRolloverResult = Schema.Struct({
+  threadId: ThreadId,
+  pendingRollover: Schema.Boolean,
+});
+export type OrchestrationV2SetThreadPendingRolloverResult =
+  typeof OrchestrationV2SetThreadPendingRolloverResult.Type;
+
+export class OrchestrationV2SetThreadPendingRolloverError extends Schema.TaggedError<OrchestrationV2SetThreadPendingRolloverError>()(
+  "OrchestrationV2SetThreadPendingRolloverError",
+  {
+    threadId: ThreadId,
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export class OrchestrationV2GetThreadSessionMetricsError extends Schema.TaggedError<OrchestrationV2GetThreadSessionMetricsError>()(
   "OrchestrationV2GetThreadSessionMetricsError",
   {
@@ -5172,6 +5196,10 @@ export const OrchestrationV2RpcSchemas = {
   getThreadSessionMetrics: {
     input: OrchestrationV2GetThreadSessionMetricsInput,
     output: OrchestrationV2GetThreadSessionMetricsResult,
+  },
+  setThreadPendingRollover: {
+    input: OrchestrationV2SetThreadPendingRolloverInput,
+    output: OrchestrationV2SetThreadPendingRolloverResult,
   },
   getThreadContextDetails: {
     input: OrchestrationV2GetThreadContextDetailsInput,

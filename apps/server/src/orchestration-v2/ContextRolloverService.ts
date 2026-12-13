@@ -2,6 +2,7 @@ import {
   CommandId,
   MessageId,
   type OrchestrationV2Run,
+  OrchestrationV2SetThreadPendingRolloverError,
   type ProviderThreadId,
   type RunId,
   type ThreadId,
@@ -42,6 +43,14 @@ export interface ContextRolloverServiceShape {
   }) => Effect.Effect<void>;
   /** Advances rollover stages, arms pendingRollover on compaction, and triggers retention. */
   readonly handleRunTerminal: (threadId: ThreadId, run: OrchestrationV2Run) => Effect.Effect<void>;
+  /** Manually arms or disarms pendingRollover on a thread's active provider core. */
+  readonly setThreadPendingRollover: (input: {
+    readonly threadId: ThreadId;
+    readonly pendingRollover: boolean;
+  }) => Effect.Effect<
+    { readonly threadId: ThreadId; readonly pendingRollover: boolean },
+    OrchestrationV2SetThreadPendingRolloverError
+  >;
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
 }
 
@@ -51,6 +60,8 @@ export class ContextRolloverService extends Context.Reference<ContextRolloverSer
     defaultValue: () => ({
       executeRollover: () => Effect.void,
       handleRunTerminal: () => Effect.void,
+      setThreadPendingRollover: (input) =>
+        Effect.succeed({ threadId: input.threadId, pendingRollover: input.pendingRollover }),
       start: () => Effect.void,
     }),
   },
@@ -384,8 +395,11 @@ const makeLayer = (options?: {
         const activeCore = records.providerThreads.find(
           (pt) => pt.id === records.thread.activeProviderThreadId,
         );
+        // Codex uses encrypted compaction (requiring a 2-stage LLM summary + anchor turn),
+        // so rollover for Codex is opt-in via manual trigger instead of auto-arming on compaction.
         if (
           activeCore &&
+          activeCore.driver !== "codex" &&
           activeCore.pendingRollover !== true &&
           activeCore.nativeHistoryPrunedAt == null &&
           activeCore.status !== "archived" &&
@@ -463,9 +477,66 @@ const makeLayer = (options?: {
         },
       );
 
+      const setThreadPendingRollover: ContextRolloverServiceShape["setThreadPendingRollover"] =
+        Effect.fn("ContextRolloverService.setThreadPendingRollover")(function* (input) {
+          const records = yield* projections
+            .getThreadRecords(input.threadId, ["providerThreads"], {})
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2SetThreadPendingRolloverError({
+                    threadId: input.threadId,
+                    message: "Failed to load thread state for rollover",
+                    cause,
+                  }),
+              ),
+            );
+          if (records.thread.deletedAt !== null) {
+            return yield* new OrchestrationV2SetThreadPendingRolloverError({
+              threadId: input.threadId,
+              message: "Cannot rollover a deleted thread",
+            });
+          }
+          const activeCore = records.providerThreads.find(
+            (pt) => pt.id === records.thread.activeProviderThreadId,
+          );
+          if (
+            !activeCore ||
+            activeCore.nativeHistoryPrunedAt != null ||
+            activeCore.status === "archived" ||
+            activeCore.status === "closed"
+          ) {
+            return yield* new OrchestrationV2SetThreadPendingRolloverError({
+              threadId: input.threadId,
+              message: "No active provider core available for rollover",
+            });
+          }
+          yield* orchestrator
+            .updateProviderThreadRolloverState({
+              threadId: input.threadId,
+              providerThreadId: activeCore.id,
+              pendingRollover: input.pendingRollover,
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2SetThreadPendingRolloverError({
+                    threadId: input.threadId,
+                    message: "Failed to update rollover state",
+                    cause,
+                  }),
+              ),
+            );
+          return {
+            threadId: input.threadId,
+            pendingRollover: input.pendingRollover,
+          };
+        });
+
       return {
         executeRollover,
         handleRunTerminal,
+        setThreadPendingRollover,
         start,
       };
     }),

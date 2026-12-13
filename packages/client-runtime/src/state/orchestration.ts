@@ -91,6 +91,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
       idleTtlMs: 30_000,
     }),
+    setThreadPendingRollover: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:set-thread-pending-rollover",
+      tag: ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover,
+    }),
     threadContextDetails: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-context-details",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
