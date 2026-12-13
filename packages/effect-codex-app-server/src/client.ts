@@ -40,6 +40,7 @@ export class CodexAppServerClient extends Context.Service<
   CodexAppServerClient,
   {
     readonly raw: CodexAppServerClientRaw;
+    readonly pid?: number;
     readonly awaitTermination: Effect.Effect<never, CodexError.CodexAppServerError>;
     readonly request: <M extends CodexRpc.ClientRequestMethod>(
       method: M,
@@ -313,9 +314,13 @@ const makeChildProcessClient = Effect.fn(
   "effect-codex-app-server/CodexAppServerClient.makeChildProcessClient",
 )(function* (handle: ChildProcessSpawner.ChildProcessHandle, options: CodexAppServerClientOptions) {
   const stderrTail = yield* makeStderrTail(handle.stderr);
-  return yield* make(
+  const client = yield* make(
     makeChildStdio(handle, stderrTail.awaitDrained),
     options,
     makeTerminationError(handle, stderrTail.read),
   );
+  return {
+    ...client,
+    pid: Number(handle.pid),
+  };
 });

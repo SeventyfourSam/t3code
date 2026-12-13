@@ -159,6 +159,10 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
+  extractProxyPorts,
+  hasEstablishedUpstreamTcpConnection,
+} from "./processUpstreamConnection.ts";
+import {
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
 } from "@t3tools/provider-core/server/attachmentPrompt";
@@ -8485,6 +8489,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
           backgroundTasksEndWithProcess: true,
+          ...(client.pid === undefined
+            ? {}
+            : {
+                hasActiveUpstreamConnection: hasEstablishedUpstreamTcpConnection({
+                  pid: client.pid,
+                  proxyPorts: extractProxyPorts({
+                    ...process.env,
+                    ...(resolvedRuntime?.environment ?? adapterOptions.environment),
+                  }),
+                }),
+              }),
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
           hasPendingBackgroundWork: Effect.gen(function* () {
             for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {

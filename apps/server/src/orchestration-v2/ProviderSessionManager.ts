@@ -79,6 +79,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+const UPSTREAM_CONNECTION_RECHECK_MS = 30 * 1000;
 // Without native resume, a released session comes back as a summary of the thread, so it stays longer.
 const NO_NATIVE_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
@@ -1682,7 +1683,13 @@ export const layerWithOptions = (
                 ),
               ),
             );
-          if (hasPendingWork) {
+          const hasActiveUpstream =
+            hasPendingWork || probedRuntime.hasActiveUpstreamConnection === undefined
+              ? false
+              : yield* probedRuntime.hasActiveUpstreamConnection.pipe(
+                  Effect.catchCause(() => Effect.succeed(false)),
+                );
+          if (hasPendingWork || hasActiveUpstream) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             if (now - pinnedSinceMs < maxIdlePinMs) {
@@ -1706,9 +1713,13 @@ export const layerWithOptions = (
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
+                ...(hasActiveUpstream ? { reason: "active_upstream_connection" } : {}),
               });
               // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
-              yield* Effect.sleep(Duration.millis(idleTimeoutFor(probedRuntime)));
+              const recheckMs = hasActiveUpstream
+                ? Math.min(idleTimeoutFor(probedRuntime), UPSTREAM_CONNECTION_RECHECK_MS)
+                : idleTimeoutFor(probedRuntime);
+              yield* Effect.sleep(Duration.millis(recheckMs));
               return yield* releaseIfStillIdle(input);
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
@@ -2245,6 +2256,23 @@ export const layerWithOptions = (
               }
               const archive = child === "ready";
               if (input.archiveOnly === true && !archive) return "skipped" as const;
+              if (!archive && entry.runtime.hasActiveUpstreamConnection !== undefined) {
+                const now = yield* Clock.currentTimeMillis;
+                const pinnedForMs = entry.pinnedSinceMs === null ? 0 : now - entry.pinnedSinceMs;
+                if (pinnedForMs < maxIdlePinMs) {
+                  const hasActiveUpstream = yield* entry.runtime.hasActiveUpstreamConnection.pipe(
+                    Effect.catchCause(() => Effect.succeed(false)),
+                  );
+                  if (hasActiveUpstream) {
+                    return {
+                      retryAfterMs: Math.min(
+                        idleTimeoutFor(entry.runtime),
+                        UPSTREAM_CONNECTION_RECHECK_MS,
+                      ),
+                    };
+                  }
+                }
+              }
               // null when skipped, otherwise whether this native thread is the app thread's loaded one.
               const unloadsLoadedThread = yield* Ref.modify(
                 sessions,
