@@ -149,11 +149,6 @@ import {
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
-import * as ThreadContextDetailsQuery from "./orchestration-v2/ThreadContextDetailsQuery.ts";
-import * as ContextRolloverService from "./orchestration-v2/ContextRolloverService.ts";
-import * as ThreadSessionMetricsQuery from "./orchestration-v2/ThreadSessionMetricsQuery.ts";
-import * as Translation from "./translation/ThreadTranslation.ts";
-import * as TrafficMonitorService from "./traffic/TrafficMonitorService.ts";
 import * as WsCustom from "./custom/wsCustom.ts";
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -3199,16 +3194,15 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                             ("creationSource" in command ? command.creationSource : undefined) ??
                             "web",
                         }),
-                        currentSession.scopes.includes(AuthProvidersManageScope),
+                        {
+                          managesProviders:
+                            currentSession.scopes.includes(AuthProvidersManageScope),
+                        },
                       )
                   ).pipe(Effect.provide(intakeContext)),
                 )
                 .pipe(
-                  Effect.tap((result) =>
-                    command.type === "thread.delete"
-                      ? WsCustom.awaitNativeThreadDeletion(command, result)
-                      : Effect.void,
-                  ),
+                  Effect.tap((result) => WsCustom.awaitNativeThreadDeletion(command, result)),
                   Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
@@ -3346,11 +3340,7 @@ const layerWsRpc = (
         const currentSessionId = currentSession.sessionId;
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-        const translation = yield* Translation.ThreadTranslation;
-        const trafficMonitor = yield* TrafficMonitorService.TrafficMonitorService;
-        const threadSessionMetrics = yield* ThreadSessionMetricsQuery.ThreadSessionMetricsQuery;
-        const contextRollover = yield* ContextRolloverService.ContextRolloverService;
-        const threadContextDetails = yield* ThreadContextDetailsQuery.ThreadContextDetailsQuery;
+        const customRpc = yield* WsCustom.makeRemainingCustomRpc(currentSession);
         const intakeContext = yield* Effect.context<
           | ThreadManagementService.ThreadManagementService
           | ThreadLaunchService.ThreadLaunchService
@@ -3618,12 +3608,7 @@ const layerWsRpc = (
         });
 
         const handlers = RemainingWsRpcGroup.of({
-          [WS_METHODS.threadTranslationObserve]: (input) =>
-            translation.observe(
-              input,
-              currentSession.scopes.includes(AuthOrchestrationOperateScope),
-            ),
-          [WS_METHODS.threadTranslationControl]: (input) => translation.control(input),
+          ...customRpc.handlers,
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
           [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
@@ -3647,12 +3632,6 @@ const layerWsRpc = (
             readWorkflowScript({ scriptPath: input.scriptPath }),
           [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
             nativeChildWork.getNativeChildWork(input),
-          [ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics]: (input) =>
-            threadSessionMetrics.getThreadSessionMetrics(input),
-          [ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover]: (input) =>
-            contextRollover.setThreadPendingRollover(input),
-          [ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails]: (input) =>
-            threadContextDetails.getThreadContextDetails(input),
           [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
             threadManagement.getTurnItem(input).pipe(
               Effect.mapError(
@@ -3776,7 +3755,7 @@ const layerWsRpc = (
                 startup
                   .enqueueCommand(
                     Effect.gen(function* () {
-                      const translated = yield* translation.launch(input);
+                      const translated = yield* customRpc.launchTranslation(input);
                       if (translated !== undefined) return translated;
                       const projectCheckStartedAt =
                         input.workspaceStrategy.type === "worktree" &&
@@ -4369,12 +4348,6 @@ const layerWsRpc = (
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
-          [WS_METHODS.serverGetTrafficSnapshot]: (input) => trafficMonitor.getSnapshot(input),
-          [WS_METHODS.serverDiagnoseTraffic]: (input) => trafficMonitor.diagnose(input),
-          [WS_METHODS.serverAcknowledgeTrafficAlerts]: (input) =>
-            trafficMonitor.acknowledgeAlerts(input),
-          [WS_METHODS.serverResetTrafficCircuitBreaker]: (input) =>
-            trafficMonitor.resetCircuitBreaker(input),
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
@@ -4886,38 +4859,35 @@ const layerWsRpc = (
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            WsCustom.removeEmptyScratchOrWorktree(
-              config.baseDir,
-              input.path,
-              taskFolders
-                .removeWorktree({
-                  cwd: input.cwd,
-                  path: input.path,
-                  force: input.force === true,
-                  projectCommands,
-                })
-                .pipe(
-                  Effect.mapError((cause) =>
-                    cause._tag === "TaskFolderError"
-                      ? new GitCommandError({
-                          operation: "TaskFolders.remove",
-                          command: "git worktree remove",
-                          cwd: input.cwd,
-                          detail: cause.detail,
-                        })
-                      : cause,
-                  ),
+            taskFolders
+              .removeWorktree({
+                cwd: input.cwd,
+                path: input.path,
+                force: input.force === true,
+                projectCommands,
+              })
+              .pipe(
+                Effect.mapError((cause) =>
+                  cause._tag === "TaskFolderError"
+                    ? new GitCommandError({
+                        operation: "TaskFolders.remove",
+                        command: "git worktree remove",
+                        cwd: input.cwd,
+                        detail: cause.detail,
+                      })
+                    : cause,
                 ),
-            ).pipe(
-              // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-              // second refresh would queue behind this one and reread an unchanged repository.
-              // Subscribers of the removed checkout learn it is no longer a repository.
-              Effect.tap(() =>
-                vcsStatusBroadcaster
-                  .refreshLocalStatus(input.path)
-                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
+                (fallback) =>
+                  WsCustom.removeEmptyScratchOrWorktree(config.baseDir, input.path, fallback),
+                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
+                // second refresh would queue behind this one and reread an unchanged repository.
+                // Subscribers of the removed checkout learn it is no longer a repository.
+                Effect.tap(() =>
+                  vcsStatusBroadcaster
+                    .refreshLocalStatus(input.path)
+                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
+                ),
               ),
-            ),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? assertCheckoutIdle("GitWorkflowService.createRef", input.cwd)

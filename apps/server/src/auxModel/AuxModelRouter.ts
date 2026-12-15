@@ -16,11 +16,7 @@ export const isAuxModelError = Schema.is(AuxModelError);
 export interface AuxMessageContentBlock {
   readonly type: "text" | "image";
   readonly text?: string;
-  readonly source?: {
-    readonly type: "base64";
-    readonly media_type: string;
-    readonly data: string;
-  };
+  readonly source?: { readonly type: "base64"; readonly media_type: string; readonly data: string };
 }
 
 export interface AuxRequestInput {
@@ -36,7 +32,6 @@ export interface AuxRequestInput {
   readonly sessionId?: string;
   readonly policyOverride?: Partial<AuxModelPolicy>;
   readonly modelsOverride?: ReadonlyArray<string>;
-  /** Rotate through every configured model on any failure until success or abort. */
   readonly rotateUntilSuccess?: boolean;
 }
 
@@ -56,6 +51,7 @@ export interface AuxResponseContext {
 
 const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const MAX_RATE_LIMIT_BACKOFF_MS = 5_000;
+const cursors = new Map<string, number>();
 
 function parseRetryAfterMs(headerValue: string | null): number | null {
   if (!headerValue) return null;
@@ -63,16 +59,9 @@ function parseRetryAfterMs(headerValue: string | null): number | null {
   if (Number.isFinite(seconds) && seconds > 0) {
     return Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.round(seconds * 1_000));
   }
-  const parsedDate = Date.parse(headerValue);
-  if (Number.isFinite(parsedDate)) {
-    const delta = parsedDate - Date.now();
-    if (delta > 0) return Math.min(MAX_RATE_LIMIT_BACKOFF_MS, delta);
-  }
-  return null;
+  const delta = Date.parse(headerValue) - Date.now();
+  return Number.isFinite(delta) && delta > 0 ? Math.min(MAX_RATE_LIMIT_BACKOFF_MS, delta) : null;
 }
-
-// Per-profile round-robin cursor so concurrent requests distribute across independent model buckets.
-const cursors = new Map<string, number>();
 
 function pickOrderedModels(
   profileKey: string,
@@ -80,7 +69,6 @@ function pickOrderedModels(
   fullRotation = false,
 ): ReadonlyArray<string> {
   if (models.length <= 1) return models;
-  // Keep top-tier priority intact on normal pass while spreading concurrent load across the leading tier.
   const spreadWidth = fullRotation ? models.length : Math.min(3, models.length);
   const offset = (cursors.get(profileKey) ?? 0) % spreadWidth;
   cursors.set(profileKey, (offset + 1) % spreadWidth);
@@ -103,18 +91,15 @@ const poolTimeoutError = (attempts: number, lastError: string) =>
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new Error("Aborted"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
+    if (signal?.aborted) return reject(signal.reason ?? new Error("Aborted"));
     const onAbort = () => {
       clearTimeout(timer);
       reject(signal?.reason ?? new Error("Aborted"));
     };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
@@ -139,14 +124,15 @@ function resolvePolicy(
   override?: Partial<AuxModelPolicy>,
 ): AuxModelPolicy {
   const base = readContextPolicySync(stateDir).auxModel;
-  if (!override) return base;
-  return {
-    ...base,
-    ...override,
-    profiles: override.profiles ?? base.profiles,
-    thinkingModels: override.thinkingModels ?? base.thinkingModels,
-    headers: override.headers ? { ...base.headers, ...override.headers } : base.headers,
-  };
+  return override
+    ? {
+        ...base,
+        ...override,
+        profiles: override.profiles ?? base.profiles,
+        thinkingModels: override.thinkingModels ?? base.thinkingModels,
+        headers: override.headers ? { ...base.headers, ...override.headers } : base.headers,
+      }
+    : base;
 }
 
 function computeStreamTimeouts(
@@ -155,13 +141,13 @@ function computeStreamTimeouts(
   remainingMs: number,
   unboundedTotal: boolean,
 ): AuxStreamTimeouts {
-  const clampByPerRequest = override?.perRequestTimeoutMs !== undefined;
+  const clamp = override?.perRequestTimeoutMs !== undefined;
   const baseIdle =
-    clampByPerRequest && override?.streamIdleTimeoutMs === undefined
+    clamp && override?.streamIdleTimeoutMs === undefined
       ? Math.min(policy.streamIdleTimeoutMs, policy.perRequestTimeoutMs)
       : policy.streamIdleTimeoutMs;
-  const baseFirstText =
-    clampByPerRequest && override?.streamFirstTextTimeoutMs === undefined
+  const baseFirst =
+    clamp && override?.streamFirstTextTimeoutMs === undefined
       ? Math.min(policy.streamFirstTextTimeoutMs, policy.perRequestTimeoutMs)
       : policy.streamFirstTextTimeoutMs;
   const totalTimeoutMs = unboundedTotal
@@ -169,7 +155,7 @@ function computeStreamTimeouts(
     : Math.max(1, Math.min(policy.streamTotalTimeoutMs, remainingMs));
   return {
     idleTimeoutMs: Math.max(1, Math.min(baseIdle, totalTimeoutMs)),
-    firstTextTimeoutMs: Math.max(1, Math.min(baseFirstText, totalTimeoutMs)),
+    firstTextTimeoutMs: Math.max(1, Math.min(baseFirst, totalTimeoutMs)),
     totalTimeoutMs,
   };
 }
@@ -220,10 +206,8 @@ export async function readStreamChunksWithTimeouts(
   const markTextReceived = () => {
     if (gotText) return;
     gotText = true;
-    if (firstTextTimer !== undefined) {
-      clearTimeout(firstTextTimer);
-      firstTextTimer = undefined;
-    }
+    clearTimeout(firstTextTimer);
+    firstTextTimer = undefined;
   };
 
   try {
@@ -233,61 +217,51 @@ export async function readStreamChunksWithTimeouts(
     }
     signal?.addEventListener("abort", onSignalAbort, { once: true });
 
-    const timeouts = options.timeouts;
+    const { timeouts } = options;
     if (timeouts && timeouts.totalTimeoutMs > 0) {
-      totalTimer = setTimeout(() => {
-        triggerTimeout(`${label} stream timed out after ${timeouts.totalTimeoutMs}ms.`);
-      }, timeouts.totalTimeoutMs);
+      totalTimer = setTimeout(
+        () => triggerTimeout(`${label} stream timed out after ${timeouts.totalTimeoutMs}ms.`),
+        timeouts.totalTimeoutMs,
+      );
     }
     if (timeouts && timeouts.firstTextTimeoutMs > 0) {
-      firstTextTimer = setTimeout(() => {
-        triggerTimeout(`${label} produced no text within ${timeouts.firstTextTimeoutMs}ms.`);
-      }, timeouts.firstTextTimeoutMs);
+      firstTextTimer = setTimeout(
+        () => triggerTimeout(`${label} produced no text within ${timeouts.firstTextTimeoutMs}ms.`),
+        timeouts.firstTextTimeoutMs,
+      );
     }
 
     while (true) {
       if (timeouts && timeouts.idleTimeoutMs > 0) {
-        idleTimer = setTimeout(() => {
-          triggerTimeout(`${label} stream stalled for ${timeouts.idleTimeoutMs}ms.`);
-        }, timeouts.idleTimeoutMs);
+        idleTimer = setTimeout(
+          () => triggerTimeout(`${label} stream stalled for ${timeouts.idleTimeoutMs}ms.`),
+          timeouts.idleTimeoutMs,
+        );
       }
       const readPromise = reader.read();
       void readPromise.catch(() => undefined);
       const chunk = await Promise.race([readPromise, abortPromise]);
-      if (idleTimer !== undefined) {
-        clearTimeout(idleTimer);
-        idleTimer = undefined;
-      }
-      if (timeoutMessage !== null) {
-        throw new AuxModelError({ message: timeoutMessage });
-      }
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+      if (timeoutMessage !== null) throw new AuxModelError({ message: timeoutMessage });
       if (chunk.done) {
         options.onDone?.();
         break;
       }
-      if (options.onChunk(chunk.value, markTextReceived) === true) {
-        break;
-      }
+      if (options.onChunk(chunk.value, markTextReceived) === true) break;
     }
   } finally {
-    if (idleTimer !== undefined) clearTimeout(idleTimer);
-    if (firstTextTimer !== undefined) clearTimeout(firstTextTimer);
-    if (totalTimer !== undefined) clearTimeout(totalTimer);
+    clearTimeout(idleTimer);
+    clearTimeout(firstTextTimer);
+    clearTimeout(totalTimer);
     signal?.removeEventListener("abort", onSignalAbort);
     await reader.cancel().catch(() => undefined);
     try {
       reader.releaseLock();
-    } catch {
-      // Ignore if lock was already released.
-    }
+    } catch {}
   }
 }
 
-/**
- * Unified multi-model Anthropic Messages failover runner for decision, vision, and translation workloads.
- * Handles connect timeouts, post-200 stream timeouts, stream errors, and 429/5xx by aborting the
- * active attempt and rotating immediately to the next configured model.
- */
 export async function runAuxWithFailover<T>(
   stateDir: string | undefined,
   input: AuxRequestInput,
@@ -326,11 +300,8 @@ export async function runAuxWithFailover<T>(
     for (const model of ordered) {
       const remainingMs = deadline - Date.now();
       const unboundedTotal = rotateUntilSuccess || sawRateLimit || consecutiveRateLimitPasses > 0;
-      if (!unboundedTotal && remainingMs <= 0) {
-        throw poolTimeoutError(attempts, lastError);
-      }
-      const retryCount = attempts;
-      attempts += 1;
+      if (!unboundedTotal && remainingMs <= 0) throw poolTimeoutError(attempts, lastError);
+      const retryCount = attempts++;
       const requestedMax = input.maxTokens ?? 2048;
       const maxTokens = thinkingSet.has(model) ? Math.max(requestedMax, 4096) : requestedMax;
       const perTimeout = unboundedTotal
@@ -340,9 +311,10 @@ export async function runAuxWithFailover<T>(
       const onOuterAbort = () => attemptController.abort(input.signal?.reason);
       throwIfAborted(input.signal);
       input.signal?.addEventListener("abort", onOuterAbort, { once: true });
-      const timeoutHandle = setTimeout(() => {
-        attemptController.abort(new DOMException("The request timed out.", "TimeoutError"));
-      }, perTimeout);
+      const timeoutHandle = setTimeout(
+        () => attemptController.abort(new DOMException("The request timed out.", "TimeoutError")),
+        perTimeout,
+      );
 
       try {
         // oxlint-disable-next-line effecttsgo/global-fetch -- Consumes streaming/non-streaming response bodies with AbortSignal.
@@ -364,7 +336,6 @@ export async function runAuxWithFailover<T>(
             messages: normalizedMessages,
           }),
         });
-
         clearTimeout(timeoutHandle);
 
         if (response.ok) {
@@ -402,11 +373,8 @@ export async function runAuxWithFailover<T>(
         } else if (RETRYABLE_HTTP_STATUS.has(response.status)) {
           anyRetryable = true;
         }
-        // On non-retryable 4xx (e.g. model does not support images), skip this model and try next.
       } catch (error) {
-        if (!attemptController.signal.aborted) {
-          attemptController.abort(error);
-        }
+        if (!attemptController.signal.aborted) attemptController.abort(error);
         throwIfAborted(input.signal);
         anyRetryable = true;
         lastError = `${model}: ${error instanceof Error ? error.message : String(error)}`;
@@ -421,13 +389,11 @@ export async function runAuxWithFailover<T>(
         message: `Aux model pool failed after ${attempts} attempt(s): ${lastError}`,
       });
     }
-
     if (rotateUntilSuccess) {
       deadline = Date.now() + policy.totalTimeoutMs;
       await sleepAbortable(Math.max(10, policy.retryDelayMs), input.signal);
       continue;
     }
-
     if (sawRateLimit) {
       // Retry HTTP 429 rate limits indefinitely until success or explicit AbortSignal cancellation.
       consecutiveRateLimitPasses += 1;
@@ -506,9 +472,7 @@ async function readAnthropicSseText(
         throw new AuxModelError({ message: `Aux model ${model} stream exceeded size limit.` });
       }
     },
-    onDone: () => {
-      consumeLine(buffer + decoder.decode(), () => undefined);
-    },
+    onDone: () => consumeLine(buffer + decoder.decode(), () => undefined),
   });
   return output.trim();
 }
@@ -531,20 +495,22 @@ export async function completeAuxText(
       if (contentType.includes("text/event-stream") && response.body) {
         text = await readAnthropicSseText(response.body, attemptModel, controller, streamTimeouts);
       } else {
-        const jsonTimer = setTimeout(() => {
-          controller.abort(
-            new AuxModelError({
-              message: `Aux model ${attemptModel} response body timed out after ${streamTimeouts.idleTimeoutMs}ms.`,
-            }),
-          );
-        }, streamTimeouts.idleTimeoutMs);
+        const jsonTimer = setTimeout(
+          () =>
+            controller.abort(
+              new AuxModelError({
+                message: `Aux model ${attemptModel} response body timed out after ${streamTimeouts.idleTimeoutMs}ms.`,
+              }),
+            ),
+          streamTimeouts.idleTimeoutMs,
+        );
         try {
           const payload = (await response.json()) as {
             readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
           };
           text = (payload.content ?? [])
-            .filter((block) => block.type === "text" && typeof block.text === "string")
-            .map((block) => block.text ?? "")
+            .filter((b) => b.type === "text" && typeof b.text === "string")
+            .map((b) => b.text ?? "")
             .join("\n")
             .trim();
         } finally {
@@ -578,9 +544,7 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
       if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed as Record<string, unknown>;
       }
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   return null;
 }

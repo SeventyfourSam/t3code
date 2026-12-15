@@ -14,7 +14,11 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
-import { pairedUntilRevoked, plainPairingSubject, sessionDeadline } from "../custom/pairing.ts";
+import {
+  isPersistentPairingClaims,
+  pairedUntilRevoked,
+  sessionDeadline,
+} from "../custom/pairing.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -883,10 +887,7 @@ const make = Effect.gen(function* () {
       }
       // A peer link's session renews while it is used and its token is never
       // reissued, so the session row holds its deadline, not the token.
-      const rowHoldsDeadline =
-        claims.plk === 1 ||
-        (claims.sub === plainPairingSubject &&
-          (claims.method === "browser-session-cookie" || claims.method === "bearer-access-token"));
+      const rowHoldsDeadline = claims.plk === 1 || isPersistentPairingClaims(claims);
 
       const row = yield* authSessions
         .getById({ sessionId: claims.sid })

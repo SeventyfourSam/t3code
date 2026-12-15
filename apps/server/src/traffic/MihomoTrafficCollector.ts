@@ -1,6 +1,5 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mihomo Windows named pipe / Unix socket polling uses node:http socketPath.
+// oxlint-disable effecttsgo/node-builtin-import -- Mihomo Windows named pipe / Unix socket polling uses node:http socketPath and node:path basename.
 import * as NodeHttp from "node:http";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Process name normalization uses basename.
 import * as NodePath from "node:path";
 
 import type { TrafficDeltaEntry } from "./TrafficStore.ts";
@@ -50,40 +49,28 @@ const T3_PROCESS_NAMES = new Set([
 ]);
 
 export function normalizeProcessName(rawProcess?: string, rawPath?: string): string {
-  const candidate = (rawProcess && rawProcess.trim()) || (rawPath && rawPath.trim()) || "";
+  const candidate = rawProcess?.trim() || rawPath?.trim() || "";
   if (!candidate) return "unknown";
-  const base = NodePath.win32.basename(candidate.replace(/\//gu, "\\")).trim();
-  return base || "unknown";
+  return NodePath.win32.basename(candidate.replace(/\//gu, "\\")).trim() || "unknown";
 }
 
 export function isT3RelatedProcess(processName: string): boolean {
   const lower = processName.toLowerCase();
-  if (T3_PROCESS_NAMES.has(lower)) return true;
-  if (lower.startsWith("t3 code")) return true;
-  return false;
+  return T3_PROCESS_NAMES.has(lower) || lower.startsWith("t3 code");
 }
 
 function resolveProxyLabel(
   chains: ReadonlyArray<string> | undefined,
   meteredSet: ReadonlySet<string>,
 ): { readonly proxy: string; readonly isMetered: boolean } {
-  if (!chains || chains.length === 0) {
-    return { proxy: "DIRECT", isMetered: false };
-  }
-  for (const chain of chains) {
-    if (meteredSet.has(chain.toLowerCase())) {
-      return { proxy: chain, isMetered: true };
-    }
-  }
-  const leaf = chains[chains.length - 1] ?? chains[0] ?? "DIRECT";
-  return { proxy: leaf, isMetered: false };
+  if (!chains?.length) return { proxy: "DIRECT", isMetered: false };
+  const metered = chains.find((chain) => meteredSet.has(chain.toLowerCase()));
+  if (metered) return { proxy: metered, isMetered: true };
+  return { proxy: chains.at(-1) ?? chains[0] ?? "DIRECT", isMetered: false };
 }
 
-export function describeMihomoEndpoint(config: MihomoEndpointConfig): string {
-  if (config.url.trim().length > 0) return config.url.trim();
-  if (config.socketPath.trim().length > 0) return config.socketPath.trim();
-  return "unconfigured";
-}
+export const describeMihomoEndpoint = (config: MihomoEndpointConfig): string =>
+  config.url.trim() || config.socketPath.trim() || "unconfigured";
 
 export async function fetchMihomoConnections(
   config: MihomoEndpointConfig,
@@ -91,54 +78,38 @@ export async function fetchMihomoConnections(
 ): Promise<MihomoConnectionsResponse> {
   const urlStr = config.url.trim();
   const socketPath = config.socketPath.trim();
-  if (!urlStr && !socketPath) {
-    throw new Error("Mihomo endpoint is not configured");
-  }
+  if (!urlStr && !socketPath) throw new Error("Mihomo endpoint is not configured");
 
   const headers: Record<string, string> = {};
-  if (config.secret.trim().length > 0) {
-    headers.Authorization = `Bearer ${config.secret.trim()}`;
-  }
+  if (config.secret.trim()) headers.Authorization = `Bearer ${config.secret.trim()}`;
 
   return await new Promise<MihomoConnectionsResponse>((resolve, reject) => {
-    let requestOptions: NodeHttp.RequestOptions;
-    if (urlStr) {
-      const parsed = new URL(urlStr);
-      const basePath = parsed.pathname.replace(/\/+$/u, "");
-      requestOptions = {
-        protocol: parsed.protocol,
-        hostname: parsed.hostname,
-        port: parsed.port || undefined,
-        path: `${basePath}/connections`,
-        method: "GET",
-        headers,
-      };
-    } else {
-      requestOptions = {
-        socketPath,
-        path: "/connections",
-        method: "GET",
-        headers,
-      };
-    }
+    const requestOptions: NodeHttp.RequestOptions = urlStr
+      ? (() => {
+          const parsed = new URL(urlStr);
+          return {
+            protocol: parsed.protocol,
+            hostname: parsed.hostname,
+            port: parsed.port || undefined,
+            path: `${parsed.pathname.replace(/\/+$/u, "")}/connections`,
+            method: "GET",
+            headers,
+          };
+        })()
+      : { socketPath, path: "/connections", method: "GET", headers };
 
     const req = NodeHttp.request(requestOptions, (res) => {
       if ((res.statusCode ?? 500) >= 400) {
         res.resume();
-        reject(new Error(`Mihomo HTTP ${String(res.statusCode ?? "unknown")}`));
-        return;
+        return reject(new Error(`Mihomo HTTP ${String(res.statusCode ?? "unknown")}`));
       }
       const chunks: Array<Buffer> = [];
-      res.on("data", (chunk: Buffer) => {
-        chunks.push(chunk);
-      });
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
         try {
-          const text = Buffer.concat(chunks).toString("utf8");
-          const parsed: unknown = JSON.parse(text);
+          const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
           if (parsed === null || typeof parsed !== "object") {
-            reject(new Error("Invalid Mihomo JSON payload"));
-            return;
+            return reject(new Error("Invalid Mihomo JSON payload"));
           }
           resolve(parsed as MihomoConnectionsResponse);
         } catch (error) {
@@ -148,17 +119,12 @@ export async function fetchMihomoConnections(
       res.on("error", reject);
     });
 
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`Mihomo request timed out after ${timeoutMs}ms`));
-    });
+    req.setTimeout(timeoutMs, () =>
+      req.destroy(new Error(`Mihomo request timed out after ${timeoutMs}ms`)),
+    );
     req.on("error", reject);
     req.end();
   });
-}
-
-interface TrackedConnection {
-  readonly upload: number;
-  readonly download: number;
 }
 
 export interface MihomoPollResult {
@@ -166,12 +132,11 @@ export interface MihomoPollResult {
   readonly deltas: ReadonlyArray<TrafficDeltaEntry>;
 }
 
-/**
- * Computes exact per-connection byte deltas across consecutive Mihomo `/connections` snapshots.
- * The first poll seeds active connection counters without emitting historical totals.
- */
 export class MihomoDeltaTracker {
-  private readonly tracked = new Map<string, TrackedConnection>();
+  private readonly tracked = new Map<
+    string,
+    { readonly upload: number; readonly download: number }
+  >();
   private initialized = false;
 
   ingest(
@@ -183,13 +148,13 @@ export class MihomoDeltaTracker {
     },
   ): MihomoPollResult {
     const connections = response.connections ?? [];
-    const meteredSet = new Set(options.meteredProxies.map((entry) => entry.toLowerCase()));
+    const meteredSet = new Set(options.meteredProxies.map((e) => e.toLowerCase()));
     const minuteMs = Math.floor(options.nowMs / 60_000) * 60_000;
     const seenIds = new Set<string>();
     const deltas: Array<TrafficDeltaEntry> = [];
 
     for (const conn of connections) {
-      if (!conn || typeof conn.id !== "string" || conn.id.length === 0) continue;
+      if (!conn || typeof conn.id !== "string" || !conn.id) continue;
       seenIds.add(conn.id);
       const upload =
         typeof conn.upload === "number" && Number.isFinite(conn.upload) ? conn.upload : 0;
@@ -197,37 +162,22 @@ export class MihomoDeltaTracker {
         typeof conn.download === "number" && Number.isFinite(conn.download) ? conn.download : 0;
       const prev = this.tracked.get(conn.id);
       this.tracked.set(conn.id, { upload, download });
-
-      if (!this.initialized) {
-        continue;
-      }
+      if (!this.initialized) continue;
 
       const deltaUpload = prev ? Math.max(0, upload - prev.upload) : Math.max(0, upload);
       const deltaDownload = prev ? Math.max(0, download - prev.download) : Math.max(0, download);
       const newConnections = prev ? 0 : 1;
-
-      if (deltaUpload === 0 && deltaDownload === 0 && newConnections === 0) {
-        continue;
-      }
+      if (deltaUpload === 0 && deltaDownload === 0 && newConnections === 0) continue;
 
       const processName = normalizeProcessName(conn.metadata?.process, conn.metadata?.processPath);
       const isT3 = isT3RelatedProcess(processName);
       const { proxy, isMetered } = resolveProxyLabel(conn.chains, meteredSet);
-
-      // Record all processes on metered proxies, plus T3-related processes on any proxy.
-      if (!isMetered && !isT3) {
-        continue;
-      }
-
-      const host =
-        (conn.metadata?.host && conn.metadata.host.trim()) ||
-        (conn.metadata?.destinationIP && conn.metadata.destinationIP.trim()) ||
-        "unknown";
+      if (!isMetered && !isT3) continue;
 
       deltas.push({
         minuteMs,
         process: processName,
-        host,
+        host: conn.metadata?.host?.trim() || conn.metadata?.destinationIP?.trim() || "unknown",
         proxy,
         isT3,
         isMetered,
@@ -239,15 +189,9 @@ export class MihomoDeltaTracker {
     }
 
     for (const existingId of this.tracked.keys()) {
-      if (!seenIds.has(existingId)) {
-        this.tracked.delete(existingId);
-      }
+      if (!seenIds.has(existingId)) this.tracked.delete(existingId);
     }
-
     this.initialized = true;
-    return {
-      activeConnections: connections.length,
-      deltas,
-    };
+    return { activeConnections: connections.length, deltas };
   }
 }

@@ -1,11 +1,11 @@
 import {
   EventId,
   type MessageId,
-  type RunId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ProviderThread,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderThread,
+  type RunId,
 } from "@t3tools/contracts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
@@ -15,7 +15,6 @@ import {
   makeRootRunScope,
 } from "../orchestration-v2/CheckpointService.ts";
 
-/** Imports may keep just the first prompt and a tail. Both directions must agree on every match. */
 export function matchImportedMessages<T extends { role: string; text: string }>(
   stored: ReadonlyArray<{ role: string; text: string }>,
   native: ReadonlyArray<T>,
@@ -37,7 +36,18 @@ export function matchImportedMessages<T extends { role: string; text: string }>(
   return positions.map((pos) => native[pos]!);
 }
 
-export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(function* (input: {
+export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(function* ({
+  thread,
+  provider,
+  nativeId,
+  nativeCursor: cursor,
+  runId,
+  userMessageId,
+  ordinal,
+  turn,
+  cwd,
+  idAllocator,
+}: {
   thread: OrchestrationV2AppThread;
   provider: OrchestrationV2ProviderThread;
   nativeId: string;
@@ -49,23 +59,10 @@ export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(
   cwd: string;
   idAllocator: IdAllocator.IdAllocatorV2["Service"];
 }) {
-  const {
-    thread,
-    provider,
-    nativeId,
-    nativeCursor,
-    runId,
-    userMessageId,
-    ordinal,
-    turn,
-    cwd,
-    idAllocator,
-  } = input;
   const threadId = thread.id;
   const first = turn[0]!;
   const events: OrchestrationV2DomainEvent[] = [];
   const at = turn.at(-1)!.updatedAt;
-  const cursor = nativeCursor;
   const providerTurnId = cursor
     ? idAllocator.derive.providerTurn({ driver: provider.driver, nativeTurnId: cursor })
     : null;

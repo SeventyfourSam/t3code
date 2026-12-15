@@ -78,7 +78,6 @@ import {
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import {
-  deleteAntigravityHistory,
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
 } from "../acp/AntigravitySessionFiles.ts";
@@ -95,7 +94,10 @@ import {
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
-import { makeCustomAntigravityQuotaProbe } from "../custom/antigravityQuotaDriver.ts";
+import {
+  deleteAntigravityNativeHistory,
+  makeCustomAntigravityQuotaProbe,
+} from "../custom/antigravityQuotaDriver.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -1110,19 +1112,11 @@ export const AntigravityDriver: ProviderDriver<
             processEnvironment,
             resolveBinary: (binaryPath, env) => installation.resolve(binaryPath, env),
             prepareSpawn,
-            renewSession: Effect.gen(function* () {
-              const processScope = yield* Scope.make();
-              yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
-              yield* authFlow
-                .withProcess(
-                  Scope.close(processScope, Exit.void),
-                  makeDisposableRuntime({}).pipe(
-                    Effect.flatMap((runtime) => runtime.start()),
-                    Effect.asVoid,
-                  ),
-                )
-                .pipe(Effect.provideService(Scope.Scope, processScope));
-            }).pipe(Effect.scoped, Effect.timeout("40 seconds"), Effect.ignore),
+            startDisposableRuntime: makeDisposableRuntime({}).pipe(
+              Effect.flatMap((runtime) => runtime.start()),
+              Effect.asVoid,
+            ),
+            withAuthProcess: authFlow.withProcess,
             fallbackProbe: usage.probe,
             fileSystem,
             path,
@@ -1332,17 +1326,7 @@ export const AntigravityDriver: ProviderDriver<
               ),
             ),
       orchestrationAdapter,
-      deleteNativeHistory: ({ cwd, nativeId }) =>
-        Effect.tryPromise({
-          try: () => deleteAntigravityHistory(profileDirectory, cwd, nativeId),
-          catch: (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER,
-              instanceId,
-              detail: "Could not delete Antigravity session history.",
-              cause,
-            }),
-        }),
+      deleteNativeHistory: deleteAntigravityNativeHistory(DRIVER, instanceId, profileDirectory),
       textGeneration,
       auth: authFlow.controller,
       invalidateCaches: installation.invalidateUpdateCheck,

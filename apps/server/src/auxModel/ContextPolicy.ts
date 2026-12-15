@@ -5,111 +5,6 @@ import * as NodePath from "node:path";
 
 export type AuxModelProfile = "decision" | "vision" | "translation";
 
-export interface AuxModelPolicy {
-  readonly endpoint: string;
-  readonly apiKey: string;
-  readonly retryDelayMs: number;
-  readonly perRequestTimeoutMs: number;
-  readonly totalTimeoutMs: number;
-  readonly streamIdleTimeoutMs: number;
-  readonly streamFirstTextTimeoutMs: number;
-  readonly streamTotalTimeoutMs: number;
-  readonly profiles: {
-    readonly decision: ReadonlyArray<string>;
-    readonly vision: ReadonlyArray<string>;
-    readonly translation: ReadonlyArray<string>;
-  };
-  readonly thinkingModels: ReadonlyArray<string>;
-  readonly headers: Readonly<Record<string, string>>;
-}
-
-export interface ContextEvaluationPolicy {
-  readonly enabled: boolean;
-  readonly minConfidenceAutoCompact: number;
-  readonly cooldownMinutes: number;
-  readonly shortIdleMinutes: number;
-  readonly longIdleMinutes: number;
-  readonly shortIdleMinTokens: number;
-  readonly shortIdleMinImages: number;
-  readonly shortIdleMinImageBytes: number;
-  readonly immediateMinImages: number;
-  readonly immediateMinImageBytes: number;
-  readonly longIdleMinTokens: number;
-  readonly longIdleMinImages: number;
-}
-
-export interface ContextThresholdsPolicy {
-  readonly defaultLimitTokens: number;
-  readonly hardAutoCompactTokens: number;
-  readonly tokenWarn: number;
-  readonly tokenDanger: number;
-  readonly imageCountWarn: number;
-  readonly imageCountDanger: number;
-  readonly imageBytesWarn: number;
-  readonly imageBytesDanger: number;
-  readonly cacheWarn: number;
-  readonly cacheDanger: number;
-  readonly speedWarn: number;
-  readonly speedDanger: number;
-  readonly quotaWarn: number;
-  readonly quotaDanger: number;
-  readonly evaluation: ContextEvaluationPolicy;
-}
-
-export interface ContextRolloverPolicy {
-  readonly enabled: boolean;
-  readonly afterCompactions: number;
-  readonly hotRollbackFormalTurns: number;
-  readonly maxRetainedRetiredCores: number;
-  readonly pruneWorkItemsOutsideHotZone: boolean;
-  readonly keepPlanItems: boolean;
-}
-
-export interface BarkNotificationEventsPolicy {
-  readonly completed: boolean;
-  readonly approval: boolean;
-  readonly userInput: boolean;
-  readonly failed: boolean;
-}
-
-export interface BarkNotificationPolicy {
-  readonly enabled: boolean;
-  readonly url: string;
-  readonly group: string;
-  readonly useAuxSummary: boolean;
-  readonly summaryMaxChars: number;
-  readonly summaryTimeoutMs: number;
-  readonly events: BarkNotificationEventsPolicy;
-}
-
-export interface NotificationsPolicy {
-  readonly bark: BarkNotificationPolicy;
-}
-
-export interface TrafficMonitorPolicy {
-  readonly enabled: boolean;
-  readonly mihomoSocketPath: string;
-  readonly mihomoUrl: string;
-  readonly mihomoSecret: string;
-  readonly pollIntervalMs: number;
-  readonly meteredProxies: ReadonlyArray<string>;
-  readonly hourlyBudgetBytes: number;
-  readonly dailyBudgetBytes: number;
-  readonly domainSpikeBytes: number;
-  readonly idleCircuitBreakerCount: number;
-  readonly idleCircuitBreakerWindowMs: number;
-  readonly alertCooldownMs: number;
-  readonly retentionDays: number;
-}
-
-export interface ContextPolicyConfig {
-  readonly auxModel: AuxModelPolicy;
-  readonly context: ContextThresholdsPolicy;
-  readonly rollover: ContextRolloverPolicy;
-  readonly notifications: NotificationsPolicy;
-  readonly traffic: TrafficMonitorPolicy;
-}
-
 export const CONTEXT_POLICY_FILENAME = "context-policy.json";
 
 export const DEFAULT_CLAUDE_CODE_HEADERS: Readonly<Record<string, string>> = {
@@ -130,7 +25,7 @@ export const DEFAULT_CLAUDE_CODE_HEADERS: Readonly<Record<string, string>> = {
   "x-stainless-timeout": "600",
 };
 
-const DEFAULT_DECISION_MODELS = [
+const DEFAULT_DECISION_MODELS: ReadonlyArray<string> = [
   "deepseek-v4.1-flash-1017",
   "qwen3.8-max",
   "qwen3.8-flash",
@@ -139,9 +34,9 @@ const DEFAULT_DECISION_MODELS = [
   "gpt-6-sol",
   "gpt-5.6-sol",
   "gpt-6-luna",
-] as const;
+];
 
-export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
+export const DEFAULT_CONTEXT_POLICY = {
   auxModel: {
     endpoint: "http://127.0.0.1:58597/v1/anthropic/v1/messages",
     apiKey: "devix-local",
@@ -163,9 +58,13 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
         "gpt-6-sol",
         "gpt-6.1-sol",
         "gpt-6.2-sol",
-      ],
+      ] as ReadonlyArray<string>,
     },
-    thinkingModels: ["deepseek-v4.1-flash-1017", "qwen3.8-max", "qwen3.8-flash"],
+    thinkingModels: [
+      "deepseek-v4.1-flash-1017",
+      "qwen3.8-max",
+      "qwen3.8-flash",
+    ] as ReadonlyArray<string>,
     headers: DEFAULT_CLAUDE_CODE_HEADERS,
   },
   context: {
@@ -214,12 +113,7 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
       useAuxSummary: true,
       summaryMaxChars: 20,
       summaryTimeoutMs: 6_000,
-      events: {
-        completed: true,
-        approval: true,
-        userInput: true,
-        failed: true,
-      },
+      events: { completed: true, approval: true, userInput: true, failed: true },
     },
   },
   traffic: {
@@ -228,7 +122,7 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
     mihomoUrl: "",
     mihomoSecret: "",
     pollIntervalMs: 2_000,
-    meteredProxies: ["USB"],
+    meteredProxies: ["USB"] as ReadonlyArray<string>,
     hourlyBudgetBytes: 50 * 1024 * 1024,
     dailyBudgetBytes: 200 * 1024 * 1024,
     domainSpikeBytes: 30 * 1024 * 1024,
@@ -239,67 +133,50 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
   },
 };
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
+export type ContextPolicyConfig = typeof DEFAULT_CONTEXT_POLICY;
+export type AuxModelPolicy = ContextPolicyConfig["auxModel"];
+export type ContextThresholdsPolicy = ContextPolicyConfig["context"];
+export type ContextEvaluationPolicy = ContextThresholdsPolicy["evaluation"];
+export type ContextRolloverPolicy = ContextPolicyConfig["rollover"];
+export type NotificationsPolicy = ContextPolicyConfig["notifications"];
+export type BarkNotificationPolicy = NotificationsPolicy["bark"];
+export type BarkNotificationEventsPolicy = BarkNotificationPolicy["events"];
+export type TrafficMonitorPolicy = ContextPolicyConfig["traffic"];
 
-function asString(value: unknown, fallback: string): string {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
-}
-
-function asOptionalString(value: unknown, fallback: string): string {
-  return typeof value === "string" ? value.trim() : fallback;
-}
-
-function asNumber(value: unknown, fallback: number, min = 0, max = Infinity): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= min
-    ? Math.min(max, value)
-    : fallback;
-}
-
-function asInt(value: unknown, fallback: number, min = 0, max = Infinity): number {
-  return Math.max(min, Math.min(max, Math.floor(asNumber(value, fallback, min))));
-}
-
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
-}
-
-function asStringArray(value: unknown, fallback: ReadonlyArray<string>): ReadonlyArray<string> {
-  if (!Array.isArray(value)) return fallback;
-  const cleaned = value
-    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
-    .map((entry) => entry.trim());
-  return cleaned.length > 0 ? cleaned : fallback;
-}
-
-function asHeadersMap(
-  value: unknown,
-  fallback: Readonly<Record<string, string>>,
-): Readonly<Record<string, string>> {
-  const merged: Record<string, string> = { ...fallback };
-  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof entry === "string" && entry.trim().length > 0) {
-        merged[key.toLowerCase()] = entry.trim();
-      }
-    }
+const rec = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const str = (v: unknown, fb: string) => (typeof v === "string" && v.trim() ? v.trim() : fb);
+const optStr = (v: unknown, fb: string) => (typeof v === "string" ? v.trim() : fb);
+const num = (v: unknown, fb: number, min = 0, max = Infinity) =>
+  typeof v === "number" && Number.isFinite(v) && v >= min ? Math.min(max, v) : fb;
+const int = (v: unknown, fb: number, min = 0, max = Infinity) =>
+  Math.max(min, Math.min(max, Math.floor(num(v, fb, min))));
+const bool = (v: unknown, fb: boolean) => (typeof v === "boolean" ? v : fb);
+const strArr = (v: unknown, fb: ReadonlyArray<string>) => {
+  if (!Array.isArray(v)) return fb;
+  const cleaned = v
+    .filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+    .map((e) => e.trim());
+  return cleaned.length > 0 ? cleaned : fb;
+};
+const headersMap = (v: unknown, fb: Readonly<Record<string, string>>) => {
+  const merged: Record<string, string> = { ...fb };
+  for (const [k, e] of Object.entries(rec(v))) {
+    if (typeof e === "string" && e.trim()) merged[k.toLowerCase()] = e.trim();
   }
   return merged;
-}
+};
 
 function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
-  const root = asRecord(raw);
-  const aux = asRecord(root.auxModel);
-  const profiles = asRecord(aux.profiles);
-  const ctx = asRecord(root.context);
-  const ev = asRecord(ctx.evaluation);
-  const ro = asRecord(root.rollover);
-  const bark = asRecord(asRecord(root.notifications).bark);
-  const barkEv = asRecord(bark.events);
-  const tr = asRecord(root.traffic);
+  const root = rec(raw);
+  const aux = rec(root.auxModel);
+  const profiles = rec(aux.profiles);
+  const ctx = rec(root.context);
+  const ev = rec(ctx.evaluation);
+  const ro = rec(root.rollover);
+  const bark = rec(rec(root.notifications).bark);
+  const barkEv = rec(bark.events);
+  const tr = rec(root.traffic);
   const { auxModel: dAux, context: dCtx, rollover: dRo, traffic: dTr } = DEFAULT_CONTEXT_POLICY;
   const dEv = dCtx.evaluation;
   const dBark = DEFAULT_CONTEXT_POLICY.notifications.bark;
@@ -307,140 +184,124 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
 
   return {
     auxModel: {
-      endpoint: asString(aux.endpoint, dAux.endpoint),
-      apiKey: asString(aux.apiKey, dAux.apiKey),
-      retryDelayMs: asNumber(aux.retryDelayMs, dAux.retryDelayMs, 200),
-      perRequestTimeoutMs: asNumber(aux.perRequestTimeoutMs, dAux.perRequestTimeoutMs, 2_000),
-      totalTimeoutMs: asNumber(aux.totalTimeoutMs, dAux.totalTimeoutMs, 5_000),
-      streamIdleTimeoutMs: asNumber(aux.streamIdleTimeoutMs, dAux.streamIdleTimeoutMs, 1_000),
-      streamFirstTextTimeoutMs: asNumber(
+      endpoint: str(aux.endpoint, dAux.endpoint),
+      apiKey: str(aux.apiKey, dAux.apiKey),
+      retryDelayMs: num(aux.retryDelayMs, dAux.retryDelayMs, 200),
+      perRequestTimeoutMs: num(aux.perRequestTimeoutMs, dAux.perRequestTimeoutMs, 2_000),
+      totalTimeoutMs: num(aux.totalTimeoutMs, dAux.totalTimeoutMs, 5_000),
+      streamIdleTimeoutMs: num(aux.streamIdleTimeoutMs, dAux.streamIdleTimeoutMs, 1_000),
+      streamFirstTextTimeoutMs: num(
         aux.streamFirstTextTimeoutMs,
         dAux.streamFirstTextTimeoutMs,
         1_000,
       ),
-      streamTotalTimeoutMs: asNumber(aux.streamTotalTimeoutMs, dAux.streamTotalTimeoutMs, 5_000),
+      streamTotalTimeoutMs: num(aux.streamTotalTimeoutMs, dAux.streamTotalTimeoutMs, 5_000),
       profiles: {
-        decision: asStringArray(profiles.decision, dAux.profiles.decision),
-        vision: asStringArray(profiles.vision, dAux.profiles.vision),
-        translation: asStringArray(profiles.translation, dAux.profiles.translation),
+        decision: strArr(profiles.decision, dAux.profiles.decision),
+        vision: strArr(profiles.vision, dAux.profiles.vision),
+        translation: strArr(profiles.translation, dAux.profiles.translation),
       },
-      thinkingModels: asStringArray(aux.thinkingModels, dAux.thinkingModels),
-      headers: asHeadersMap(aux.headers, dAux.headers),
+      thinkingModels: strArr(aux.thinkingModels, dAux.thinkingModels),
+      headers: headersMap(aux.headers, dAux.headers),
     },
     context: {
-      defaultLimitTokens: asNumber(ctx.defaultLimitTokens, dCtx.defaultLimitTokens, 10_000),
-      hardAutoCompactTokens: asNumber(
-        ctx.hardAutoCompactTokens,
-        dCtx.hardAutoCompactTokens,
-        10_000,
-      ),
-      tokenWarn: asNumber(ctx.tokenWarn, dCtx.tokenWarn, 1_000),
-      tokenDanger: asNumber(ctx.tokenDanger, dCtx.tokenDanger, 1_000),
-      imageCountWarn: asNumber(ctx.imageCountWarn, dCtx.imageCountWarn, 1),
-      imageCountDanger: asNumber(ctx.imageCountDanger, dCtx.imageCountDanger, 1),
-      imageBytesWarn: asNumber(ctx.imageBytesWarn, dCtx.imageBytesWarn, 1024),
-      imageBytesDanger: asNumber(ctx.imageBytesDanger, dCtx.imageBytesDanger, 1024),
-      cacheWarn: asNumber(ctx.cacheWarn, dCtx.cacheWarn, 0),
-      cacheDanger: asNumber(ctx.cacheDanger, dCtx.cacheDanger, 0),
-      speedWarn: asNumber(ctx.speedWarn, dCtx.speedWarn, 0),
-      speedDanger: asNumber(ctx.speedDanger, dCtx.speedDanger, 0),
-      quotaWarn: asNumber(ctx.quotaWarn, dCtx.quotaWarn, 0),
-      quotaDanger: asNumber(ctx.quotaDanger, dCtx.quotaDanger, 0),
+      defaultLimitTokens: num(ctx.defaultLimitTokens, dCtx.defaultLimitTokens, 10_000),
+      hardAutoCompactTokens: num(ctx.hardAutoCompactTokens, dCtx.hardAutoCompactTokens, 10_000),
+      tokenWarn: num(ctx.tokenWarn, dCtx.tokenWarn, 1_000),
+      tokenDanger: num(ctx.tokenDanger, dCtx.tokenDanger, 1_000),
+      imageCountWarn: num(ctx.imageCountWarn, dCtx.imageCountWarn, 1),
+      imageCountDanger: num(ctx.imageCountDanger, dCtx.imageCountDanger, 1),
+      imageBytesWarn: num(ctx.imageBytesWarn, dCtx.imageBytesWarn, 1024),
+      imageBytesDanger: num(ctx.imageBytesDanger, dCtx.imageBytesDanger, 1024),
+      cacheWarn: num(ctx.cacheWarn, dCtx.cacheWarn, 0),
+      cacheDanger: num(ctx.cacheDanger, dCtx.cacheDanger, 0),
+      speedWarn: num(ctx.speedWarn, dCtx.speedWarn, 0),
+      speedDanger: num(ctx.speedDanger, dCtx.speedDanger, 0),
+      quotaWarn: num(ctx.quotaWarn, dCtx.quotaWarn, 0),
+      quotaDanger: num(ctx.quotaDanger, dCtx.quotaDanger, 0),
       evaluation: {
-        enabled: asBoolean(ev.enabled, dEv.enabled),
-        minConfidenceAutoCompact: asNumber(
+        enabled: bool(ev.enabled, dEv.enabled),
+        minConfidenceAutoCompact: num(
           ev.minConfidenceAutoCompact,
           dEv.minConfidenceAutoCompact,
           0,
           1,
         ),
-        cooldownMinutes: asNumber(ev.cooldownMinutes, dEv.cooldownMinutes, 0),
-        shortIdleMinutes: asNumber(ev.shortIdleMinutes, dEv.shortIdleMinutes, 0),
-        longIdleMinutes: asNumber(ev.longIdleMinutes, dEv.longIdleMinutes, 1),
-        shortIdleMinTokens: asNumber(ev.shortIdleMinTokens, dEv.shortIdleMinTokens, 0),
-        shortIdleMinImages: asNumber(ev.shortIdleMinImages, dEv.shortIdleMinImages, 1),
-        shortIdleMinImageBytes: asNumber(ev.shortIdleMinImageBytes, dEv.shortIdleMinImageBytes, 0),
-        immediateMinImages: asNumber(ev.immediateMinImages, dEv.immediateMinImages, 1),
-        immediateMinImageBytes: asNumber(ev.immediateMinImageBytes, dEv.immediateMinImageBytes, 0),
-        longIdleMinTokens: asNumber(ev.longIdleMinTokens, dEv.longIdleMinTokens, 0),
-        longIdleMinImages: asNumber(ev.longIdleMinImages, dEv.longIdleMinImages, 1),
+        cooldownMinutes: num(ev.cooldownMinutes, dEv.cooldownMinutes, 0),
+        shortIdleMinutes: num(ev.shortIdleMinutes, dEv.shortIdleMinutes, 0),
+        longIdleMinutes: num(ev.longIdleMinutes, dEv.longIdleMinutes, 1),
+        shortIdleMinTokens: num(ev.shortIdleMinTokens, dEv.shortIdleMinTokens, 0),
+        shortIdleMinImages: num(ev.shortIdleMinImages, dEv.shortIdleMinImages, 1),
+        shortIdleMinImageBytes: num(ev.shortIdleMinImageBytes, dEv.shortIdleMinImageBytes, 0),
+        immediateMinImages: num(ev.immediateMinImages, dEv.immediateMinImages, 1),
+        immediateMinImageBytes: num(ev.immediateMinImageBytes, dEv.immediateMinImageBytes, 0),
+        longIdleMinTokens: num(ev.longIdleMinTokens, dEv.longIdleMinTokens, 0),
+        longIdleMinImages: num(ev.longIdleMinImages, dEv.longIdleMinImages, 1),
       },
     },
     rollover: {
-      enabled: asBoolean(ro.enabled, dRo.enabled),
-      afterCompactions: asInt(ro.afterCompactions, dRo.afterCompactions, 1),
-      hotRollbackFormalTurns: asInt(ro.hotRollbackFormalTurns, dRo.hotRollbackFormalTurns, 1),
-      maxRetainedRetiredCores: asInt(ro.maxRetainedRetiredCores, dRo.maxRetainedRetiredCores, 0),
-      pruneWorkItemsOutsideHotZone: asBoolean(
+      enabled: bool(ro.enabled, dRo.enabled),
+      afterCompactions: int(ro.afterCompactions, dRo.afterCompactions, 1),
+      hotRollbackFormalTurns: int(ro.hotRollbackFormalTurns, dRo.hotRollbackFormalTurns, 1),
+      maxRetainedRetiredCores: int(ro.maxRetainedRetiredCores, dRo.maxRetainedRetiredCores, 0),
+      pruneWorkItemsOutsideHotZone: bool(
         ro.pruneWorkItemsOutsideHotZone,
         dRo.pruneWorkItemsOutsideHotZone,
       ),
-      keepPlanItems: asBoolean(ro.keepPlanItems, dRo.keepPlanItems),
+      keepPlanItems: bool(ro.keepPlanItems, dRo.keepPlanItems),
     },
     notifications: {
       bark: {
-        enabled: asBoolean(bark.enabled, dBark.enabled),
-        url: asOptionalString(bark.url, dBark.url),
-        group: asString(bark.group, dBark.group),
-        useAuxSummary: asBoolean(bark.useAuxSummary, dBark.useAuxSummary),
-        summaryMaxChars: asInt(bark.summaryMaxChars, dBark.summaryMaxChars, 8, 60),
-        summaryTimeoutMs: asNumber(bark.summaryTimeoutMs, dBark.summaryTimeoutMs, 1_000),
+        enabled: bool(bark.enabled, dBark.enabled),
+        url: optStr(bark.url, dBark.url),
+        group: str(bark.group, dBark.group),
+        useAuxSummary: bool(bark.useAuxSummary, dBark.useAuxSummary),
+        summaryMaxChars: int(bark.summaryMaxChars, dBark.summaryMaxChars, 8, 60),
+        summaryTimeoutMs: num(bark.summaryTimeoutMs, dBark.summaryTimeoutMs, 1_000),
         events: {
-          completed: asBoolean(barkEv.completed, dBarkEv.completed),
-          approval: asBoolean(barkEv.approval, dBarkEv.approval),
-          userInput: asBoolean(barkEv.userInput, dBarkEv.userInput),
-          failed: asBoolean(barkEv.failed, dBarkEv.failed),
+          completed: bool(barkEv.completed, dBarkEv.completed),
+          approval: bool(barkEv.approval, dBarkEv.approval),
+          userInput: bool(barkEv.userInput, dBarkEv.userInput),
+          failed: bool(barkEv.failed, dBarkEv.failed),
         },
       },
     },
     traffic: {
-      enabled: asBoolean(tr.enabled, dTr.enabled),
-      mihomoSocketPath: asOptionalString(tr.mihomoSocketPath, dTr.mihomoSocketPath),
-      mihomoUrl: asOptionalString(tr.mihomoUrl, dTr.mihomoUrl),
-      mihomoSecret: asOptionalString(tr.mihomoSecret, dTr.mihomoSecret),
-      pollIntervalMs: asInt(tr.pollIntervalMs, dTr.pollIntervalMs, 1_000),
-      meteredProxies: asStringArray(tr.meteredProxies, dTr.meteredProxies),
-      hourlyBudgetBytes: asNumber(tr.hourlyBudgetBytes, dTr.hourlyBudgetBytes, 1024 * 1024),
-      dailyBudgetBytes: asNumber(tr.dailyBudgetBytes, dTr.dailyBudgetBytes, 1024 * 1024),
-      domainSpikeBytes: asNumber(tr.domainSpikeBytes, dTr.domainSpikeBytes, 1024 * 1024),
-      idleCircuitBreakerCount: asInt(tr.idleCircuitBreakerCount, dTr.idleCircuitBreakerCount, 1),
-      idleCircuitBreakerWindowMs: asInt(
+      enabled: bool(tr.enabled, dTr.enabled),
+      mihomoSocketPath: optStr(tr.mihomoSocketPath, dTr.mihomoSocketPath),
+      mihomoUrl: optStr(tr.mihomoUrl, dTr.mihomoUrl),
+      mihomoSecret: optStr(tr.mihomoSecret, dTr.mihomoSecret),
+      pollIntervalMs: int(tr.pollIntervalMs, dTr.pollIntervalMs, 1_000),
+      meteredProxies: strArr(tr.meteredProxies, dTr.meteredProxies),
+      hourlyBudgetBytes: num(tr.hourlyBudgetBytes, dTr.hourlyBudgetBytes, 1024 * 1024),
+      dailyBudgetBytes: num(tr.dailyBudgetBytes, dTr.dailyBudgetBytes, 1024 * 1024),
+      domainSpikeBytes: num(tr.domainSpikeBytes, dTr.domainSpikeBytes, 1024 * 1024),
+      idleCircuitBreakerCount: int(tr.idleCircuitBreakerCount, dTr.idleCircuitBreakerCount, 1),
+      idleCircuitBreakerWindowMs: int(
         tr.idleCircuitBreakerWindowMs,
         dTr.idleCircuitBreakerWindowMs,
         10_000,
       ),
-      alertCooldownMs: asInt(tr.alertCooldownMs, dTr.alertCooldownMs, 60_000),
-      retentionDays: asInt(tr.retentionDays, dTr.retentionDays, 1),
+      alertCooldownMs: int(tr.alertCooldownMs, dTr.alertCooldownMs, 60_000),
+      retentionDays: int(tr.retentionDays, dTr.retentionDays, 1),
     },
   };
 }
 
-interface CacheEntry {
-  readonly mtimeMs: number;
-  readonly policy: ContextPolicyConfig;
-}
+const policyCache = new Map<
+  string,
+  { readonly mtimeMs: number; readonly policy: ContextPolicyConfig }
+>();
+const policyPath = (stateDir: string) => NodePath.join(stateDir, CONTEXT_POLICY_FILENAME);
 
-const policyCache = new Map<string, CacheEntry>();
-
-function contextPolicyPath(stateDir: string): string {
-  return NodePath.join(stateDir, CONTEXT_POLICY_FILENAME);
-}
-
-/**
- * Hot-reloads `<stateDir>/context-policy.json` using mtime caching so edits take effect
- * immediately without rebuilding or restarting the server.
- */
 export function readContextPolicySync(stateDir: string | undefined): ContextPolicyConfig {
   if (!stateDir) return DEFAULT_CONTEXT_POLICY;
-  const filePath = contextPolicyPath(stateDir);
+  const filePath = policyPath(stateDir);
   try {
     const stat = NodeFS.statSync(filePath);
     const cached = policyCache.get(filePath);
-    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs) {
-      return cached.policy;
-    }
-    const parsed: unknown = JSON.parse(NodeFS.readFileSync(filePath, "utf8"));
-    const policy = normalizeContextPolicy(parsed);
+    if (cached && cached.mtimeMs === stat.mtimeMs) return cached.policy;
+    const policy = normalizeContextPolicy(JSON.parse(NodeFS.readFileSync(filePath, "utf8")));
     policyCache.set(filePath, { mtimeMs: stat.mtimeMs, policy });
     return policy;
   } catch {
@@ -451,7 +312,7 @@ export function readContextPolicySync(stateDir: string | undefined): ContextPoli
 export function hasContextPolicyFile(stateDir: string | undefined): boolean {
   if (!stateDir) return false;
   try {
-    return NodeFS.existsSync(contextPolicyPath(stateDir));
+    return NodeFS.existsSync(policyPath(stateDir));
   } catch {
     return false;
   }

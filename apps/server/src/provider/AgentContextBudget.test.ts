@@ -335,7 +335,7 @@ const codexAdditionalContext = () =>
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
-    "only t3_background_wait, request_secret, send_to_user, and peek_image ask Claude Code to load them up front",
+    "only t3_background_wait, request_secret, and send_to_user ask Claude Code to load them up front",
     () =>
       Effect.gen(function* () {
         const mcp = yield* McpServer.McpServer;

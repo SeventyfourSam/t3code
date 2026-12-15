@@ -24,7 +24,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 
 import * as ServerConfig from "../config.ts";
-import { desktopDaemon } from "../custom/desktopDaemon.ts";
+import { desktopDaemon, watchBrowserDetach } from "../custom/desktopDaemon.ts";
 import { writeAllToFileDescriptor } from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 
 const decodeEvent = Schema.decodeUnknownEffect(DesktopBrowserEvent);
@@ -92,19 +92,7 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
     );
 
   if (detach) {
-    yield* detach.pipe(
-      Stream.runForEach(() =>
-        Effect.gen(function* () {
-          const tabs = [...attachedTabs.values()];
-          attachedTabs.clear();
-          shownTabs.clear();
-          loadFailures.clear();
-          for (const queue of inbound.values()) yield* Queue.shutdown(queue);
-          for (const key of tabs) yield* PubSub.publish(changes, { key, attached: false });
-        }),
-      ),
-      Effect.forkScoped,
-    );
+    yield* watchBrowserDetach(detach, attachedTabs, shownTabs, loadFailures, inbound, changes);
   }
 
   yield* input.pipe(
@@ -330,12 +318,10 @@ const make = Effect.gen(function* () {
       closeOnDone: true,
       onError: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }),
-    (line) => {
-      const payload = Buffer.from(line);
-      return daemon
-        ? Effect.sync(() => daemon.write(controlFd, payload))
-        : writeAllToFileDescriptor(controlFd, payload);
-    },
+    (line) =>
+      daemon
+        ? Effect.sync(() => daemon.write(controlFd, Buffer.from(line)))
+        : writeAllToFileDescriptor(controlFd, Buffer.from(line)),
     daemon ? Stream.fromEventListener(daemon.events, "detach") : undefined,
     daemon ? () => daemon.isAttached() : undefined,
   );

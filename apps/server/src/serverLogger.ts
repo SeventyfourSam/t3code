@@ -19,7 +19,7 @@ const redactingCredentials = <Output>(logger: Logger.Logger<unknown, Output>) =>
   );
 
 // consolePretty collapses Cause fields via util.inspect; render them with Cause.pretty like standalone arguments.
-const consolePretty = (): Logger.Logger<unknown, void> => {
+export const consolePretty = (): Logger.Logger<unknown, void> => {
   const pretty = redactingCredentials(Logger.consolePretty());
   return Logger.make((options) =>
     pretty.log({
@@ -48,15 +48,6 @@ function prettyCauseFields(value: unknown): unknown {
   }
   return changed ? Object.create(prototype, descriptors) : value;
 }
-
-export const localLogger = Layer.unwrap(
-  Effect.map(ServerConfig.ServerConfig, (config) =>
-    Layer.mergeAll(
-      Logger.layer([consolePretty()], { mergeWithExisting: false }),
-      Layer.succeed(References.MinimumLogLevel, config.logLevel),
-    ),
-  ),
-);
 
 export const layer = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;

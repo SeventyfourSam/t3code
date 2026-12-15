@@ -94,38 +94,33 @@ export function parseBarkTarget(rawUrl: string): BarkTarget | null {
   } catch {
     return null;
   }
-  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password)
     return null;
-  }
   const parts = parsed.pathname.split("/").filter(Boolean);
   const deviceKey = parts.pop();
   if (!deviceKey) return null;
   parsed.pathname = `/${[...parts, "push"].join("/")}`;
   parsed.search = "";
   parsed.hash = "";
-  return {
-    endpoint: parsed.toString(),
-    deviceKey: decodeURIComponent(deviceKey),
-  };
+  return { endpoint: parsed.toString(), deviceKey: decodeURIComponent(deviceKey) };
 }
 
-function collapseWhitespace(text: string): string {
-  return text.replace(/\s+/gu, " ").trim();
-}
+const collapseWhitespace = (text: string) => text.replace(/\s+/gu, " ").trim();
 
-function clipChars(text: string, maxChars: number): string {
+const clipChars = (text: string, maxChars: number) => {
   const chars = Array.from(text);
   if (chars.length <= maxChars) return text;
-  if (maxChars <= 1) return chars.slice(0, maxChars).join("");
-  return `${chars.slice(0, maxChars - 1).join("")}…`;
-}
+  return maxChars <= 1
+    ? chars.slice(0, maxChars).join("")
+    : `${chars.slice(0, maxChars - 1).join("")}…`;
+};
 
 export function normalizeBarkSummary(raw: string, maxChars: number): string {
   const firstLine =
     raw
       .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0) ?? "";
+      .map((l) => l.trim())
+      .find(Boolean) ?? "";
   const cleaned = collapseWhitespace(
     firstLine
       .replace(/^(?:摘要|总结|状态|通知|结果|回复)[:：]\s*/u, "")
@@ -159,11 +154,8 @@ export function buildBarkFallbackSummary(input: BarkSummaryContext): string {
       : input.kind === "approval" || input.kind === "userInput"
         ? input.requestText
         : input.assistantText || input.userText;
-  if (rawCandidate) {
-    const normalized = normalizeBarkSummary(rawCandidate, input.maxChars);
-    if (normalized) return normalized;
-  }
-  return KIND_DEFAULT_FALLBACK[input.kind];
+  const normalized = rawCandidate ? normalizeBarkSummary(rawCandidate, input.maxChars) : "";
+  return normalized || KIND_DEFAULT_FALLBACK[input.kind];
 }
 
 function buildAuxUserPrompt(input: BarkSummaryContext): string {
@@ -175,15 +167,12 @@ function buildAuxUserPrompt(input: BarkSummaryContext): string {
     `会话: ${input.threadTitle || "未命名"}`,
   ];
   if (input.userText) lines.push(`用户请求: ${clipChars(collapseWhitespace(input.userText), 180)}`);
-  if (input.requestText) {
+  if (input.requestText)
     lines.push(`待处理请求: ${clipChars(collapseWhitespace(input.requestText), 380)}`);
-  }
-  if (input.errorText) {
+  if (input.errorText)
     lines.push(`报错信息: ${clipChars(collapseWhitespace(input.errorText), 380)}`);
-  }
-  if (input.assistantText) {
+  if (input.assistantText)
     lines.push(`助手回复: ${clipChars(collapseWhitespace(input.assistantText), 520)}`);
-  }
   if (input.changedFileCount && input.changedFileCount > 0) {
     lines.push(`修改文件数: ${input.changedFileCount}`);
   }
@@ -196,12 +185,13 @@ function isInternalHousekeepingRun(
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
 ): boolean {
   if (run.rolloverKind !== undefined) return true;
-  const userMsg = messages.find((message) => message.id === run.userMessageId);
+  const userMsg = messages.find((m) => m.id === run.userMessageId);
   if (!userMsg) return false;
   const trimmed = userMsg.text.trim();
-  if (/^\/compact(?:\s|$)/iu.test(trimmed)) return true;
-  if (userMsg.creationSource === "server" && trimmed === IDLE_COMPACTION_TEXT) return true;
-  return false;
+  return (
+    /^\/compact(?:\s|$)/iu.test(trimmed) ||
+    (userMsg.creationSource === "server" && trimmed === IDLE_COMPACTION_TEXT)
+  );
 }
 
 function extractRequestText(
@@ -209,9 +199,9 @@ function extractRequestText(
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
 ): string {
   const item = turnItems.find(
-    (entry) =>
-      (entry.type === "approval_request" || entry.type === "user_input_request") &&
-      entry.requestId === request.id,
+    (e) =>
+      (e.type === "approval_request" || e.type === "user_input_request") &&
+      e.requestId === request.id,
   );
   if (item?.type === "approval_request") {
     const parts = [
@@ -220,17 +210,16 @@ function extractRequestText(
       item.reason ?? "",
       item.title ?? "",
     ]
-      .map((part) => part.trim())
+      .map((p) => p.trim())
       .filter(Boolean);
     if (parts.length > 0) return parts.join(": ");
   }
   if (item?.type === "user_input_request") {
     const questions = item.questions
       .map((q) => {
-        const opts =
-          q.options && q.options.length > 0
-            ? `（选项：${q.options.map((option) => option.label).join(" / ")}）`
-            : "";
+        const opts = q.options?.length
+          ? `（选项：${q.options.map((o) => o.label).join(" / ")}）`
+          : "";
         return `${q.header ? `${q.header}: ` : ""}${q.question}${opts}`;
       })
       .filter(Boolean);
@@ -239,35 +228,24 @@ function extractRequestText(
   return request.kind === "user_input" ? "等待用户回答问题" : `请求 ${request.kind} 权限`;
 }
 
-function extractRunContext(
-  run: OrchestrationV2Run,
-  records: NotificationThreadRecords,
-): {
-  readonly userText: string | undefined;
-  readonly assistantText: string | undefined;
-  readonly errorText: string | undefined;
-  readonly changedFileCount: number;
-} {
-  const userMessage = records.messages.find((message) => message.id === run.userMessageId);
-  const assistantMessages = records.messages
-    .filter((message) => message.runId === run.id && message.role === "assistant")
-    .toSorted((a, b) => a.createdAt.epochMilliseconds - b.createdAt.epochMilliseconds);
-  const latestAssistant = assistantMessages[assistantMessages.length - 1];
-
+function extractRunContext(run: OrchestrationV2Run, records: NotificationThreadRecords) {
+  const userText = records.messages.find((m) => m.id === run.userMessageId)?.text;
+  const latestAssistant = records.messages
+    .filter((m) => m.runId === run.id && m.role === "assistant")
+    .toSorted((a, b) => a.createdAt.epochMilliseconds - b.createdAt.epochMilliseconds)
+    .at(-1);
   const runItems = records.turnItems.filter((item) => item.runId === run.id);
   const errorItem = [...runItems].reverse().find((item) => item.type === "error");
   const changedFiles = new Set(
-    runItems
-      .filter((item) => item.type === "file_change")
-      .map((item) => (item.type === "file_change" ? item.fileName : "")),
+    runItems.flatMap((item) =>
+      item.type === "file_change" && item.fileName ? [item.fileName] : [],
+    ),
   );
-  changedFiles.delete("");
-
   return {
-    userText: userMessage?.text,
-    assistantText: latestAssistant?.text,
-    errorText: errorItem?.type === "error" ? errorItem.failure.message : undefined,
-    changedFileCount: changedFiles.size,
+    ...(userText !== undefined ? { userText } : {}),
+    ...(latestAssistant?.text !== undefined ? { assistantText: latestAssistant.text } : {}),
+    ...(errorItem?.type === "error" ? { errorText: errorItem.failure.message } : {}),
+    ...(changedFiles.size > 0 ? { changedFileCount: changedFiles.size } : {}),
   };
 }
 
@@ -276,23 +254,14 @@ export async function sendBarkNotification(options: {
   readonly payload: BarkPushPayload;
   readonly fetchImpl?: typeof fetch;
 }): Promise<void> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const response = await fetchImpl(options.target.endpoint, {
+  const response = await (options.fetchImpl ?? fetch)(options.target.endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: AbortSignal.timeout(BARK_REQUEST_TIMEOUT_MS),
     redirect: "error",
-    body: JSON.stringify({
-      device_key: options.target.deviceKey,
-      title: options.payload.title,
-      body: options.payload.body,
-      group: options.payload.group,
-      level: options.payload.level,
-    }),
+    body: JSON.stringify({ device_key: options.target.deviceKey, ...options.payload }),
   });
-  if (!response.ok) {
-    throw new Error(`Bark HTTP ${response.status}`);
-  }
+  if (!response.ok) throw new Error(`Bark HTTP ${response.status}`);
   const body = (await response.json()) as { readonly code?: unknown };
   if (body.code !== 200) {
     throw new Error(`Bark rejected notification (code=${String(body.code ?? "unknown")})`);
@@ -310,9 +279,7 @@ async function defaultSummarizeWithAux(
   policy: BarkNotificationPolicy,
   stateDir: string | undefined,
 ): Promise<string> {
-  if (!policy.useAuxSummary) {
-    return buildBarkFallbackSummary(input);
-  }
+  if (!policy.useAuxSummary) return buildBarkFallbackSummary(input);
   try {
     const result = await completeAuxText(stateDir, {
       profile: "decision",
@@ -326,9 +293,7 @@ async function defaultSummarizeWithAux(
     });
     const normalized = normalizeBarkSummary(result.text, input.maxChars);
     if (normalized) return normalized;
-  } catch {
-    // Fall through to deterministic summary so Bark push still arrives even when 58597 is down.
-  }
+  } catch {}
   return buildBarkFallbackSummary(input);
 }
 
@@ -366,9 +331,7 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       readonly requestId?: RuntimeRequestId;
     }) {
       if (notifiedKeys.has(input.key)) return;
-      if (settleDelayMs > 0) {
-        yield* Effect.sleep(Duration.millis(settleDelayMs));
-      }
+      if (settleDelayMs > 0) yield* Effect.sleep(Duration.millis(settleDelayMs));
       if (notifiedKeys.has(input.key)) return;
 
       const barkPolicy = readPolicy(config.stateDir).notifications.bark;
@@ -385,51 +348,30 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       if (thread.deletedAt !== null || thread.archivedAt !== null) return;
 
       const isSubagent = !isListedThreadLineage(thread.lineage);
-      if ((input.kind === "completed" || input.kind === "failed") && isSubagent) {
-        return;
-      }
+      if ((input.kind === "completed" || input.kind === "failed") && isSubagent) return;
 
-      const contextFields: {
-        readonly userText?: string;
-        readonly assistantText?: string;
-        readonly errorText?: string;
-        readonly requestText?: string;
-        readonly changedFileCount?: number;
-      } | null = (() => {
-        if (input.kind === "completed" || input.kind === "failed") {
-          const run = records.runs.find((candidate) => candidate.id === input.runId);
-          if (
-            !run ||
-            run.status !== input.kind ||
-            isInternalHousekeepingRun(run, records.messages)
-          ) {
-            return null;
-          }
-          const extracted = extractRunContext(run, records);
-          return {
-            ...(extracted.userText !== undefined ? { userText: extracted.userText } : {}),
-            ...(extracted.assistantText !== undefined
-              ? { assistantText: extracted.assistantText }
-              : {}),
-            ...(extracted.errorText !== undefined ? { errorText: extracted.errorText } : {}),
-            ...(extracted.changedFileCount > 0
-              ? { changedFileCount: extracted.changedFileCount }
-              : {}),
+      let contextFields: Omit<
+        BarkSummaryContext,
+        "kind" | "projectTitle" | "threadTitle" | "isSubagent" | "maxChars"
+      > | null = null;
+      if (input.kind === "completed" || input.kind === "failed") {
+        const run = records.runs.find((c) => c.id === input.runId);
+        if (run && run.status === input.kind && !isInternalHousekeepingRun(run, records.messages)) {
+          contextFields = extractRunContext(run, records);
+        }
+      } else {
+        const request = records.runtimeRequests.find((c) => c.id === input.requestId);
+        if (request?.status === "pending") {
+          const latestRun = records.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+          const userText = latestRun
+            ? records.messages.find((m) => m.id === latestRun.userMessageId)?.text
+            : undefined;
+          contextFields = {
+            requestText: extractRequestText(request, records.turnItems),
+            ...(userText !== undefined ? { userText } : {}),
           };
         }
-        const request = records.runtimeRequests.find(
-          (candidate) => candidate.id === input.requestId,
-        );
-        if (!request || request.status !== "pending") return null;
-        const latestRun = records.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
-        const userText = latestRun
-          ? records.messages.find((m) => m.id === latestRun.userMessageId)?.text
-          : undefined;
-        return {
-          requestText: extractRequestText(request, records.turnItems),
-          ...(userText !== undefined ? { userText } : {}),
-        };
-      })();
+      }
       if (contextFields === null) return;
 
       const project = yield* projects
@@ -438,17 +380,19 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       const projectTitle = Option.isSome(project) ? project.value.title : "";
       const threadTitle = thread.title ?? "";
 
-      const summaryContext: BarkSummaryContext = {
-        kind: input.kind,
-        projectTitle,
-        threadTitle,
-        isSubagent,
-        ...contextFields,
-        maxChars: barkPolicy.summaryMaxChars,
-      };
-
       const body = yield* Effect.promise(() =>
-        summarize(summaryContext, barkPolicy, config.stateDir),
+        summarize(
+          {
+            kind: input.kind,
+            projectTitle,
+            threadTitle,
+            isSubagent,
+            ...contextFields,
+            maxChars: barkPolicy.summaryMaxChars,
+          },
+          barkPolicy,
+          config.stateDir,
+        ),
       );
       const title = buildBarkNotificationTitle({
         kind: input.kind,
@@ -457,7 +401,7 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
         isSubagent,
       });
 
-      // Mark delivered before HTTP POST so concurrent/duplicate triggers cannot double-push.
+      // Mark delivered before HTTP POST so concurrent triggers cannot double-push.
       recordNotified(input.key);
 
       yield* Effect.tryPromise({
@@ -498,17 +442,16 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
   const scheduleDelivery = (
     pending: FiberMap.FiberMap<string>,
     input: Parameters<typeof deliver>[0],
-  ): Effect.Effect<void> =>
+  ) =>
     notifiedKeys.has(input.key) ? Effect.void : FiberMap.run(pending, input.key, deliver(input));
 
   const handleDomainEvent = (
     pending: FiberMap.FiberMap<string>,
     event: OrchestrationV2DomainEvent,
-  ): Effect.Effect<void> => {
+  ) => {
     if (event.type === "run.updated") {
-      if (event.payload.status !== "completed" && event.payload.status !== "failed") {
+      if (event.payload.status !== "completed" && event.payload.status !== "failed")
         return Effect.void;
-      }
       return scheduleDelivery(pending, {
         key: `run:${event.payload.status}:${event.payload.id}`,
         kind: event.payload.status,

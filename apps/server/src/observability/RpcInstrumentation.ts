@@ -7,19 +7,16 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 
 import { rpcRequestDuration, rpcRequestsTotal, withMetrics } from "./Metrics.ts";
+import { CUSTOM_RPC_AGGREGATES } from "../custom/rpcMetadata.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 const RPC_AGGREGATES = {
+  ...CUSTOM_RPC_AGGREGATES,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
-  [WS_METHODS.threadTranslationObserve]: "orchestrationV2",
-  [WS_METHODS.threadTranslationControl]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
-  [ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics]: "orchestration",
-  [ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover]: "orchestration",
-  [ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: "orchestration",
@@ -120,10 +117,6 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverPrepareTriage]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
   [WS_METHODS.serverRefreshUsageRates]: "server",
-  [WS_METHODS.serverGetTrafficSnapshot]: "server",
-  [WS_METHODS.serverDiagnoseTraffic]: "server",
-  [WS_METHODS.serverAcknowledgeTrafficAlerts]: "server",
-  [WS_METHODS.serverResetTrafficCircuitBreaker]: "server",
   [WS_METHODS.serverSignalProcess]: "server",
   [WS_METHODS.serverReportClientActivity]: "server",
   [WS_METHODS.workflowsSubscribe]: "workflows",

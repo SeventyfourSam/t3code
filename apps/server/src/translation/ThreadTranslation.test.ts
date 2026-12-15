@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Local mock HTTP translation server for tests.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Local mock HTTP translation server for tests.
 import * as NodeHttp from "node:http";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -36,6 +36,9 @@ import { DocumentText } from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Translation from "./ThreadTranslation.ts";
 
+const mockThreadManagement = (partial: Partial<ThreadManagementService["Service"]>) =>
+  Layer.succeed(ThreadManagementService, partial as unknown as ThreadManagementService["Service"]);
+
 const services = Translation.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-translation-" })),
   Layer.provide(
@@ -54,10 +57,10 @@ const services = Translation.layer.pipe(
       },
     }),
   ),
-  Layer.provide(Layer.mock(DocumentText)({})),
-  Layer.provide(Layer.mock(ThreadLaunchService)({})),
+  Layer.provide(Layer.succeed(DocumentText, {} as DocumentText["Service"])),
+  Layer.provide(Layer.succeed(ThreadLaunchService, {} as ThreadLaunchService["Service"])),
   Layer.provide(
-    Layer.mock(ThreadManagementService)({
+    mockThreadManagement({
       streamDomainEvents: Stream.empty,
       getThreadShell: () => Effect.succeed(null),
       getThreadSnapshotWindow: (threadId) =>
@@ -241,10 +244,10 @@ it.effect(
       const layer = Translation.layer.pipe(
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-translation-rq-" })),
         Layer.provide(ServerSettings.layerTest({})),
-        Layer.provide(Layer.mock(DocumentText)({})),
-        Layer.provide(Layer.mock(ThreadLaunchService)({})),
+        Layer.provide(Layer.succeed(DocumentText, {} as DocumentText["Service"])),
+        Layer.provide(Layer.succeed(ThreadLaunchService, {} as ThreadLaunchService["Service"])),
         Layer.provide(
-          Layer.mock(ThreadManagementService)({
+          mockThreadManagement({
             streamDomainEvents: Stream.empty,
             getThreadShell: (threadId) =>
               Effect.succeed(
@@ -472,10 +475,10 @@ it.effect(
               translation: { endpoint: server.url, model: "mock-translator" },
             }),
           ),
-          Layer.provide(Layer.mock(DocumentText)({})),
-          Layer.provide(Layer.mock(ThreadLaunchService)({})),
+          Layer.provide(Layer.succeed(DocumentText, {} as DocumentText["Service"])),
+          Layer.provide(Layer.succeed(ThreadLaunchService, {} as ThreadLaunchService["Service"])),
           Layer.provide(
-            Layer.mock(ThreadManagementService)({
+            mockThreadManagement({
               streamDomainEvents: Stream.empty,
               getThreadShell: (id) => Effect.succeed(makeClaudeShell(id) as never),
               getMessagesById: () => Effect.succeed(new Map()),
@@ -826,8 +829,8 @@ it.live(
               },
             }),
           ),
-          Layer.provide(Layer.mock(DocumentText)({})),
-          Layer.provide(Layer.mock(ThreadLaunchService)({})),
+          Layer.provide(Layer.succeed(DocumentText, {} as DocumentText["Service"])),
+          Layer.provide(Layer.succeed(ThreadLaunchService, {} as ThreadLaunchService["Service"])),
           Layer.provide(
             Layer.succeed(ThreadRetentionService.ThreadRetentionService, {
               streamPrunedItems: Stream.unwrap(
@@ -847,7 +850,7 @@ it.live(
             }),
           ),
           Layer.provide(
-            Layer.mock(ThreadManagementService)({
+            mockThreadManagement({
               streamDomainEvents: Stream.empty,
               getThreadShell: () => Effect.succeed(claudeShell as never),
               getMessagesById: (_threadId, ids) =>

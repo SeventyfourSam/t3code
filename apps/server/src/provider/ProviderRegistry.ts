@@ -33,6 +33,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
+import { retainedUsageLimitsOnMerge } from "../usage/custom/UsageLimitSourcesCustom.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -451,18 +452,7 @@ export const mergeProviderSnapshot = (
   return {
     ...(savedAccount?.status === "ready" ? nextWithoutMessage : nextProvider),
     ...savedAccount,
-    ...(nextProvider.usageLimits === undefined &&
-    previousProvider.usageLimits &&
-    nextProvider.enabled &&
-    (savedAccount ||
-      (nextProvider.auth.status === "authenticated" &&
-        (nextProvider.auth.email || nextProvider.auth.workspaceId) &&
-        nextProvider.auth.email?.toLowerCase() === previousProvider.auth.email?.toLowerCase() &&
-        nextProvider.auth.workspaceId === previousProvider.auth.workspaceId &&
-        nextProvider.auth.type === previousProvider.auth.type &&
-        nextProvider.auth.endpoint === previousProvider.auth.endpoint))
-      ? { usageLimits: previousProvider.usageLimits }
-      : {}),
+    ...retainedUsageLimitsOnMerge(previousProvider, nextProvider, savedAccount),
     models,
     ...(retainsReadyCatalog(
       previousProvider,

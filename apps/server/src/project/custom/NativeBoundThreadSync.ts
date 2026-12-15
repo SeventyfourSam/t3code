@@ -16,6 +16,8 @@ import type {
   ProviderAdapterThreadSnapshot,
   ProviderHistoryTool,
 } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -23,6 +25,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
@@ -48,6 +51,7 @@ import * as ProjectService from "../ProjectService.ts";
 const IMPORT_EVENT_PREFIX = "agent-session-import:v2";
 const NATIVE_HISTORY_READ_TIMEOUT = "2 minutes";
 const PATHLESS_SYNC_COOLDOWN_MS = 5 * 60_000;
+const ACTIVE_RUN_STATUSES = ["preparing", "starting", "running", "waiting", "queued"] as const;
 
 function messageEvents(input: {
   readonly threadId: ThreadId;
@@ -60,7 +64,6 @@ function messageEvents(input: {
     readonly providerThreadId: OrchestrationV2ProviderThread["id"];
   };
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
-  const ordinal = input.index + 1;
   const suffix = input.native
     ? `native:${input.native.providerThreadId}:${input.native.sourceId}`
     : String(input.index).padStart(6, "0");
@@ -78,7 +81,7 @@ function messageEvents(input: {
     providerTurnId: null,
     nativeItemRef: null,
     parentItemId: null,
-    ordinal,
+    ordinal: input.index + 1,
     status: "completed" as const,
     title: null,
     startedAt: at,
@@ -209,9 +212,27 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
-  const historyServices = yield* Effect.context<
-    Digest.Digest | FileSystem.FileSystem | Path.Path
-  >();
+  const digestOpt = yield* Effect.serviceOption(Digest.Digest);
+  const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const fallback =
+    Option.isNone(digestOpt) || Option.isNone(fsOpt) || Option.isNone(pathOpt)
+      ? yield* Effect.gen(function* () {
+          const digest = yield* Digest.Digest;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          return { digest, fs, path };
+        }).pipe(Effect.provide(Layer.merge(NodeCrypto.layerDigest, NodeServices.layer)))
+      : null;
+  const digest = Option.getOrElse(digestOpt, () => fallback!.digest);
+  const defaultFs = Option.getOrElse(fsOpt, () => fallback!.fs);
+  const defaultPath = Option.getOrElse(pathOpt, () => fallback!.path);
+  const provideHistoryServices = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(Digest.Digest, digest),
+      Effect.provideService(FileSystem.FileSystem, defaultFs),
+      Effect.provideService(Path.Path, defaultPath),
+    );
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
@@ -239,17 +260,16 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
     ) {
       const fs = yield* FileSystem.FileSystem;
       if (!(yield* fs.exists(file))) {
-        const companions = yield* Effect.forEach(historyFiles?.companions ?? [], (path) =>
-          fs.exists(path),
+        const companions = yield* Effect.forEach(historyFiles?.companions ?? [], (p) =>
+          fs.exists(p),
         );
-        const absent: ProviderAdapterThreadSnapshot = {
+        return {
           providerThread,
           messages: [],
           runtimeRequests: [],
           historyProfile: file,
           ...(companions.some(Boolean) ? {} : { historyMissing: true as const }),
-        };
-        return absent;
+        } satisfies ProviderAdapterThreadSnapshot;
       }
     }
     if (isTrafficThreadCircuitTripped(thread.id)) {
@@ -314,31 +334,27 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
     nativeThreadId: string,
     workspaceRoot: string,
   ) =>
-    readSnapshotRaw(thread, providerThread, nativeThreadId, workspaceRoot).pipe(
-      Effect.provide(historyServices),
-    );
+    provideHistoryServices(readSnapshotRaw(thread, providerThread, nativeThreadId, workspaceRoot));
 
   const syncedPathlessCache = new Map<
     ThreadId,
-    {
-      readonly providerThreadId: OrchestrationV2ProviderThread["id"];
-      readonly syncedAtMs: number;
-    }
+    { readonly providerThreadId: OrchestrationV2ProviderThread["id"]; readonly syncedAtMs: number }
   >();
 
   const reconcile = Effect.fn("NativeBoundThreadSync.reconcile")(function* (threadId: ThreadId) {
     const binding = yield* orchestrator.getThreadRecords(threadId, ["providerThreads", "runs"], {
-      runStatuses: ["preparing", "starting", "running", "waiting", "queued"],
+      runStatuses: [...ACTIVE_RUN_STATUSES],
     });
     if (
       binding.thread.deletedAt ||
       binding.thread.nativeDeletionPending ||
       binding.runs.length ||
       !binding.thread.activeProviderThreadId
-    )
+    ) {
       return;
+    }
     const provider = binding.providerThreads.find(
-      (row) => row.id === binding.thread.activeProviderThreadId,
+      (r) => r.id === binding.thread.activeProviderThreadId,
     );
     const nativeId = provider?.nativeThreadRef?.nativeId;
     if (
@@ -346,15 +362,17 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
       !nativeId ||
       provider.nativeThreadRef?.strength !== "strong" ||
       provider.appThreadId !== threadId
-    )
+    ) {
       return;
+    }
     if (
       (provider.driver === "antigravity" ||
         provider.driver === "acpRegistry" ||
         provider.driver === "codex") &&
       binding.thread.historyOrigin !== "v1_import"
-    )
+    ) {
       return;
+    }
     const project = yield* projects.getById(binding.thread.projectId);
     if (Option.isNone(project)) return;
     const snapshot = yield* readSnapshotRaw(
@@ -368,6 +386,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
     const rows = snapshot.messages.filter(
       (m) => (m.role === "user" || m.role === "assistant") && m.text.trim(),
     );
+
     yield* threadCommands.withLock(
       threadId,
       Effect.gen(function* () {
@@ -378,19 +397,17 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           "providerTurns",
           "attempts",
         ]);
+        const liveProvider = current.providerThreads.find((r) => r.id === provider.id);
         if (
           current.thread.deletedAt ||
           current.thread.nativeDeletionPending ||
           current.thread.activeProviderThreadId !== provider.id ||
           !DateTime.Equivalence(current.thread.updatedAt, binding.thread.updatedAt) ||
-          current.providerThreads.find((row) => row.id === provider.id)?.nativeThreadRef
-            ?.nativeId !== nativeId ||
-          current.runs.some((r) =>
-            ["preparing", "starting", "running", "waiting", "queued"].includes(r.status),
-          )
-        )
+          liveProvider?.nativeThreadRef?.nativeId !== nativeId ||
+          current.runs.some((r) => (ACTIVE_RUN_STATUSES as readonly string[]).includes(r.status))
+        ) {
           return;
-        const liveProvider = current.providerThreads.find((row) => row.id === provider.id)!;
+        }
         const rewinds = yield* sql<{
           status: string;
         }>`SELECT status FROM orchestration_v2_effect_outbox
@@ -405,6 +422,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           known.profile !== snapshot.historyProfile
         )
           return;
+
         if (snapshot.historyMissing) {
           if (
             !known ||
@@ -422,16 +440,18 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
                 (a.nativeThreadId !== nativeId ||
                   a.providerInstanceId !== provider.providerInstanceId),
             )
-          )
+          ) {
             return;
+          }
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           if (
             !(yield* fs.exists(path.dirname(known.path))) ||
             (yield* fs.exists(known.path)) ||
             (yield* fs.exists(known.path + ".zst"))
-          )
+          ) {
             return;
+          }
           const projection = yield* projections.getThreadRecords(threadId, [
             "providerThreads",
             "providerSessions",
@@ -464,6 +484,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           });
           return;
         }
+
         const head = snapshot.retainedHistoryIds
           ? snapshot.retainedHistoryIds.at(-1)
           : known?.nativeId === nativeId && known.profile === snapshot.historyProfile
@@ -486,16 +507,18 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
             .toSorted((a, b) => b.ordinal - a.ordinal);
           for (const run of candidates) {
             if (run.providerThreadId !== provider.id || !run.activeAttemptId) break;
-            const attempt = attempts.get(run.activeAttemptId);
-            const turn = attempt?.providerTurnId && turns.get(attempt.providerTurnId);
+            const turn = turns.get(
+              attempts.get(run.activeAttemptId)?.providerTurnId ?? ("" as never),
+            );
             const cursor = turn?.nativeTurnRef?.nativeId;
             if (
               !cursor ||
               (turn.nativeThreadRef?.nativeId && turn.nativeThreadRef.nativeId !== nativeId) ||
-              retained.has(cursor)
-            )
+              retained.has(cursor) ||
+              (!rolledBack.size && cursor !== known.head)
+            ) {
               break;
-            if (!rolledBack.size && cursor !== known.head) break;
+            }
             rolledBack.add(run.id);
             mirrored.push({
               type: "run.updated",
@@ -513,8 +536,8 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
                 rolledBack.has(r.id) && r.rootNodeId ? [r.rootNodeId] : [],
               ),
             });
-            for (const node of old.nodes)
-              if (node.runId && rolledBack.has(node.runId))
+            for (const node of old.nodes) {
+              if (node.runId && rolledBack.has(node.runId)) {
                 mirrored.push({
                   type: "node.updated",
                   threadId,
@@ -524,8 +547,10 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
                   occurredAt: yield* DateTime.now,
                   payload: { ...node, status: "rolled_back" },
                 });
-            for (const check of old.checkpoints)
-              if (check.runId && rolledBack.has(check.runId))
+              }
+            }
+            for (const check of old.checkpoints) {
+              if (check.runId && rolledBack.has(check.runId)) {
                 mirrored.push({
                   type: "checkpoint.captured",
                   threadId,
@@ -535,6 +560,8 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
                   occurredAt: yield* DateTime.now,
                   payload: { ...check, status: "stale" },
                 });
+              }
+            }
           }
         }
         if (
@@ -575,6 +602,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           });
         }
         if (mirrored.length) yield* eventSink.write({ events: mirrored });
+
         const active = new Set(
           current.runs
             .filter(
@@ -602,6 +630,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         let truncationNotice:
           | Extract<OrchestrationV2TurnItem, { type: "system_notice" }>
           | undefined;
+
         if (
           !current.runs.length &&
           visible.length &&
@@ -629,8 +658,9 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
             visible.every((m) => byMessage.has(m.id)) &&
             thoughts.every((t, i) => nativeThoughts[i]?.text === t.text)
           ) {
-            for (const [i, m] of visible.entries())
+            for (const [i, m] of visible.entries()) {
               existing.set(matched[i]!.id, { messageId: m.id, itemId: byMessage.get(m.id)! });
+            }
             truncationNotice = turnItems.find(
               (item): item is Extract<OrchestrationV2TurnItem, { type: "system_notice" }> =>
                 item.type === "system_notice" &&
@@ -640,6 +670,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
               existing.set(nativeThoughts[i]!.id, { itemId: t.id });
           }
         }
+
         let boundary =
           existing.size || !last
             ? -1
@@ -654,8 +685,8 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
             (_, i) =>
               i >= tail.length - 1 &&
               tail.every((old, j) => {
-                const candidate = plain[i - tail.length + 1 + j]!.m;
-                return candidate.role === old.role && candidate.text === old.text;
+                const c = plain[i - tail.length + 1 + j]!.m;
+                return c.role === old.role && c.text === old.text;
               }),
           );
           if (anchors.length === 1) {
@@ -678,6 +709,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
             boundary = candidates[0]!.index;
           }
         }
+
         const startIndex = (boundary ?? -1) + 1;
         const additions = rows.slice(startIndex);
         if (!additions.length) return;
@@ -723,8 +755,6 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
               cwd: current.thread.worktreePath ?? project.value.workspaceRoot,
               idAllocator,
             })),
-          );
-          events.push(
             ...nativeMessageEvents(
               threadId,
               provider,
@@ -759,11 +789,14 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         if (events.length) yield* eventSink.write({ events });
       }),
     );
+
     if (snapshot.transcriptPath) {
       syncedPathlessCache.delete(threadId);
     } else {
-      const syncedAtMs = yield* Clock.currentTimeMillis;
-      syncedPathlessCache.set(threadId, { providerThreadId: provider.id, syncedAtMs });
+      syncedPathlessCache.set(threadId, {
+        providerThreadId: provider.id,
+        syncedAtMs: yield* Clock.currentTimeMillis,
+      });
     }
     return snapshot.transcriptPath;
   });
@@ -782,9 +815,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           Effect.Error<ReturnType<typeof reconcile>>
         >();
         reads.set(threadId, deferred);
-        const result = yield* Effect.exit(
-          restore(reconcile(threadId).pipe(Effect.provide(historyServices))),
-        );
+        const result = yield* Effect.exit(restore(provideHistoryServices(reconcile(threadId))));
         reads.delete(threadId);
         yield* Deferred.done(deferred, result);
         if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
@@ -817,8 +848,14 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
       yield* Effect.addFinalizer(release);
       return;
     }
-    const fs = yield* FileSystem.FileSystem;
-    const pathsService = yield* Path.Path;
+    const fs = Option.getOrElse(
+      yield* Effect.serviceOption(FileSystem.FileSystem),
+      () => defaultFs,
+    );
+    const pathsService = Option.getOrElse(
+      yield* Effect.serviceOption(Path.Path),
+      () => defaultPath,
+    );
     const scope = yield* Scope.make();
     watchers.set(threadId, { references: 1, stop: () => Scope.close(scope, Exit.void) });
     yield* Effect.addFinalizer(release);
@@ -844,25 +881,23 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
       >();
       const lastFingerprintByPath = new Map<string, string>();
       let syncInFlight = 0;
+
       const fingerprintFor = (dir: string, names: ReadonlySet<string>) =>
         Effect.forEach([...names].toSorted(), (entry) =>
           fs.stat(pathsService.join(dir, entry)).pipe(
             Effect.map((info) => {
               const size = Number(info.size);
-              if (size === 0 && (entry.endsWith("-wal") || entry.endsWith("-journal"))) {
-                return null;
-              }
+              if (size === 0 && (entry.endsWith("-wal") || entry.endsWith("-journal"))) return null;
               const mtime = Option.getOrElse(
-                Option.map(info.mtime, (date) => date.getTime()),
+                Option.map(info.mtime, (d) => d.getTime()),
                 () => 0,
               );
               return `${entry}:${size}:${mtime}`;
             }),
             Effect.orElseSucceed(() => null),
           ),
-        ).pipe(
-          Effect.map((parts) => parts.filter((part): part is string => part !== null).join("|")),
-        );
+        ).pipe(Effect.map((parts) => parts.filter((p): p is string => p !== null).join("|")));
+
       const recordSyncedPath = (path: string) =>
         fingerprintFor(
           pathsService.dirname(path),
@@ -871,17 +906,15 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           Effect.tap((fingerprint) =>
             Effect.sync(() => {
               lastFingerprintByPath.set(path, fingerprint);
-              if (fingerprint.length > 0) {
+              if (fingerprint.length > 0)
                 syncedTranscriptCache.set(threadId, { path, fingerprint });
-              }
             }),
           ),
         );
-      const refreshFingerprints = Effect.forEach(
-        [...watchSpecs.entries()],
-        ([path]) => recordSyncedPath(path),
-        { discard: true },
-      );
+
+      const refreshFingerprints = Effect.forEach([...watchSpecs.keys()], recordSyncedPath, {
+        discard: true,
+      });
       const runSync = Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           syncInFlight += 1;
@@ -899,18 +932,17 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           );
         }),
       );
+
       const watch = Effect.fn("NativeBoundThreadSync.watchTranscript")(function* (path: string) {
         if (watched.has(path)) return;
         watched.add(path);
         const dir = pathsService.dirname(path);
-        const name = pathsService.basename(path);
-        const watchNames = watchNamesForPath(name);
+        const watchNames = watchNamesForPath(pathsService.basename(path));
         watchSpecs.set(path, { dir, names: watchNames });
         const initialFingerprint = yield* fingerprintFor(dir, watchNames);
         lastFingerprintByPath.set(path, initialFingerprint);
-        if (initialFingerprint.length > 0) {
+        if (initialFingerprint.length > 0)
           syncedTranscriptCache.set(threadId, { path, fingerprint: initialFingerprint });
-        }
         yield* fs.watch(dir).pipe(
           Stream.filter(
             (event) => syncInFlight === 0 && watchNames.has(pathsService.basename(event.path)),
@@ -918,8 +950,8 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           Stream.debounce("750 millis"),
           Stream.runForEach(() =>
             Effect.gen(function* () {
-              const nextFingerprint = yield* fingerprintFor(dir, watchNames);
-              if (nextFingerprint === lastFingerprintByPath.get(path)) return;
+              if ((yield* fingerprintFor(dir, watchNames)) === lastFingerprintByPath.get(path))
+                return;
               yield* runSync;
             }),
           ),
@@ -934,6 +966,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           Effect.forkIn(scope),
         );
       });
+
       for (const path of paths) yield* watch(path);
       const afterSequence = yield* eventSink.latestSequence({ threadId });
       let watchedProvider: OrchestrationV2ProviderThread["id"] | null = null;
@@ -945,8 +978,9 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
               event.type !== "run.updated" ||
               !["completed", "failed", "cancelled"].includes(event.payload.status) ||
               event.payload.providerThreadId === pathlessProvider
-            )
+            ) {
               return;
+            }
             if (event.payload.providerThreadId === watchedProvider && watched.size > 0) {
               yield* refreshFingerprints;
               return;
@@ -966,13 +1000,14 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         Effect.ignore,
         Effect.forkIn(scope),
       );
+
       const cached = syncedTranscriptCache.get(threadId);
       if (cached) {
-        const cachedFingerprint = yield* fingerprintFor(
+        const fp = yield* fingerprintFor(
           pathsService.dirname(cached.path),
           watchNamesForPath(pathsService.basename(cached.path)),
         );
-        if (cachedFingerprint.length > 0 && cachedFingerprint === cached.fingerprint) {
+        if (fp.length > 0 && fp === cached.fingerprint) {
           yield* watch(cached.path);
           return;
         }
@@ -982,7 +1017,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         const [nowMs, activeProviderId] = yield* Effect.all([
           Clock.currentTimeMillis,
           orchestrator.getThreadRecords(threadId, [], {}).pipe(
-            Effect.map((records) => records.thread.activeProviderThreadId),
+            Effect.map((r) => r.thread.activeProviderThreadId),
             Effect.orElseSucceed(() => null),
           ),
         ]);
@@ -995,13 +1030,10 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         }
       }
       const nativePath = yield* runSync;
-      if (nativePath) {
-        yield* watch(nativePath);
-      } else {
+      if (nativePath) yield* watch(nativePath);
+      else {
         const syncedPathless = syncedPathlessCache.get(threadId);
-        if (syncedPathless) {
-          pathlessProvider = syncedPathless.providerThreadId;
-        }
+        if (syncedPathless) pathlessProvider = syncedPathless.providerThreadId;
       }
     });
     yield* follow.pipe(

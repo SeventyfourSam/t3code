@@ -23,12 +23,9 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
-import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -55,7 +52,6 @@ import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as AgentSessionImporter from "./AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
-import { matchImportedMessages } from "./NativeHistoryEvents.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -64,15 +60,6 @@ import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
 const projectId = ProjectId.make("agent-session-import-project");
 const timestamp = "2026-09-01T10:00:00.000Z";
-it("locates a truncated import without assigning repeated replies to the wrong turn", () => {
-  const rows = ["prompt", "first answer", "second prompt", "second answer"].map((text, i) => ({
-    text,
-    role: i % 2 ? "assistant" : "user",
-    id: i,
-  }));
-  expect(matchImportedMessages([rows[0]!, rows[3]!], rows)?.map((row) => row.id)).toEqual([0, 3]);
-  expect(matchImportedMessages([rows[0]!, rows[1]!], [...rows, rows[1]!])).toBeUndefined();
-});
 const now = DateTime.makeUnsafe(timestamp);
 const stores = Layer.mergeAll(
   EventStore.layer,
@@ -387,10 +374,6 @@ const makeImporter = Effect.fn(function* (
           layerProjectService,
           layerAdapterRegistry,
           sinkLayer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-          Layer.succeed(SqlClient.SqlClient, sql),
-          Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
           settings,
           Layer.succeed(IdAllocator.IdAllocatorV2, yield* IdAllocator.IdAllocatorV2),
           Layer.succeed(
@@ -420,8 +403,6 @@ const makeImporter = Effect.fn(function* (
   return {
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
-    syncBoundThread: importer.syncBoundThread,
-    followBoundThread: importer.followBoundThread,
     published,
   };
 });
@@ -614,156 +595,6 @@ it.effect("counts only new threads when re-importing cached and recovered transc
       runtimePayload: { importedTranscripts: [recovered.source, duplicate] },
     });
   }).pipe(Effect.scoped, Effect.provide(persistence)),
-);
-
-it.effect("repairs a partial import before recording the advanced native cursor", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
-    const original = candidate(CODEX_MODEL_SELECTION, "partial-retry");
-    const threadId = importId(original);
-    const importer = yield* makeImporter([original]);
-    yield* sql`CREATE TEMP TRIGGER fail_runtime BEFORE INSERT ON provider_session_runtime BEGIN SELECT RAISE(ABORT, 'test runtime failure'); END`;
-    expect(yield* importer.run).toEqual({ importedCount: 0, skippedCount: 1 });
-    yield* sql`DROP TRIGGER fail_runtime`;
-    expect(yield* runtimes.list()).toEqual([]);
-    const continued = candidate(CODEX_MODEL_SELECTION, original.source.providerSessionId);
-    continued.source.size = 200;
-    continued.source.mtimeMs = 3;
-    continued.thread.messages.push(
-      { role: "user", text: "Continue outside T3", createdAt: timestamp },
-      { role: "assistant", text: "Native continuation", createdAt: timestamp },
-    );
-    // A lost runtime-index write must not strand later messages.
-    expect(yield* (yield* makeImporter([continued])).run).toEqual({
-      importedCount: 0,
-      skippedCount: 0,
-    });
-    expect(yield* runtimes.list()).toHaveLength(1);
-    expect(
-      (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
-        (message) => message.text,
-      ),
-    ).toEqual(["Fix it", "Fixed", "Continue outside T3", "Native continuation"]);
-  }).pipe(Effect.scoped, Effect.provide(persistence)),
-);
-
-it.effect(
-  "opening a bound thread reconciles later native turns exactly once after it has runs",
-  () =>
-    Effect.gen(function* () {
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const source = candidate(CODEX_MODEL_SELECTION, "external-turns");
-      const threadId = importId(source);
-      const rows = [...source.thread.messages];
-      // The scanner saw the last user prompt before the assistant finished writing.
-      source.thread.messages.pop();
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-native-mirror-" });
-      const transcript = path.join(profile, "session.jsonl");
-      yield* fs.writeFileString(transcript, "fixture");
-      let absent = false;
-      let currentProfile = profile;
-      const adapter = {
-        openSession: () =>
-          Effect.succeed({
-            readThreadSnapshot: ({
-              providerThread,
-            }: ProviderAdapter.ProviderAdapterReadThreadSnapshotInput) =>
-              Effect.succeed({
-                providerThread,
-                runtimeRequests: [],
-                transcriptPath: transcript,
-                historyTools: [
-                  {
-                    afterMessageId: MessageId.make("item-2"),
-                    nativeId: "external-cmd",
-                    status: "completed",
-                    detail: {
-                      type: "command_execution",
-                      input: "pwd",
-                      output: "fixture",
-                      exitCode: 0,
-                    },
-                  },
-                ],
-                historyProfile: currentProfile,
-                ...(absent ? { historyMissing: true } : {}),
-                retainedHistoryIds: rows.filter((_, i) => i % 2 === 1).map((_, i) => `turn-${i}`),
-                nativeCursorByMessage: new Map(
-                  rows.map((_, i) => [`item-${i}`, `turn-${Math.floor(i / 2)}`]),
-                ),
-                messages: rows.map((m, index) => ({
-                  ...m,
-                  threadId,
-                  id: MessageId.make(`item-${index}`),
-                  createdAt: now,
-                  updatedAt: now,
-                  runId: null,
-                  nodeId: null,
-                  streaming: false,
-                  attachments: [],
-                  createdBy: m.role === "user" ? "user" : "agent",
-                  creationSource: "provider",
-                })),
-              }),
-          }),
-      } as unknown as ProviderAdapter.ProviderAdapter["Service"];
-      const importer = yield* makeImporter([source], Effect.void, () => Effect.succeed(adapter));
-      yield* importer.run;
-      yield* importer.syncBoundThread(threadId);
-      expect(
-        (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map((m) => m.text),
-      ).toEqual(["Fix it", "Fixed"]);
-      for (const text of ["first external", "second external"]) {
-        rows.push(
-          { role: "user", text, createdAt: timestamp },
-          { role: "assistant", text: "same reply", createdAt: timestamp },
-        );
-        yield* importer.syncBoundThread(threadId);
-        yield* importer.syncBoundThread(threadId);
-      }
-      const projection = yield* projections.getThreadRecords(threadId, ["runs", "messages"]);
-      expect(projection.runs.map((r) => r.ordinal)).toEqual([1, 2, 3]);
-      expect(projection.messages).toHaveLength(6);
-      expect(projection.messages.filter((m) => m.runId)).toHaveLength(6);
-      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
-      expect(turnItems.filter((t) => t.type === "command_execution")).toMatchObject([
-        { input: "pwd", output: "fixture" },
-      ]);
-      rows.splice(-2);
-      yield* importer.syncBoundThread(threadId);
-      const rewound = yield* projections.getThreadRecords(threadId, ["runs", "checkpoints"]);
-      expect(rewound.runs.map((run) => run.status)).toEqual([
-        "completed",
-        "completed",
-        "rolled_back",
-      ]);
-      expect(rewound.checkpoints.some((checkpoint) => checkpoint.status === "stale")).toBe(true);
-      absent = true;
-      yield* importer.syncBoundThread(threadId);
-      expect((yield* projections.getThread(threadId)).deletedAt).toBeNull();
-      yield* fs.remove(transcript);
-      currentProfile = profile + "-other";
-      yield* importer.syncBoundThread(threadId);
-      expect((yield* projections.getThread(threadId)).deletedAt).toBeNull();
-      currentProfile = profile;
-      const sql = yield* SqlClient.SqlClient;
-      const providerThreadId = (yield* projections.getThread(threadId)).activeProviderThreadId;
-      yield* sql`INSERT INTO orchestration_v2_effect_outbox
-        (effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,created_at,updated_at)
-        VALUES ('fixture-rewind','fixture-rewind',${threadId},'provider-thread.rollback',json_object('providerThreadId',${providerThreadId}),'running',1,${timestamp},${timestamp},${timestamp})`;
-      yield* importer.syncBoundThread(threadId);
-      expect((yield* projections.getThread(threadId)).deletedAt).toBeNull();
-      yield* sql`UPDATE orchestration_v2_effect_outbox SET status='succeeded' WHERE effect_id='fixture-rewind'`;
-      yield* importer.syncBoundThread(threadId);
-      expect((yield* projections.getThread(threadId)).deletedAt).not.toBeNull();
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(Layer.mergeAll(persistence, NodeServices.layer, NodeCrypto.layer)),
-    ),
 );
 
 it.effect("re-import brings a continued transcript into an import thread with no runs", () =>
@@ -1247,232 +1078,4 @@ it.effect("imports under a policy ceiling in the project's default, kept under t
       "auto-accept-edits",
     );
   }).pipe(Effect.scoped, Effect.provide(persistence)),
-);
-
-it.effect(
-  "followBoundThread ignores self-caused SQLite WAL events and still syncs real DB updates",
-  () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-follow-wal-" });
-      const dbPath = path.join(dir, "session-1.db");
-      const walPath = `${dbPath}-wal`;
-      yield* fs.writeFileString(dbPath, "initial-db");
-
-      const watchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
-      const watchStarted = yield* Deferred.make<void>();
-      let secondReadCompleted = false;
-      const secondSyncRefreshed = yield* Deferred.make<void>();
-      const customFs: FileSystem.FileSystem = {
-        ...fs,
-        stat: (target) =>
-          fs
-            .stat(target)
-            .pipe(
-              Effect.tap(() =>
-                secondReadCompleted && target === dbPath
-                  ? Deferred.succeed(secondSyncRefreshed, undefined)
-                  : Effect.void,
-              ),
-            ),
-        watch: (watchDir) =>
-          watchDir === dir
-            ? Stream.unwrap(
-                Deferred.succeed(watchStarted, undefined).pipe(
-                  Effect.as(Stream.fromQueue(watchEvents)),
-                ),
-              )
-            : Stream.never,
-      };
-
-      const source = candidate(CODEX_MODEL_SELECTION, "session-1");
-      const threadId = importId(source);
-      let openCount = 0;
-      const secondOpen = yield* Deferred.make<void>();
-      const adapter = {
-        openSession: () =>
-          Effect.gen(function* () {
-            openCount += 1;
-            if (openCount === 2) {
-              yield* Deferred.succeed(secondOpen, undefined);
-            }
-            // Simulate SQLite WAL sidecar create/delete caused by read-only open/close.
-            yield* fs.writeFileString(walPath, "");
-            yield* Queue.offer(watchEvents, { _tag: "Update", path: walPath });
-            yield* fs.remove(walPath);
-            yield* Queue.offer(watchEvents, { _tag: "Remove", path: walPath });
-            return {
-              readThreadSnapshot: ({
-                providerThread,
-              }: {
-                providerThread: OrchestrationV2ProviderThread;
-              }) => {
-                if (openCount === 2) {
-                  secondReadCompleted = true;
-                }
-                return Effect.succeed({
-                  providerThread,
-                  transcriptPath: dbPath,
-                  historyProfile: dbPath,
-                  messages: source.thread.messages.map((m, index) => ({
-                    ...m,
-                    threadId,
-                    id: MessageId.make(`item-${index}`),
-                    createdAt: now,
-                    updatedAt: now,
-                    runId: null,
-                    nodeId: null,
-                    streaming: false,
-                    attachments: [],
-                    createdBy: m.role === "user" ? "user" : "agent",
-                    creationSource: "provider",
-                  })),
-                });
-              },
-            };
-          }),
-      } as unknown as ProviderAdapter.ProviderAdapter["Service"];
-
-      const importer = yield* makeImporter([source], Effect.void, () => Effect.succeed(adapter));
-      yield* importer.run;
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* importer
-            .followBoundThread(threadId)
-            .pipe(Effect.provideService(FileSystem.FileSystem, customFs));
-          yield* Deferred.await(watchStarted);
-          expect(openCount).toBe(1);
-
-          // Delayed empty WAL event after sync must not re-trigger openSession.
-          yield* fs.writeFileString(walPath, "");
-          yield* Queue.offer(watchEvents, { _tag: "Update", path: walPath });
-          yield* fs.remove(walPath);
-          yield* Queue.offer(watchEvents, { _tag: "Remove", path: walPath });
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust("2 seconds");
-          yield* Effect.yieldNow;
-          expect(openCount).toBe(1);
-
-          // A genuine external DB write must still trigger a single sync without looping.
-          yield* fs.writeFileString(dbPath, "initial-db-plus-external-turn");
-          yield* Queue.offer(watchEvents, { _tag: "Update", path: dbPath });
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust("2 seconds");
-          yield* Deferred.await(secondOpen);
-          yield* Deferred.await(secondSyncRefreshed);
-          expect(openCount).toBe(2);
-
-          yield* TestClock.adjust("2 seconds");
-          yield* Effect.yieldNow;
-          expect(openCount).toBe(2);
-        }),
-      );
-
-      // Re-subscribing after closing the watcher must reuse the cached fingerprint without reopening.
-      const reopenWatchEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
-      const reWatchStarted = yield* Deferred.make<void>();
-      const reopenFs: FileSystem.FileSystem = {
-        ...fs,
-        watch: (watchDir) =>
-          watchDir === dir
-            ? Stream.unwrap(
-                Deferred.succeed(reWatchStarted, undefined).pipe(
-                  Effect.as(Stream.fromQueue(reopenWatchEvents)),
-                ),
-              )
-            : Stream.never,
-      };
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* importer
-            .followBoundThread(threadId)
-            .pipe(Effect.provideService(FileSystem.FileSystem, reopenFs));
-          yield* Deferred.await(reWatchStarted);
-        }),
-      );
-      expect(openCount).toBe(2);
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
-);
-
-it.effect(
-  "followBoundThread caches pathless ACP syncs during cooldown and avoids post-turn re-syncs",
-  () =>
-    Effect.gen(function* () {
-      const source = candidate(CODEX_MODEL_SELECTION, "pathless-session-1");
-      const threadId = importId(source);
-      let openCount = 0;
-      const firstOpenDone = yield* Deferred.make<void>();
-      const secondOpenDone = yield* Deferred.make<void>();
-      const adapter = {
-        openSession: () =>
-          Effect.sync(() => {
-            openCount += 1;
-            return {
-              readThreadSnapshot: ({
-                providerThread,
-              }: {
-                providerThread: OrchestrationV2ProviderThread;
-              }) =>
-                Effect.succeed({
-                  providerThread,
-                  messages: source.thread.messages.map((m, index) => ({
-                    ...m,
-                    threadId,
-                    id: MessageId.make(`pathless-item-${index}`),
-                    createdAt: now,
-                    updatedAt: now,
-                    runId: null,
-                    nodeId: null,
-                    streaming: false,
-                    attachments: [],
-                    createdBy: m.role === "user" ? "user" : "agent",
-                    creationSource: "provider",
-                  })),
-                }).pipe(
-                  Effect.tap(() =>
-                    openCount === 1
-                      ? Deferred.succeed(firstOpenDone, undefined)
-                      : Deferred.succeed(secondOpenDone, undefined),
-                  ),
-                ),
-            };
-          }),
-      } as unknown as ProviderAdapter.ProviderAdapter["Service"];
-
-      const importer = yield* makeImporter([source], Effect.void, () => Effect.succeed(adapter));
-      yield* importer.run;
-
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* importer.followBoundThread(threadId);
-          yield* Deferred.await(firstOpenDone);
-          yield* Effect.yieldNow;
-          expect(openCount).toBe(1);
-        }),
-      );
-
-      // Re-subscribing within the 5-minute cooldown must not cold-start again.
-      yield* TestClock.adjust("2 minutes");
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* importer.followBoundThread(threadId);
-          yield* Effect.yieldNow;
-          yield* TestClock.adjust("5 seconds");
-          yield* Effect.yieldNow;
-          expect(openCount).toBe(1);
-        }),
-      );
-
-      // After the 5-minute cooldown expires, re-subscribing may sync once more.
-      yield* TestClock.adjust("4 minutes");
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* importer.followBoundThread(threadId);
-          yield* Deferred.await(secondOpenDone);
-          yield* Effect.yieldNow;
-          expect(openCount).toBe(2);
-        }),
-      );
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
 );

@@ -4,28 +4,31 @@ import {
   type ProviderInstanceId,
   type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
+import { ProviderDriverError } from "../Errors.ts";
 import {
   parseCliVersionResult,
   spawnAndCollect,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import { FetchHttpClient } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { reportTrafficColdStart } from "../../traffic/TrafficMonitorHook.ts";
+import { deleteAntigravityHistory } from "../acp/custom/antigravityAcpCustom.ts";
 import { antigravityAccountEmail, readAntigravityQuota } from "../antigravityQuota.ts";
 
 export type AntigravityQuotaProbeResult = ServerProviderUsageLimits & {
   readonly cliEmail?: string | undefined;
 };
 
-export function makeCustomAntigravityQuotaProbe<E1, E2>(input: {
+export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(input: {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
   readonly platform: NodeJS.Platform;
@@ -45,7 +48,11 @@ export function makeCustomAntigravityQuotaProbe<E1, E2>(input: {
     E2,
     Scope.Scope
   >;
-  readonly renewSession: Effect.Effect<void>;
+  readonly startDisposableRuntime: Effect.Effect<void, E3, Scope.Scope>;
+  readonly withAuthProcess: (
+    close: Effect.Effect<void>,
+    effect: Effect.Effect<void, E3, Scope.Scope>,
+  ) => Effect.Effect<void, E4, Scope.Scope>;
   readonly fallbackProbe: Effect.Effect<AntigravityQuotaProbeResult>;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
@@ -125,6 +132,14 @@ export function makeCustomAntigravityQuotaProbe<E1, E2>(input: {
         )
       : undefined;
 
+  const renewSession = Effect.gen(function* () {
+    const processScope = yield* Scope.make();
+    yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
+    yield* input
+      .withAuthProcess(Scope.close(processScope, Exit.void), input.startDisposableRuntime)
+      .pipe(Effect.provideService(Scope.Scope, processScope));
+  }).pipe(Effect.scoped, Effect.timeout("40 seconds"), Effect.ignore);
+
   const renew = Effect.sync(() => {
     reportTrafficColdStart({
       provider: "antigravity",
@@ -132,7 +147,7 @@ export function makeCustomAntigravityQuotaProbe<E1, E2>(input: {
       threadId: null,
       detail: "quota access_token refresh",
     });
-  }).pipe(Effect.andThen(input.renewSession));
+  }).pipe(Effect.andThen(renewSession));
 
   return Effect.gen(function* () {
     const direct = yield* readAntigravityQuota(
@@ -153,3 +168,17 @@ export function makeCustomAntigravityQuotaProbe<E1, E2>(input: {
     return yield* input.fallbackProbe;
   });
 }
+
+export const deleteAntigravityNativeHistory =
+  (driver: ProviderDriverKind, instanceId: ProviderInstanceId, profileDirectory: string) =>
+  ({ cwd, nativeId }: { readonly cwd: string; readonly nativeId: string }) =>
+    Effect.tryPromise({
+      try: () => deleteAntigravityHistory(profileDirectory, cwd, nativeId),
+      catch: (cause) =>
+        new ProviderDriverError({
+          driver,
+          instanceId,
+          detail: "Could not delete Antigravity session history.",
+          cause,
+        }),
+    });

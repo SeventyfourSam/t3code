@@ -19,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { disableIdleLeasePolling } from "../custom/privacy.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
 
 export class BackgroundPolicy extends Context.Service<
@@ -272,6 +273,25 @@ export const make = Effect.fn("background.policy.make")(function* () {
     snapshot,
     (current) => current.shouldRunOpportunisticWork,
   );
+
+  yield* Effect.forever(
+    Effect.sleep("15 seconds").pipe(
+      Effect.andThen(
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          yield* Ref.update(leasesRef, (leases) => {
+            const next = new Map(leases);
+            for (const [key, lease] of next) {
+              if (!isLeaseActive(lease, now)) {
+                next.delete(key);
+              }
+            }
+            return next;
+          });
+        }),
+      ),
+    ),
+  ).pipe(Effect.when(Effect.succeed(!disableIdleLeasePolling)), Effect.forkScoped);
 
   return BackgroundPolicy.of({
     reportClientActivity,

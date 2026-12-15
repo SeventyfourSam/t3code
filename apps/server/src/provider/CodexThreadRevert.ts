@@ -12,40 +12,6 @@ const repeatedCursorError = () =>
     { method: "thread/turns/list", operation: "decode-payload" },
   );
 
-/** Other app-server clients can append turns between a T3 checkpoint and this request. */
-export const revertCodexThreadAfter = Effect.fn("revertCodexThreadAfter")(function* (
-  client: CodexRevertClient,
-  threadId: string,
-  retainedTurnId: string,
-) {
-  let cursor: string | null = null;
-  let next: string | undefined;
-  const seen = new Set<string | null>();
-  do {
-    if (seen.has(cursor)) return yield* repeatedCursorError();
-    seen.add(cursor);
-    const page: CodexSchema.V2ThreadTurnsListResponse = yield* client.request("thread/turns/list", {
-      threadId,
-      cursor,
-      limit: 100,
-      sortDirection: "desc",
-      itemsView: "summary",
-    });
-    for (const turn of page.data) {
-      if (turn.id === retainedTurnId) {
-        return next === undefined
-          ? yield* client.request("thread/read", { threadId, includeTurns: false })
-          : yield* client.request("thread/revert", { threadId, beforeTurnId: next });
-      }
-      next = turn.id;
-    }
-    cursor = page.nextCursor ?? null;
-  } while (cursor !== null);
-  return yield* CodexErrors.CodexAppServerRequestError.internalError(
-    "The native checkpoint turn is absent.",
-  );
-});
-
 export const revertCodexThread = Effect.fn("revertCodexThread")(function* (
   client: CodexRevertClient,
   threadId: string,

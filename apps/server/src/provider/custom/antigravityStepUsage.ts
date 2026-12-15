@@ -22,13 +22,10 @@ function decodeProtobufFields(bytes: Uint8Array): ProtobufFields {
     let value = 0n;
     for (let shift = 0n; shift < 70n; shift += 7n) {
       const byte = bytes[offset++];
-      if (byte === undefined || (shift === 63n && byte > 1)) {
+      if (byte === undefined || (shift === 63n && byte > 1))
         throw new Error("Invalid Antigravity protobuf varint");
-      }
       value |= BigInt(byte & 127) << shift;
-      if (byte < 128) {
-        return value > BigInt(Number.MAX_SAFE_INTEGER) ? value : Number(value);
-      }
+      if (byte < 128) return value > BigInt(Number.MAX_SAFE_INTEGER) ? value : Number(value);
     }
     throw new Error("Invalid Antigravity protobuf varint");
   };
@@ -39,18 +36,15 @@ function decodeProtobufFields(bytes: Uint8Array): ProtobufFields {
     const wire = tag % 8;
     if (number === 0) throw new Error("Invalid protobuf field");
     let value: ProtobufFieldValue;
-    if (wire === 0) {
-      value = varint();
-    } else if (wire === 1 || wire === 5 || wire === 2) {
+    if (wire === 0) value = varint();
+    else if (wire === 1 || wire === 5 || wire === 2) {
       const length = wire === 2 ? varint() : wire === 1 ? 8 : 4;
-      if (typeof length !== "number") throw new Error("Invalid protobuf field length");
-      if (length > bytes.length - offset) throw new Error("Truncated protobuf field");
+      if (typeof length !== "number" || length > bytes.length - offset)
+        throw new Error("Invalid protobuf field length");
       value = bytes.subarray(offset, offset + length);
       offset += length;
       if (wire !== 2) continue;
-    } else {
-      throw new Error("Unsupported protobuf wire type");
-    }
+    } else throw new Error("Unsupported protobuf wire type");
     const entries = result.get(number) ?? [];
     entries.push(value);
     result.set(number, entries);
@@ -104,13 +98,10 @@ function parseAntigravityStepTokenUsage(input: {
   ) {
     return undefined;
   }
-  const uncachedInput = protoNumberAt(usage, 2);
-  const cacheCreation = protoNumberAt(usage, 4);
   const cachedInput = protoNumberAt(usage, 5);
-  const inputTokens = uncachedInput + cacheCreation + cachedInput;
+  const inputTokens = protoNumberAt(usage, 2) + protoNumberAt(usage, 4) + cachedInput;
   const reasoningRaw = protoNumberAt(usage, 9);
   const outputTokens = Math.max(protoNumberAt(usage, 3), reasoningRaw + protoNumberAt(usage, 10));
-  const reasoningOutputTokens = Math.min(outputTokens, reasoningRaw);
   if (inputTokens <= 0 && outputTokens <= 0) return undefined;
   const decodeStartedAtMs =
     firstChunkAtMs !== undefined &&
@@ -126,23 +117,22 @@ function parseAntigravityStepTokenUsage(input: {
       ? completedAtMs - decodeStartedAtMs
       : undefined;
   const outputTokensPerSecond =
-    outputTokens > 0 && durationMs !== undefined && durationMs > 0
+    outputTokens > 0 && durationMs && durationMs > 0
       ? (1_000 * outputTokens) / durationMs
       : undefined;
-  const usedTokens = Math.max(
-    0,
-    Math.trunc(input.contextUsage?.usedTokens ?? inputTokens + outputTokens),
-  );
   const maxTokens = input.contextUsage?.maxTokens;
   return {
-    usedTokens,
-    ...(maxTokens !== undefined && maxTokens !== null
-      ? { maxTokens: Math.max(0, Math.trunc(maxTokens)) }
-      : {}),
+    usedTokens: Math.max(
+      0,
+      Math.trunc(input.contextUsage?.usedTokens ?? inputTokens + outputTokens),
+    ),
+    ...(maxTokens != null ? { maxTokens: Math.max(0, Math.trunc(maxTokens)) } : {}),
     ...(inputTokens > 0
       ? { inputTokens, cachedInputTokens: Math.min(cachedInput, inputTokens) }
       : {}),
-    ...(outputTokens > 0 ? { outputTokens, reasoningOutputTokens } : {}),
+    ...(outputTokens > 0
+      ? { outputTokens, reasoningOutputTokens: Math.min(outputTokens, reasoningRaw) }
+      : {}),
     ...(outputTokensPerSecond !== undefined && Number.isFinite(outputTokensPerSecond)
       ? { outputTokensPerSecond }
       : {}),
@@ -174,9 +164,7 @@ export const readAntigravityLatestStepTokenUsage = Effect.fn(
       try {
         const row = database
           .prepare(
-            `SELECT metadata FROM steps
-             WHERE step_type = ? AND metadata IS NOT NULL
-             ORDER BY idx DESC LIMIT 1`,
+            "SELECT metadata FROM steps WHERE step_type = ? AND metadata IS NOT NULL ORDER BY idx DESC LIMIT 1",
           )
           .get(PLANNER_RESPONSE_STEP_TYPE) as { readonly metadata?: unknown } | undefined;
         return row?.metadata instanceof Uint8Array ? new Uint8Array(row.metadata) : undefined;

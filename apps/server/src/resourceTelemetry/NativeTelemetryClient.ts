@@ -1166,8 +1166,9 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
   });
 });
 
-const unavailableLayer = (
-  reason: string,
+export const layer = Layer.effect(NativeTelemetryClient, make());
+
+export const layerTest = (
   overrides: Partial<NativeTelemetryClient["Service"]> = {},
 ): Layer.Layer<NativeTelemetryClient> => {
   const health =
@@ -1176,7 +1177,7 @@ const unavailableLayer = (
       status: "unavailable" as const,
       hello: Option.none<ResourceMonitorHelloEvent>(),
       lastSampleAt: Option.none<DateTime.Utc>(),
-      lastError: Option.some(reason),
+      lastError: Option.some("Resource monitor test implementation is unavailable."),
       restartCount: 0,
       sampleIntervalMs: IDLE_SAMPLE_INTERVAL_MS,
     });
@@ -1196,7 +1197,7 @@ const unavailableLayer = (
       readHistory: Effect.fn("NativeTelemetryClient.readHistory")(function () {
         return Effect.fail(
           new NativeTelemetryUnavailable({
-            reason,
+            reason: "No resource monitor history was configured for this test.",
           }),
         );
       }),
@@ -1208,12 +1209,12 @@ const unavailableLayer = (
       }),
       sampleNow: Effect.fail(
         new NativeTelemetryUnavailable({
-          reason,
+          reason: "No resource monitor sample was configured for this test.",
         }),
       ),
       processTable: Effect.fail(
         new NativeTelemetryUnavailable({
-          reason,
+          reason: "No resource monitor process table was configured for this test.",
         }),
       ),
       memoryPressureLevel: Effect.succeed(null),
@@ -1231,12 +1232,3 @@ const unavailableLayer = (
     }),
   );
 };
-
-export const layerTest = (overrides?: Partial<NativeTelemetryClient["Service"]>) =>
-  unavailableLayer("Resource monitor test implementation is unavailable.", overrides);
-
-export const layerDisabled = unavailableLayer("Resource collection is disabled.", {
-  capabilities: Effect.fail(
-    new NativeTelemetryUnavailable({ reason: "Resource collection is disabled." }),
-  ),
-});

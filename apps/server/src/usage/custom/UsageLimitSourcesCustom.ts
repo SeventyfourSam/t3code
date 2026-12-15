@@ -1,5 +1,6 @@
 import {
   type ProviderInstanceId,
+  type ServerProvider,
   HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
@@ -38,9 +39,8 @@ const decodeHttpQuotaResponse = Effect.fn("UsageLimitSourcesCustom.decodeHttpQuo
   function* (response: HttpClientResponse.HttpClientResponse) {
     let bytes = 0;
     const text = yield* response.stream.pipe(
-      Stream.mapEffect((chunk) => {
-        bytes += chunk.byteLength;
-        return bytes > 1024 * 1024
+      Stream.mapEffect((chunk) =>
+        (bytes += chunk.byteLength) > 1024 * 1024
           ? Effect.fail(
               new HttpClientError.DecodeError({
                 request: response.request,
@@ -48,8 +48,8 @@ const decodeHttpQuotaResponse = Effect.fn("UsageLimitSourcesCustom.decodeHttpQuo
                 description: "HTTP quota response exceeds 1 MiB.",
               }),
             )
-          : Effect.succeed(chunk);
-      }),
+          : Effect.succeed(chunk),
+      ),
       Stream.decodeText(),
       Stream.runFold(
         () => "",
@@ -75,59 +75,57 @@ function keepLastGoodReadings(
   next: ReadonlyArray<UsageLimitSourceSnapshot>,
 ): ReadonlyArray<UsageLimitSourceSnapshot> {
   return next.map((source) => {
-    const before = previous.find(
-      (candidate) => candidate.id === source.id && candidate.endpoint === source.endpoint,
-    );
+    const before = previous.find((c) => c.id === source.id && c.endpoint === source.endpoint);
     if (!before) return source;
     return {
       ...source,
       accounts: source.accounts.map((account) => {
-        if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
-        if (account.email === undefined && account.workspaceId === undefined) return account;
+        if (
+          account.usageLimits.unavailable?.reason !== "probeFailed" ||
+          (account.email === undefined && account.workspaceId === undefined)
+        ) {
+          return account;
+        }
         const last = before.accounts.find(
-          (candidate) =>
-            candidate.id === account.id &&
-            candidate.driver === account.driver &&
-            candidate.usageLimits.credentialFingerprint === undefined &&
-            candidate.email === account.email &&
-            candidate.workspaceId === account.workspaceId,
+          (c) =>
+            c.id === account.id &&
+            c.driver === account.driver &&
+            c.usageLimits.credentialFingerprint === undefined &&
+            c.email === account.email &&
+            c.workspaceId === account.workspaceId,
         );
-        if (!last || last.usageLimits.unavailable) return account;
-        return { ...last, models: account.models };
+        return last && !last.usageLimits.unavailable
+          ? { ...last, models: account.models }
+          : account;
       }),
     };
   });
 }
 
-function samePlainValue(left: unknown, right: unknown): boolean {
+function samePlainValue<T>(left: T, right: T): boolean {
   if (Object.is(left, right)) return true;
-  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null)
     return false;
-  }
   if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
-      return false;
-    }
-    return left.every((value, index) => samePlainValue(value, right[index]));
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((v, i) => samePlainValue(v, right[i]))
+    );
   }
-  const before = left as Record<string, unknown>;
-  const after = right as Record<string, unknown>;
-  for (const key of Object.keys(before)) {
-    if (!samePlainValue(before[key], Object.hasOwn(after, key) ? after[key] : undefined)) {
-      return false;
-    }
-  }
-  for (const key of Object.keys(after)) {
-    if (!Object.hasOwn(before, key) && after[key] !== undefined) return false;
-  }
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  for (const k of Object.keys(a))
+    if (!samePlainValue(a[k], Object.hasOwn(b, k) ? b[k] : undefined)) return false;
+  for (const k of Object.keys(b)) if (!Object.hasOwn(a, k) && b[k] !== undefined) return false;
   return true;
 }
 
-function missingManagementKey(config: UsageLimitSourceConfig): string {
-  return typeof config.managementKey === "string"
+const missingManagementKey = (config: UsageLimitSourceConfig) =>
+  typeof config.managementKey === "string"
     ? "No management key configured."
     : "Could not read the management key from its secret provider.";
-}
 
 export const makeCustomUsageLimitSources = Effect.gen(function* () {
   const api = yield* makeCliproxyApi;
@@ -137,8 +135,9 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
   const readManagementKey = Effect.fn("UsageLimitSourcesCustom.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
-    const resolved = yield* resolveSettingsSecrets(secrets, UsageLimitSourceConfig, config);
-    return settingsSecretLiteral(resolved.managementKey);
+    return settingsSecretLiteral(
+      (yield* resolveSettingsSecrets(secrets, UsageLimitSourceConfig, config)).managementKey,
+    );
   });
   const readConfigs = new Map<string, UsageLimitSourceConfig>();
   const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
@@ -153,41 +152,38 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const url = URL.parse(config.url);
+    const httpUrl = url && /^https?:$/.test(url.protocol) ? url : undefined;
     const base = {
       id,
       kind: config.kind,
       label: sourceLabel(id, config),
-      ...(config.kind === "cliproxy" && url && /^https?:$/.test(url.protocol)
+      ...(config.kind === "cliproxy" && httpUrl
         ? {
-            origin: url.origin,
-            endpoint: `${url.origin}${url.pathname.replace(/(\/management\.html)?\/*$/i, "")}`,
+            origin: httpUrl.origin,
+            endpoint: `${httpUrl.origin}${httpUrl.pathname.replace(/(\/management\.html)?\/*$/i, "")}`,
           }
         : {}),
-      ...(config.kind === "http" &&
-      url &&
-      /^https?:$/.test(url.protocol) &&
-      !url.search &&
-      config.managementKey === ""
-        ? { endpoint: `${url.origin}${url.pathname}` }
+      ...(config.kind === "http" && httpUrl && !httpUrl.search && config.managementKey === ""
+        ? { endpoint: `${httpUrl.origin}${httpUrl.pathname}` }
         : {}),
       checkedAt,
     } as const;
     const managementKey = yield* readManagementKey(config);
     if (config.kind === "http") {
-      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+      if (!httpUrl || httpUrl.username || httpUrl.password) {
         return { ...base, accounts: [], error: "Invalid HTTP quota source URL." };
       }
       if (typeof config.managementKey !== "string" && !managementKey) {
         return { ...base, accounts: [], error: "Could not resolve the quota source token." };
       }
-      const request = HttpClientRequest.get(url).pipe(
+      const req = HttpClientRequest.get(httpUrl).pipe(
         HttpClientRequest.setHeader("Accept", "application/json"),
       );
       const result = yield* http
         .execute(
           managementKey
-            ? request.pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`))
-            : request,
+            ? req.pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`))
+            : req,
         )
         .pipe(
           Effect.flatMap(HttpClientResponse.filterStatusOk),
@@ -200,9 +196,8 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
         ? { ...base, accounts: [], quotaAccounts: result.success.accounts }
         : { ...base, accounts: [], error: "Could not read the HTTP quota source." };
     }
-    if (managementKey.length === 0) {
+    if (managementKey.length === 0)
       return { ...base, accounts: [], error: missingManagementKey(config) };
-    }
     const accounts = yield* api
       .readAccounts({ url: config.url, managementKey })
       .pipe(Effect.result);
@@ -221,8 +216,8 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
   const publish = Effect.fn("UsageLimitSourcesCustom.publish")(function* (
     next: ReadonlyArray<UsageLimitSourceSnapshot>,
   ) {
-    const changed = yield* Ref.modify(stateRef, (previous) =>
-      samePlainValue(previous, next) ? [false, previous] : [true, next],
+    const changed = yield* Ref.modify(stateRef, (prev) =>
+      samePlainValue(prev, next) ? [false, prev] : [true, next],
     );
     if (changed) yield* PubSub.publish(changes, next);
   });
@@ -234,10 +229,10 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
         Effect.orElseSucceed((): ServerSettings | null => null),
       );
       const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
-        ([, config]) => config.enabled,
+        ([, c]) => c.enabled,
       );
-      const previous = (yield* Ref.get(stateRef)).filter((source) =>
-        samePlainValue(readConfigs.get(source.id), settings?.usageLimitSources[source.id]),
+      const previous = (yield* Ref.get(stateRef)).filter((s) =>
+        samePlainValue(readConfigs.get(s.id), settings?.usageLimitSources[s.id]),
       );
       const selected = entries.filter(([id, config]) => {
         if (!target) return true;
@@ -247,25 +242,24 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
             URL.parse(config.url)?.origin === URL.parse(target.endpoint)?.origin
           );
         }
-        const cached = previous.find((source) => source.id === id);
+        const cached = previous.find((s) => s.id === id);
         return (
           !cached?.quotaAccounts ||
-          cached.quotaAccounts.some((account) => account.providerInstanceId === target.instanceId)
+          cached.quotaAccounts.some((a) => a.providerInstanceId === target.instanceId)
         );
       });
       const snapshots = yield* Effect.forEach(
         selected,
         ([id, config]) => readSource(id as UsageLimitSourceId, config),
-        { concurrency: "unbounded" },
+        {
+          concurrency: "unbounded",
+        },
       );
       for (const [id, config] of selected) readConfigs.set(id, config);
       const updated = keepLastGoodReadings(previous, snapshots);
       yield* publish(
         entries.flatMap(
-          ([id]) =>
-            updated.find((source) => source.id === id) ??
-            previous.find((source) => source.id === id) ??
-            [],
+          ([id]) => updated.find((s) => s.id === id) ?? previous.find((s) => s.id === id) ?? [],
         ),
       );
     },
@@ -288,9 +282,8 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
       });
     }
     const managementKey = yield* readManagementKey(config);
-    if (managementKey.length === 0) {
+    if (managementKey.length === 0)
       return yield* new UsageLimitSourceError({ detail: missingManagementKey(config) });
-    }
     const result = yield* api.consume(
       { url: config.url, managementKey },
       input.accountId,
@@ -299,22 +292,21 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
     const snapshot = yield* readSource(input.sourceId, config);
     const previous = yield* Ref.get(stateRef);
     readConfigs.set(input.sourceId, config);
-    yield* publish([...previous.filter((source) => source.id !== input.sourceId), snapshot]);
+    yield* publish([...previous.filter((s) => s.id !== input.sourceId), snapshot]);
     return result;
   }, refreshLock.withPermits(1));
 
   yield* (yield* settingsService.subscribeChanges).pipe(
-    Stream.map((settings) => settings.usageLimitSources),
-    Stream.changesWith((previous, next) => samePlainValue(previous, next)),
+    Stream.map((s) => s.usageLimitSources),
+    Stream.changesWith(samePlainValue),
     Stream.runForEach((configs) =>
       refreshLock.withPermits(1)(
         Ref.get(stateRef).pipe(
-          Effect.flatMap((previous) =>
+          Effect.flatMap((prev) =>
             publish(
-              previous.filter(
-                (source) =>
-                  configs[source.id]?.enabled &&
-                  samePlainValue(configs[source.id], readConfigs.get(source.id)),
+              prev.filter(
+                (s) =>
+                  configs[s.id]?.enabled && samePlainValue(configs[s.id], readConfigs.get(s.id)),
               ),
             ),
           ),
@@ -333,10 +325,10 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
       return Stream.unwrap(
         Effect.gen(function* () {
           const subscription = yield* PubSub.subscribe(changes);
-          const snapshot = yield* Ref.get(stateRef);
-          return Stream.concat(Stream.make(snapshot), Stream.fromSubscription(subscription)).pipe(
-            Stream.changesWith((previous, next) => samePlainValue(previous, next)),
-          );
+          return Stream.concat(
+            Stream.make(yield* Ref.get(stateRef)),
+            Stream.fromSubscription(subscription),
+          ).pipe(Stream.changesWith(samePlainValue));
         }),
       );
     },
@@ -373,6 +365,24 @@ export const refreshInstanceQuota = Effect.fn("UsageLimitSourcesCustom.refreshIn
   },
 );
 
+export const retainedUsageLimitsOnMerge = (
+  previousProvider: ServerProvider,
+  nextProvider: ServerProvider,
+  savedAccount: unknown,
+): { readonly usageLimits: NonNullable<ServerProvider["usageLimits"]> } | Record<string, never> =>
+  nextProvider.usageLimits === undefined &&
+  previousProvider.usageLimits &&
+  nextProvider.enabled &&
+  (savedAccount ||
+    (nextProvider.auth.status === "authenticated" &&
+      (nextProvider.auth.email || nextProvider.auth.workspaceId) &&
+      nextProvider.auth.email?.toLowerCase() === previousProvider.auth.email?.toLowerCase() &&
+      nextProvider.auth.workspaceId === previousProvider.auth.workspaceId &&
+      nextProvider.auth.type === previousProvider.auth.type &&
+      nextProvider.auth.endpoint === previousProvider.auth.endpoint))
+    ? { usageLimits: previousProvider.usageLimits }
+    : {};
+
 export const layerCustomResetFallback = Layer.effect(
   UsageLimitResetFallback,
   Effect.gen(function* () {
@@ -381,16 +391,14 @@ export const layerCustomResetFallback = Layer.effect(
       ...(sources.refreshForInstance ? { refreshForInstance: sources.refreshForInstance } : {}),
       resetAt: Effect.fn("UsageLimitResetFallbackCustom.resetAt")(
         function* (driver, endpoint, model, refreshInstanceId) {
-          const atEndpoint = Effect.map(sources.current, (current) =>
-            current.filter((source) => source.origin === endpoint),
-          );
           if (refreshInstanceId && sources.refreshForInstance) {
             yield* sources
               .refreshForInstance({ instanceId: refreshInstanceId, endpoint })
               .pipe(Effect.timeout("5 seconds"), Effect.ignore);
           }
+          const atEndpoint = (yield* sources.current).filter((s) => s.origin === endpoint);
           return hubPoolResetAt(
-            yield* atEndpoint,
+            atEndpoint,
             driver,
             model,
             DateTime.toEpochMillis(yield* DateTime.now),

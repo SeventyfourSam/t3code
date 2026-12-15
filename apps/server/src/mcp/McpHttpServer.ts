@@ -36,7 +36,6 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
-import * as PeekImageService from "../auxModel/PeekImageService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -124,8 +123,7 @@ import {
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
-import { VisionToolkit } from "./toolkits/vision/tools.ts";
-import * as VisionHandlers from "./toolkits/vision/handlers.ts";
+import * as McpHttpServerCustom from "./custom/McpHttpServerCustom.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -1591,10 +1589,6 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-const layerVisionToolkit = toolkitRegistration(VisionToolkit, VisionHandlers.layer).pipe(
-  Layer.provide(PeekImageService.layer),
-);
-
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1707,23 +1701,11 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  layerVisionToolkit,
+  toolkitRegistration(
+    McpHttpServerCustom.VisionToolkit,
+    McpHttpServerCustom.VisionHandlersLayer,
+  ).pipe(McpHttpServerCustom.provideVisionToolkit),
 );
-
-const isPreviewTool = (name: string) =>
-  name.startsWith("preview_") || name === "t3_preview_list" || name === "t3_preview_close";
-
-const isDeviceTool = (name: string) => name.startsWith("device_");
-
-const isListedForCapabilities = (
-  scope: McpInvocationContext.McpInvocationScope | undefined,
-  toolName: string,
-): boolean => {
-  if (scope?.thread === undefined) return true;
-  if (isDeviceTool(toolName) && !scope.capabilities.has("device")) return false;
-  if (isPreviewTool(toolName) && !scope.capabilities.has("preview")) return false;
-  return true;
-};
 
 const enabledWhenFallbackClient = {
   protocolVersion: "2025-06-18",
@@ -1755,15 +1737,9 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => {
-            const fiber = Fiber.getCurrent();
-            const scope =
-              fiber &&
-              Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-            return (
-              isListedForCapabilities(scope, tool.name) && isToolRegistrationEnabled(annotations)
-            );
-          },
+          isEnabled: () =>
+            McpHttpServerCustom.isCurrentFiberListedForCapabilities(tool.name) &&
+            isToolRegistrationEnabled(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1910,11 +1886,11 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
-      const scope = Option.getOrUndefined(
-        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-      );
-      if (!isListedForCapabilities(scope, target)) return false;
-      const providerSessionId = scope?.thread?.providerSessionId;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      if (!McpHttpServerCustom.isListedForCapabilities(Option.getOrUndefined(scope), target)) {
+        return false;
+      }
+      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&

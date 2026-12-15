@@ -246,7 +246,6 @@ type AntigravityUsageResult = ServerProviderUsageLimits & {
 };
 
 interface AntigravityProviderOptions {
-  readonly checkUsageLimits?: Effect.Effect<ServerProvider["usageLimits"]>;
   readonly environment?: NodeJS.ProcessEnv;
   readonly stampIdentity: (snapshot: ServerProviderDraft) => Effect.Effect<ServerProvider>;
   readonly probe: Effect.Effect<
@@ -582,7 +581,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
     checkProvider: checkProvider(),
-    ...(options.checkUsageLimits ? { checkUsageLimits: options.checkUsageLimits } : {}),
     enrichSnapshot: ({ getSnapshot: getPublished, publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),
@@ -850,23 +848,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   return {
     snapshot: {
       ...managed,
-      getSnapshot: options.checkUsageLimits
-        ? Effect.zipWith(getSnapshot, managed.getSnapshot, (current, last) =>
-            current.auth.status !== "unauthenticated" && !current.usageLimits && last.usageLimits
-              ? { ...current, usageLimits: last.usageLimits }
-              : current,
-          )
-        : getSnapshot,
+      getSnapshot,
       // A revoked grant clears limits without a health check, which can hang. Each read launches
       // agy, so only a user's refresh skips the interval, and it joins a read already running.
       refreshUsage: Effect.fn("AntigravityProvider.requestUsage")(function* ({
         fresh = false,
       }: { readonly fresh?: boolean } = {}) {
-        if (!settings.enabled || usesCredentials) return;
-        if (options.checkUsageLimits && !options.probeUsage) {
-          return yield* managed.refreshUsage?.({ fresh }) ?? Effect.void;
-        }
-        if (!options.probeUsage) return;
+        if (!settings.enabled || !options.probeUsage || usesCredentials) return;
         if (!(yield* usageAccess)) return yield* denyUsage;
         if (!fresh) return yield* managed.refreshUsage?.() ?? Effect.void;
         // The managed refresh skips unsupported or missing limits, including after CLI logout.

@@ -11,20 +11,11 @@ import { type AuxMessageContentBlock, completeAuxText } from "./AuxModelRouter.t
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const DEFAULT_MAX_TOKENS = 2048;
-
-const SUPPORTED_EXTENSIONS: Readonly<Record<string, string>> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-};
+const SUPPORTED_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 
 class PeekImageValidationError extends Schema.TaggedError<PeekImageValidationError>()(
   "PeekImageValidationError",
-  {
-    message: Schema.String,
-  },
+  { message: Schema.String },
 ) {}
 
 class PeekImagePoolError extends Schema.TaggedError<PeekImagePoolError>()("PeekImagePoolError", {
@@ -33,64 +24,41 @@ class PeekImagePoolError extends Schema.TaggedError<PeekImagePoolError>()("PeekI
 
 export type PeekImageError = PeekImageValidationError | PeekImagePoolError;
 
-interface PeekImageInput {
-  readonly paths: ReadonlyArray<string>;
-  readonly question: string;
-  readonly model?: string | undefined;
-  readonly maxTokens?: number | undefined;
-}
-
-interface PeekImageResult {
-  readonly answer: string;
-  readonly model: string;
-  readonly imageCount: number;
-  readonly elapsedMs: number;
-}
-
-interface PeekImageServiceShape {
-  readonly inspect: (input: PeekImageInput) => Effect.Effect<PeekImageResult, PeekImageError>;
-}
-
-export class PeekImageService extends Context.Service<PeekImageService, PeekImageServiceShape>()(
-  "t3/auxModel/PeekImageService",
-) {}
-
-function detectImageMimeFromMagicBytes(bytes: Uint8Array): string | null {
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return "image/png";
+export class PeekImageService extends Context.Service<
+  PeekImageService,
+  {
+    readonly inspect: (input: {
+      readonly paths: ReadonlyArray<string>;
+      readonly question: string;
+      readonly model?: string | undefined;
+      readonly maxTokens?: number | undefined;
+    }) => Effect.Effect<
+      {
+        readonly answer: string;
+        readonly model: string;
+        readonly imageCount: number;
+        readonly elapsedMs: number;
+      },
+      PeekImageError
+    >;
   }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
+>()("t3/auxModel/PeekImageService") {}
+
+const startsWithBytes = (bytes: Uint8Array, prefix: ReadonlyArray<number>, offset = 0) =>
+  bytes.length >= offset + prefix.length && prefix.every((b, i) => bytes[offset + i] === b);
+
+function detectImageMime(bytes: Uint8Array): string | null {
+  if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (startsWithBytes(bytes, [0xff, 0xd8, 0xff])) return "image/jpeg";
   if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
+    startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+    startsWithBytes(bytes, [0x57, 0x45, 0x42, 0x50], 8)
   ) {
     return "image/webp";
   }
   if (
+    startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38]) &&
     bytes.length >= 6 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38 &&
     (bytes[4] === 0x37 || bytes[4] === 0x39) &&
     bytes[5] === 0x61
   ) {
@@ -99,11 +67,9 @@ function detectImageMimeFromMagicBytes(bytes: Uint8Array): string | null {
   return null;
 }
 
-interface PeekImageServiceOptions {
-  readonly completeVision?: typeof completeAuxText;
-}
+const invalid = (message: string) => new PeekImageValidationError({ message });
 
-export const makeLayer = (options?: PeekImageServiceOptions) =>
+export const makeLayer = (options?: { readonly completeVision?: typeof completeAuxText }) =>
   Layer.effect(
     PeekImageService,
     Effect.gen(function* () {
@@ -116,54 +82,29 @@ export const makeLayer = (options?: PeekImageServiceOptions) =>
         rawPath: string,
       ) {
         const trimmed = rawPath.trim();
-        if (!path.isAbsolute(trimmed)) {
-          return yield* new PeekImageValidationError({
-            message: `Image path must be absolute: ${rawPath}`,
-          });
+        if (!path.isAbsolute(trimmed))
+          return yield* invalid(`Image path must be absolute: ${rawPath}`);
+        const ext = path.extname(trimmed).toLowerCase();
+        if (!SUPPORTED_EXTENSIONS.has(ext)) {
+          return yield* invalid(
+            `Unsupported image file type (${ext || "none"}): ${trimmed}. Supported: PNG, JPEG, WebP, GIF.`,
+          );
         }
-        const extension = path.extname(trimmed).toLowerCase();
-        if (!Object.hasOwn(SUPPORTED_EXTENSIONS, extension)) {
-          return yield* new PeekImageValidationError({
-            message: `Unsupported image file type (${extension || "none"}): ${trimmed}. Supported: PNG, JPEG, WebP, GIF.`,
-          });
-        }
-        const info = yield* fs.stat(trimmed).pipe(
-          Effect.mapError(
-            () =>
-              new PeekImageValidationError({
-                message: `Image file not found or unreadable: ${trimmed}`,
-              }),
-          ),
-        );
-        if (info.type !== "File") {
-          return yield* new PeekImageValidationError({
-            message: `Image path is not a file: ${trimmed}`,
-          });
-        }
+        const info = yield* fs
+          .stat(trimmed)
+          .pipe(Effect.mapError(() => invalid(`Image file not found or unreadable: ${trimmed}`)));
+        if (info.type !== "File") return yield* invalid(`Image path is not a file: ${trimmed}`);
         const size = Number(info.size);
-        if (size <= 0) {
-          return yield* new PeekImageValidationError({
-            message: `Image file is empty: ${trimmed}`,
-          });
-        }
+        if (size <= 0) return yield* invalid(`Image file is empty: ${trimmed}`);
         if (size > MAX_IMAGE_BYTES) {
-          return yield* new PeekImageValidationError({
-            message: `Image exceeds 20 MB limit (${size} bytes): ${trimmed}`,
-          });
+          return yield* invalid(`Image exceeds 20 MB limit (${size} bytes): ${trimmed}`);
         }
-        const bytes = yield* fs.readFile(trimmed).pipe(
-          Effect.mapError(
-            () =>
-              new PeekImageValidationError({
-                message: `Failed to read image file: ${trimmed}`,
-              }),
-          ),
-        );
-        const mediaType = detectImageMimeFromMagicBytes(bytes);
+        const bytes = yield* fs
+          .readFile(trimmed)
+          .pipe(Effect.mapError(() => invalid(`Failed to read image file: ${trimmed}`)));
+        const mediaType = detectImageMime(bytes);
         if (mediaType === null) {
-          return yield* new PeekImageValidationError({
-            message: `File is not a valid PNG, JPEG, WebP, or GIF image: ${trimmed}`,
-          });
+          return yield* invalid(`File is not a valid PNG, JPEG, WebP, or GIF image: ${trimmed}`);
         }
         return {
           type: "image" as const,
@@ -175,7 +116,12 @@ export const makeLayer = (options?: PeekImageServiceOptions) =>
         } satisfies AuxMessageContentBlock;
       });
 
-      const inspect = Effect.fn("PeekImageService.inspect")(function* (input: PeekImageInput) {
+      const inspect = Effect.fn("PeekImageService.inspect")(function* (input: {
+        readonly paths: ReadonlyArray<string>;
+        readonly question: string;
+        readonly model?: string | undefined;
+        readonly maxTokens?: number | undefined;
+      }) {
         const startedAt = yield* Clock.currentTimeMillis;
         const content: Array<AuxMessageContentBlock> = [];
         for (const [index, rawPath] of input.paths.entries()) {
@@ -211,7 +157,7 @@ export const makeLayer = (options?: PeekImageServiceOptions) =>
           model: result.model,
           imageCount: input.paths.length,
           elapsedMs: Math.max(0, finishedAt - startedAt),
-        } satisfies PeekImageResult;
+        };
       });
 
       return PeekImageService.of({ inspect });

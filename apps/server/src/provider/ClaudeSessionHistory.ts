@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- byte offsets, file identity and writes use the same open descriptor.
+// oxlint-disable effecttsgo/node-builtin-import -- byte offsets, file identity and writes use the same open descriptor.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -132,4 +132,14 @@ export async function rewindClaudeTranscript(home: string, sessionId: string, bo
   } finally {
     await handle.close();
   }
+}
+
+export async function deleteClaudeHistoryWorker(
+  sessionId: string,
+  remove: (sessionId: string) => Promise<void>,
+): Promise<void> {
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  if (!home) throw new Error("Claude history worker requires a configured profile.");
+  await deleteClaudeHistory(home, sessionId, remove);
+  process.stdout.write("null");
 }

@@ -35,22 +35,20 @@ import {
 
 const NOW = DateTime.makeUnsafe("2026-12-05T08:00:00.000Z");
 
-function barkPolicy(
+const barkPolicy = (
   overrides?: Partial<ContextPolicyConfig["notifications"]["bark"]>,
-): ContextPolicyConfig {
-  return {
-    ...DEFAULT_CONTEXT_POLICY,
-    notifications: {
-      bark: {
-        ...DEFAULT_CONTEXT_POLICY.notifications.bark,
-        enabled: true,
-        url: "https://api.day.app/testDeviceKey123/",
-        group: "T3 Code",
-        ...overrides,
-      },
+): ContextPolicyConfig => ({
+  ...DEFAULT_CONTEXT_POLICY,
+  notifications: {
+    bark: {
+      ...DEFAULT_CONTEXT_POLICY.notifications.bark,
+      enabled: true,
+      url: "https://api.day.app/testDeviceKey123/",
+      group: "T3 Code",
+      ...overrides,
     },
-  };
-}
+  },
+});
 
 function makeThreadProjection(overrides?: {
   readonly isSubagent?: boolean;
@@ -68,22 +66,16 @@ function makeThreadProjection(overrides?: {
   const projectId = ProjectId.make("project-1");
   const runId = RunId.make("run-1");
   const userMsgId = MessageId.make("msg-user-1");
-  const assistantMsgId = MessageId.make("msg-assistant-1");
   const requestId = RuntimeRequestId.make("req-1");
   const nodeId = NodeId.make("node-1");
+  const instanceId = ProviderInstanceId.make("antigravity");
 
   return {
     thread: {
       id: threadId,
       projectId,
       title: "修复 MCP 延迟加载",
-      providerInstanceId: ProviderInstanceId.make("antigravity"),
-      modelSelection: { provider: "antigravity", model: "gemini-4-neon" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
+      providerInstanceId: instanceId,
       lineage: overrides?.isSubagent
         ? {
             parentThreadId: ThreadId.make("thread-root"),
@@ -91,48 +83,19 @@ function makeThreadProjection(overrides?: {
             relationshipToParent: "subagent",
             depth: 1,
           }
-        : {
-            parentThreadId: null,
-            rootThreadId: threadId,
-            relationshipToParent: null,
-            depth: 0,
-          },
-      createdAt: NOW,
-      updatedAt: NOW,
+        : { parentThreadId: null, rootThreadId: threadId, relationshipToParent: null, depth: 0 },
       archivedAt: null,
       deletedAt: null,
-      settledAt: null,
-      settledOverride: null,
-      autoSettleOnMerge: null,
-      snoozedAt: null,
-      snoozedUntil: null,
-      pinned: false,
-      pinOrder: null,
-      activeOrder: null,
-      tags: [],
-      lastVisitedAt: null,
-      markedUnreadAt: null,
     } as unknown as OrchestrationV2ThreadProjection["thread"],
     runs: [
       {
         id: runId,
         threadId,
         ordinal: 1,
-        providerInstanceId: ProviderInstanceId.make("antigravity"),
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("antigravity"),
-          model: "gemini-4-neon",
-        },
-        providerThreadId: null,
+        providerInstanceId: instanceId,
         userMessageId: userMsgId,
         rootNodeId: nodeId,
-        activeAttemptId: null,
         status: overrides?.runStatus ?? "completed",
-        requestedAt: NOW,
-        startedAt: NOW,
-        completedAt: NOW,
-        checkpointId: null,
-        contextHandoffId: null,
         ...(overrides?.rolloverKind ? { rolloverKind: overrides.rolloverKind } : {}),
       } as unknown as OrchestrationV2ThreadProjection["runs"][number],
     ],
@@ -143,22 +106,18 @@ function makeThreadProjection(overrides?: {
         runId,
         role: "user",
         text: overrides?.userText ?? "帮我排查为什么压缩后还有 47K",
-        attachments: [],
         createdAt: NOW,
-        updatedAt: NOW,
-      } as unknown as OrchestrationV2ThreadProjection["messages"][number],
+      },
       {
-        id: assistantMsgId,
+        id: MessageId.make("msg-assistant-1"),
         threadId,
         runId,
         role: "assistant",
         text:
           overrides?.assistantText ?? "已修复 stdio 桥接未转发 deferred 头的问题，测试全部通过。",
-        attachments: [],
         createdAt: NOW,
-        updatedAt: NOW,
-      } as unknown as OrchestrationV2ThreadProjection["messages"][number],
-    ],
+      },
+    ] as unknown as OrchestrationV2ThreadProjection["messages"],
     runtimeRequests: [
       {
         id: requestId,
@@ -184,9 +143,7 @@ function makeThreadProjection(overrides?: {
         requestKind: "command",
         prompt: "Run npm test",
         reason: "Verify fixes",
-        createdAt: NOW,
-        updatedAt: NOW,
-      } as unknown as OrchestrationV2ThreadProjection["turnItems"][number],
+      },
       {
         id: TurnItemId.make("item-error"),
         threadId,
@@ -200,10 +157,8 @@ function makeThreadProjection(overrides?: {
           message: "API rate limit exceeded",
           retryable: false,
         },
-        createdAt: NOW,
-        updatedAt: NOW,
-      } as unknown as OrchestrationV2ThreadProjection["turnItems"][number],
-    ],
+      },
+    ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
   };
 }
 
@@ -240,7 +195,6 @@ describe("BarkNotificationService helpers", () => {
         isSubagent: false,
       }),
     ).toBe("[完成] t3code · 修复 MCP 延迟加载");
-
     expect(
       buildBarkNotificationTitle({
         kind: "approval",
@@ -249,7 +203,6 @@ describe("BarkNotificationService helpers", () => {
         isSubagent: true,
       }),
     ).toBe("[审批·子任务] t3code · 子任务");
-
     expect(
       buildBarkFallbackSummary({
         kind: "failed",
@@ -279,19 +232,16 @@ describe("BarkNotificationService worker", () => {
         });
 
         const layer = Layer.mergeAll(
-          Layer.mock(Orchestrator.OrchestratorV2)({
+          Layer.succeed(Orchestrator.OrchestratorV2, {
             streamDomainEvents: Stream.fromQueue(eventQueue),
-          }),
-          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          } as unknown as Orchestrator.OrchestratorV2["Service"]),
+          Layer.succeed(ProjectionStore.ProjectionStoreV2, {
             getThreadRecords: () => Effect.succeed(currentProjection as never),
-          }),
-          Layer.mock(ProjectService.ProjectService)({
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          Layer.succeed(ProjectService.ProjectService, {
             getById: () =>
-              Effect.succeedSome({
-                id: ProjectId.make("project-1"),
-                title: "t3code",
-              } as Project),
-          }),
+              Effect.succeedSome({ id: ProjectId.make("project-1"), title: "t3code" } as Project),
+          } as unknown as ProjectService.ProjectService["Service"]),
           Layer.succeed(ServerConfig.ServerConfig, {
             stateDir: "/tmp/t3-bark-test",
           } as ServerConfig.ServerConfig["Service"]),
@@ -315,38 +265,28 @@ describe("BarkNotificationService worker", () => {
         }).pipe(Effect.provide(layer));
 
         yield* service.start();
+        const emit = (type: string, payload: unknown) =>
+          Queue.offer(eventQueue, {
+            type,
+            threadId: ThreadId.make("thread-1"),
+            payload,
+          } as unknown as OrchestrationV2DomainEvent);
 
-        // 1. Completed run -> pushes active notification without url
-        yield* Queue.offer(eventQueue, {
-          type: "run.updated",
-          threadId: ThreadId.make("thread-1"),
-          payload: currentProjection.runs[0]!,
-        } as unknown as OrchestrationV2DomainEvent);
-        // Duplicate event for same run -> deduped
-        yield* Queue.offer(eventQueue, {
-          type: "run.updated",
-          threadId: ThreadId.make("thread-1"),
-          payload: currentProjection.runs[0]!,
-        } as unknown as OrchestrationV2DomainEvent);
-
+        yield* emit("run.updated", currentProjection.runs[0]!);
+        yield* emit("run.updated", currentProjection.runs[0]!);
         yield* drainVirtualTime;
-        expect(sentBodies).toHaveLength(1);
-        expect(sentBodies[0]).toEqual({
-          device_key: "testDeviceKey123",
-          title: "[完成] t3code · 修复 MCP 延迟加载",
-          body: "修复桥接并完成单测",
-          group: "T3 Code",
-          level: "active",
-        });
+        expect(sentBodies).toEqual([
+          {
+            device_key: "testDeviceKey123",
+            title: "[完成] t3code · 修复 MCP 延迟加载",
+            body: "修复桥接并完成单测",
+            group: "T3 Code",
+            level: "active",
+          },
+        ]);
         expect(sentBodies[0]).not.toHaveProperty("url");
 
-        // 2. Pending approval -> pushes timeSensitive notification
-        yield* Queue.offer(eventQueue, {
-          type: "runtime-request.updated",
-          threadId: ThreadId.make("thread-1"),
-          payload: currentProjection.runtimeRequests[0]!,
-        } as unknown as OrchestrationV2DomainEvent);
-
+        yield* emit("runtime-request.updated", currentProjection.runtimeRequests[0]!);
         yield* drainVirtualTime;
         expect(sentBodies).toHaveLength(2);
         expect(sentBodies[1]).toEqual({
@@ -357,34 +297,18 @@ describe("BarkNotificationService worker", () => {
           level: "timeSensitive",
         });
 
-        // 3. Internal /compact run -> skipped
-        currentProjection = makeThreadProjection({
-          userText: "/compact",
-        });
+        currentProjection = makeThreadProjection({ userText: "/compact" });
         const compactRun = { ...currentProjection.runs[0]!, id: RunId.make("run-compact") };
         currentProjection = { ...currentProjection, runs: [compactRun] };
-        yield* Queue.offer(eventQueue, {
-          type: "run.updated",
-          threadId: ThreadId.make("thread-1"),
-          payload: compactRun,
-        } as unknown as OrchestrationV2DomainEvent);
+        yield* emit("run.updated", compactRun);
 
-        // 4. Auto-resolved approval within debounce window -> cancelled, not sent
         const quickReq = {
           ...currentProjection.runtimeRequests[0]!,
           id: RuntimeRequestId.make("req-quick"),
           status: "pending" as const,
         };
-        yield* Queue.offer(eventQueue, {
-          type: "runtime-request.updated",
-          threadId: ThreadId.make("thread-1"),
-          payload: quickReq,
-        } as unknown as OrchestrationV2DomainEvent);
-        yield* Queue.offer(eventQueue, {
-          type: "runtime-request.updated",
-          threadId: ThreadId.make("thread-1"),
-          payload: { ...quickReq, status: "resolved" },
-        } as unknown as OrchestrationV2DomainEvent);
+        yield* emit("runtime-request.updated", quickReq);
+        yield* emit("runtime-request.updated", { ...quickReq, status: "resolved" });
 
         yield* drainVirtualTime;
         expect(sentBodies).toHaveLength(2);

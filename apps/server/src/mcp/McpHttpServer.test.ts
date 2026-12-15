@@ -1761,28 +1761,17 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
     Effect.gen(function* () {
       const registryContext = yield* Layer.build(layerSessionRegistry);
       const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
-      const issueFor = (
-        name: string,
-        capabilities: ReadonlySet<McpInvocationContext.McpCapability> = new Set([
-          "orchestration",
-          "device",
-          "preview",
-        ]),
-      ) =>
+      const issueFor = (name: string) =>
         registry
           .issue({
             threadId: ThreadId.make(`thread-${name}`),
             providerInstanceId: ProviderInstanceId.make("copilot"),
-            capabilities,
+            capabilities: new Set(["orchestration", "device", "preview"]),
           })
           .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
       const deferringToken = yield* issueFor("deferringToken");
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");
-      const noPreviewToken = yield* issueFor(
-        "noPreviewToken",
-        new Set<McpInvocationContext.McpCapability>(["orchestration"]),
-      );
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -2071,19 +2060,6 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "schedule_task",
         "small_budget_tool",
       ]);
-
-      const noPreview = yield* session(noPreviewToken);
-      expect(yield* noPreview.listed).toEqual([
-        "delegate_task",
-        "oversized_budget_tool",
-        "schedule_task",
-        "small_budget_tool",
-      ]);
-      const noPreviewDeferred = yield* session(noPreviewToken, "deferred");
-      expect(
-        (yield* noPreviewDeferred.call("tool_search", { query: "browser" })).result
-          ?.structuredContent,
-      ).toEqual({ tools: [] });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

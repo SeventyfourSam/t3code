@@ -6,10 +6,18 @@ import * as SqlClient from "effect/sql/SqlClient";
 export const plainPairingSubject = "one-time-token";
 // Released clients require an ISO timestamp for a listed session.
 export const pairedUntilRevoked = DateTime.makeUnsafe("9999-12-31T23:59:59.999Z");
+
 export const sessionDeadline = (from: DateTime.Utc, duration: Duration.Duration) =>
   Duration.isFinite(duration)
     ? DateTime.add(from, { milliseconds: Duration.toMillis(duration) })
     : pairedUntilRevoked;
+
+export const isPersistentPairingClaims = (claims: {
+  readonly sub: string;
+  readonly method: string;
+}) =>
+  claims.sub === plainPairingSubject &&
+  (claims.method === "browser-session-cookie" || claims.method === "bearer-access-token");
 
 export const preserveExistingPairings = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

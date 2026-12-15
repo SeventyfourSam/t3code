@@ -2,8 +2,8 @@ import {
   parseThreadTranslationPayload,
   runtimeRequestAnswerTranslationId,
   type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadHistoryPage,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
   type ThreadId,
@@ -34,13 +34,14 @@ function restoreUserInputAnswer(
     }
     return current;
   }
-  if (Array.isArray(current) && Array.isArray(translated) && Array.isArray(original)) {
-    if (
-      current.length >= translated.length &&
-      translated.every((value, index) => current[index] === value)
-    ) {
-      return [...original, ...current.slice(translated.length)];
-    }
+  if (
+    Array.isArray(current) &&
+    Array.isArray(translated) &&
+    Array.isArray(original) &&
+    current.length >= translated.length &&
+    translated.every((value, index) => current[index] === value)
+  ) {
+    return [...original, ...current.slice(translated.length)];
   }
   return current;
 }
@@ -60,8 +61,12 @@ export function remoteView(
     canOperate: boolean,
   ) {
     const entries = new Map(
-      (yield* read(thread, messages, items, canOperate)).map((entry) => [entry.id, entry]),
+      (yield* read(thread, messages, items, canOperate)).map((e) => [e.id, e]),
     );
+    const readyPayload = (id: string) => {
+      const entry = entries.get(id);
+      return entry?.status === "ready" ? parseThreadTranslationPayload(entry.payload) : undefined;
+    };
     const text = <T extends { text: string }>(record: T, id: string, user: boolean): T => {
       if (!record.text) return record;
       const entry = entries.get(id);
@@ -75,20 +80,17 @@ export function remoteView(
     const proposedPlan = (i: Extract<Item, { type: "proposed_plan" }>) => {
       if (i.streaming || !i.markdown) return i;
       const entry = entries.get(i.id);
-      if (!entry || entry.status !== "ready") return i;
-      return entry.text && entry.original === i.markdown && entry.text !== i.markdown
+      return entry?.status === "ready" &&
+        entry.text &&
+        entry.original === i.markdown &&
+        entry.text !== i.markdown
         ? { ...i, markdown: entry.text }
         : i;
     };
     const userInput = (i: Extract<Item, { type: "user_input_request" }>) => {
       let changed = false;
-      let questions = i.questions;
-      let questionAnswer = i.questionAnswer;
-      const questionEntry = entries.get(i.id);
-      const questionPayload =
-        questionEntry?.status === "ready"
-          ? parseThreadTranslationPayload(questionEntry.payload)
-          : undefined;
+      let { questions, questionAnswer } = i;
+      const questionPayload = readyPayload(i.id);
       if (questionPayload?.kind === "user_input_questions" && questionPayload.translated) {
         const translatedQuestions = questionPayload.translated;
         questions = i.questions.map((question) => {
@@ -103,41 +105,36 @@ export function remoteView(
             options: question.options.map((option, index) => {
               const trOpt = tr.options[index];
               const origOpt = orig.options[index];
-              if (!trOpt || !origOpt || origOpt.label !== option.label) return option;
-              return {
-                ...option,
-                value: option.value ?? option.label,
-                label: trOpt.label,
-                description: trOpt.description,
-              };
+              return !trOpt || !origOpt || origOpt.label !== option.label
+                ? option
+                : {
+                    ...option,
+                    value: option.value ?? option.label,
+                    label: trOpt.label,
+                    description: trOpt.description,
+                  };
             }),
           };
         });
         if (questionAnswer?.questionTextById) {
-          const nextQuestionTextById: Record<string, string> = {
-            ...questionAnswer.questionTextById,
-          };
+          const nextTextById: Record<string, string> = { ...questionAnswer.questionTextById };
           let textChanged = false;
           for (const [qId, qText] of Object.entries(questionAnswer.questionTextById)) {
             const orig = questionPayload.original[qId];
             const tr = translatedQuestions[qId];
             if (orig && tr && orig.question === qText && tr.question !== qText) {
-              nextQuestionTextById[qId] = tr.question;
+              nextTextById[qId] = tr.question;
               textChanged = true;
             }
           }
           if (textChanged) {
             changed = true;
-            questionAnswer = { ...questionAnswer, questionTextById: nextQuestionTextById };
+            questionAnswer = { ...questionAnswer, questionTextById: nextTextById };
           }
         }
       }
       if (questionAnswer) {
-        const answerEntry = entries.get(runtimeRequestAnswerTranslationId(i.requestId));
-        const answerPayload =
-          answerEntry?.status === "ready"
-            ? parseThreadTranslationPayload(answerEntry.payload)
-            : undefined;
+        const answerPayload = readyPayload(runtimeRequestAnswerTranslationId(i.requestId));
         if (answerPayload?.kind === "user_input_answers" && answerPayload.translated) {
           const nextAnswers: Record<string, unknown> = { ...questionAnswer.answers };
           let answerChanged = false;
@@ -239,9 +236,7 @@ export function remoteView(
   return { projection, history, frame };
 }
 
-export function subscribeRemoteView<E, R>(
+export const subscribeRemoteView = <E, R>(
   updates: Stream.Stream<unknown>,
   snapshotThenLive: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
-) {
-  return updates.pipe(Stream.switchMap(() => snapshotThenLive));
-}
+) => updates.pipe(Stream.switchMap(() => snapshotThenLive));

@@ -42,6 +42,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import { EffectOutboxV2 } from "../orchestration-v2/EffectOutbox.ts";
+import { awaitChildThreadNativeDeletion } from "./custom/projectCustom.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -932,21 +933,7 @@ export const make = Effect.gen(function* () {
           .withDeletionLock(threadCommands.withLock(thread.id, deleteChildThread(input, thread.id)))
           .pipe(
             Effect.andThen(
-              Effect.gen(function* () {
-                const current = yield* threadProjections.getThread(thread.id);
-                if (current.deletedAt) return;
-                if (!current.nativeDeletionPending)
-                  return yield* Effect.fail("Native session deletion did not complete.");
-                if (Option.isNone(historyOutbox))
-                  return yield* Effect.fail("Native deletion worker is unavailable.");
-                yield* historyOutbox.value.awaitSettled(
-                  `effect:${current.nativeDeletionPending}:provider-history.finalize`,
-                );
-                if (!(yield* threadProjections.getThread(thread.id)).deletedAt)
-                  return yield* Effect.fail(
-                    "Could not delete the project's native session history.",
-                  );
-              }),
+              awaitChildThreadNativeDeletion(threadProjections, historyOutbox, thread.id),
             ),
             Effect.mapError(
               (cause) =>

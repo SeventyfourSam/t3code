@@ -1,9 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- exercises the native transcript's exact bytes in a disposable directory.
+// oxlint-disable effecttsgo/node-builtin-import -- exercises the native transcript's exact bytes in a disposable directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
-import { deleteClaudeHistory, rewindClaudeTranscript } from "./ClaudeSessionHistory.ts";
+import { deleteClaudeHistory, rewindClaudeTranscript } from "../ClaudeSessionHistory.ts";
 
 it("rewinds a native Claude transcript at an exact UTF-8 boundary and can replay the operation", async () => {
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-claude-rewind-"));

@@ -24,8 +24,8 @@ import {
 } from "@t3tools/contracts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
-import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -36,30 +36,29 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as DocumentText from "../provider/DocumentText.ts";
-import * as ServerConfig from "../config.ts";
+
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId, resolveAttachmentPathById } from "../attachmentStore.ts";
 import { hasContextPolicyFile, readContextPolicySync } from "../auxModel/ContextPolicy.ts";
+import * as ServerConfig from "../config.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadRetentionService from "../orchestration-v2/ThreadRetentionService.ts";
-import { remoteView } from "./remoteView.ts";
-import { verifiedGuestSource } from "./guest.ts";
-import * as ServerSettings from "../serverSettings.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+import { verifiedGuestSource } from "./guest.ts";
+import { remoteView } from "./remoteView.ts";
 import {
-  readTranslationMemory,
-  TranslationStore,
-  type TranslationJob,
-} from "./TranslationStore.ts";
-import {
+  isTranslationRequestError,
   needsReadTranslation,
   sourceHash,
   summarize,
@@ -67,9 +66,13 @@ import {
   translateHtml,
   translateSvg,
   TranslationRequestError,
-  isTranslationRequestError,
   type TranslationEndpoint,
 } from "./translate.ts";
+import {
+  readTranslationMemory,
+  TranslationStore,
+  type TranslationJob,
+} from "./TranslationStore.ts";
 
 type TranslatableCommand = Extract<
   OrchestrationV2Command,
@@ -84,7 +87,6 @@ type TranslatableCommand = Extract<
 >;
 type DispatchResult = Effect.Success<ReturnType<typeof Intake.dispatchCommand>>;
 type LaunchResult = Effect.Success<ReturnType<typeof Intake.launchThread>>;
-
 type DeliveryRequest = (
   | {
       readonly kind: "message";
@@ -99,8 +101,6 @@ type DeliveryResult =
 
 const fail = (message: string) => new ThreadTranslationError({ message });
 const jobKey = (thread: string, id: string) => JSON.stringify([thread, id]);
-const encodeMemory = (memory: Awaited<ReturnType<typeof summarize>>) => JSON.stringify(memory);
-const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const decodeUserInputAnswersOption = Schema.decodeUnknownOption(
   Schema.Record(
@@ -119,9 +119,9 @@ function normalizeUserInputAnswers(
   const decoded = decodeUserInputAnswersOption(raw);
   if (Option.isNone(decoded)) return undefined;
   return Object.fromEntries(
-    Object.entries(decoded.value).map(([questionId, answer]) => [
-      questionId,
-      typeof answer === "object" && "answers" in answer ? answer.answers : answer,
+    Object.entries(decoded.value).map(([qId, a]) => [
+      qId,
+      typeof a === "object" && "answers" in a ? a.answers : a,
     ]),
   );
 }
@@ -130,17 +130,16 @@ function formatUserInputAnswersSummary(
   answers: Readonly<Record<string, TranslatedUserInputAnswerValue>>,
   feedback?: string,
 ) {
-  const parts: string[] = [];
-  for (const value of Object.values(answers)) {
-    const line =
-      typeof value === "string"
-        ? value.trim()
-        : value
-            .map((entry) => entry.trim())
+  const parts = Object.values(answers)
+    .map((v) =>
+      typeof v === "string"
+        ? v.trim()
+        : v
+            .map((e) => e.trim())
             .filter(Boolean)
-            .join(", ");
-    if (line.length > 0) parts.push(line);
-  }
+            .join(", "),
+    )
+    .filter(Boolean);
   if (feedback?.trim()) parts.push(feedback.trim());
   return parts.join("\n");
 }
@@ -149,64 +148,59 @@ function hasTranslatableUserInputAnswers(
   answers: Readonly<Record<string, TranslatedUserInputAnswerValue>>,
   opaqueByQuestion: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
-  for (const [questionId, value] of Object.entries(answers)) {
-    const opaque = opaqueByQuestion.get(questionId);
-    if (typeof value === "string") {
-      if (value.trim().length > 0 && !opaque?.has(value)) return true;
-    } else if (value.some((entry) => entry.trim().length > 0 && !opaque?.has(entry))) {
-      return true;
-    }
-  }
-  return false;
+  return Object.entries(answers).some(([qId, value]) => {
+    const opaque = opaqueByQuestion.get(qId);
+    const list = typeof value === "string" ? [value] : value;
+    return list.some((entry) => entry.trim().length > 0 && !opaque?.has(entry));
+  });
 }
 
-function buildUserInputQuestionRecord(
+const buildUserInputQuestionRecord = (
   questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
-): Record<string, TranslatedUserInputQuestion> {
-  return Object.fromEntries(
-    questions.map((question) => [
-      question.id,
+): Record<string, TranslatedUserInputQuestion> =>
+  Object.fromEntries(
+    questions.map((q) => [
+      q.id,
       {
-        header: question.header,
-        question: question.question,
-        options: question.options.map((option) => ({
-          label: option.label,
-          description: option.description,
-        })),
+        header: q.header,
+        question: q.question,
+        options: q.options.map((o) => ({ label: o.label, description: o.description })),
       },
     ]),
   );
-}
 
-function formatUserInputQuestionsSummary(
+const formatUserInputQuestionsSummary = (
   questions: Readonly<Record<string, TranslatedUserInputQuestion>>,
-) {
-  return Object.values(questions)
-    .map((question) => {
-      const options = question.options
-        .map((option) =>
-          option.description && option.description !== option.label
-            ? `- ${option.label}: ${option.description}`
-            : `- ${option.label}`,
+) =>
+  Object.values(questions)
+    .map((q) => {
+      const opts = q.options
+        .map((o) =>
+          o.description && o.description !== o.label
+            ? `- ${o.label}: ${o.description}`
+            : `- ${o.label}`,
         )
         .join("\n");
-      return [question.header, question.question, options].filter(Boolean).join("\n");
+      return [q.header, q.question, opts].filter(Boolean).join("\n");
     })
     .join("\n\n");
-}
 
-function userInputQuestionsNeedReadTranslation(
+const userInputQuestionsNeedReadTranslation = (
   questions: Readonly<Record<string, TranslatedUserInputQuestion>>,
-) {
-  return Object.values(questions).some(
-    (question) =>
-      needsReadTranslation(question.header) ||
-      needsReadTranslation(question.question) ||
-      question.options.some(
-        (option) => needsReadTranslation(option.label) || needsReadTranslation(option.description),
-      ),
+) =>
+  Object.values(questions).some(
+    (q) =>
+      needsReadTranslation(q.header) ||
+      needsReadTranslation(q.question) ||
+      q.options.some((o) => needsReadTranslation(o.label) || needsReadTranslation(o.description)),
   );
-}
+
+const isTranslatableTurnItem = (item: OrchestrationV2TurnItem) =>
+  item.type === "proposed_plan" ||
+  item.type === "user_input_request" ||
+  (item.type === "dynamic_tool" &&
+    item.status === "completed" &&
+    htmlRenderFromToolItem(item) !== undefined);
 
 function observeAssistant(
   db: TranslationStore,
@@ -220,8 +214,9 @@ function observeAssistant(
     message.notification ||
     message.rolloverKind !== undefined ||
     !message.text.trim()
-  )
+  ) {
     return;
+  }
   db.observe({
     thread: threadId,
     id: message.id,
@@ -232,90 +227,57 @@ function observeAssistant(
   });
 }
 
-function observeProposedPlan(
+function observeTurnItem(
   db: TranslationStore,
   threadId: ThreadId,
   item: OrchestrationV2TurnItem,
   shouldTranslate: boolean,
 ) {
-  if (
-    item.type !== "proposed_plan" ||
-    item.threadId !== threadId ||
-    item.parentItemId !== null ||
-    item.streaming ||
-    !item.markdown.trim()
-  )
-    return;
-  db.observe({
-    thread: threadId,
-    id: item.id,
-    role: "assistant",
-    original: item.markdown,
-    at: (item.startedAt ?? item.updatedAt).epochMilliseconds,
-    translate: shouldTranslate && needsReadTranslation(item.markdown),
-  });
-}
-
-function observeUserInputRequest(
-  db: TranslationStore,
-  threadId: ThreadId,
-  item: OrchestrationV2TurnItem,
-  shouldTranslate: boolean,
-) {
-  if (
-    item.type !== "user_input_request" ||
-    item.threadId !== threadId ||
-    item.parentItemId !== null ||
-    item.questions.length === 0
-  )
-    return;
-  const originalRecord = buildUserInputQuestionRecord(item.questions);
-  const payload = JSON.stringify({
-    kind: "user_input_questions",
-    original: originalRecord,
-  });
-  db.observe({
-    thread: threadId,
-    id: item.id,
-    role: "assistant",
-    original: formatUserInputQuestionsSummary(originalRecord),
-    hash: sourceHash(payload),
-    payload,
-    at: (item.startedAt ?? item.updatedAt).epochMilliseconds,
-    translate: shouldTranslate && userInputQuestionsNeedReadTranslation(originalRecord),
-  });
-}
-
-function observeHtmlRender(
-  db: TranslationStore,
-  threadId: ThreadId,
-  item: OrchestrationV2TurnItem,
-  shouldTranslate: boolean,
-) {
-  if (
-    item.type !== "dynamic_tool" ||
-    item.status !== "completed" ||
-    item.threadId !== threadId ||
-    item.parentItemId !== null
-  )
-    return;
-  const htmlRender = htmlRenderFromToolItem(item);
-  if (htmlRender === undefined) return;
-  const payload = JSON.stringify({
-    kind: "html_render",
-    originalAttachmentId: htmlRender.attachmentId,
-    originalTitle: htmlRender.title,
-  });
-  db.observe({
-    thread: threadId,
-    id: item.id,
-    role: "assistant",
-    original: htmlRender.title,
-    hash: sourceHash(payload),
-    payload,
-    at: (item.startedAt ?? item.updatedAt).epochMilliseconds,
-    translate: shouldTranslate,
-  });
+  if (item.threadId !== threadId || item.parentItemId !== null) return;
+  const at = (item.startedAt ?? item.updatedAt).epochMilliseconds;
+  if (item.type === "proposed_plan") {
+    if (item.streaming || !item.markdown.trim()) return;
+    db.observe({
+      thread: threadId,
+      id: item.id,
+      role: "assistant",
+      original: item.markdown,
+      at,
+      translate: shouldTranslate && needsReadTranslation(item.markdown),
+    });
+  } else if (item.type === "user_input_request") {
+    if (item.questions.length === 0) return;
+    const originalRecord = buildUserInputQuestionRecord(item.questions);
+    const payload = JSON.stringify({ kind: "user_input_questions", original: originalRecord });
+    db.observe({
+      thread: threadId,
+      id: item.id,
+      role: "assistant",
+      original: formatUserInputQuestionsSummary(originalRecord),
+      hash: sourceHash(payload),
+      payload,
+      at,
+      translate: shouldTranslate && userInputQuestionsNeedReadTranslation(originalRecord),
+    });
+  } else if (item.type === "dynamic_tool" && item.status === "completed") {
+    const htmlRender = htmlRenderFromToolItem(item);
+    if (!htmlRender) return;
+    const payload = JSON.stringify({
+      kind: "html_render",
+      originalAttachmentId: htmlRender.attachmentId,
+      originalTitle: htmlRender.title,
+    });
+    db.observe({
+      thread: threadId,
+      id: item.id,
+      role: "assistant",
+      original: htmlRender.title,
+      hash: sourceHash(payload),
+      payload,
+      at,
+      translate: shouldTranslate,
+    });
+  }
 }
 
 export class ThreadTranslation extends Context.Service<
@@ -359,13 +321,8 @@ function decodeRequest(request: string): DeliveryRequest {
     targetId?: MessageId;
   };
   const claims = encoded.claimedPaths === undefined ? {} : { claimedPaths: encoded.claimedPaths };
-  if (encoded.kind === "launch") {
-    return {
-      kind: "launch",
-      value: decodeLaunch(encoded.value),
-      ...claims,
-    };
-  }
+  if (encoded.kind === "launch")
+    return { kind: "launch", value: decodeLaunch(encoded.value), ...claims };
   const value = decodeCommand(encoded.value);
   if (
     value.type !== "message.dispatch" &&
@@ -373,8 +330,9 @@ function decodeRequest(request: string): DeliveryRequest {
     value.type !== "runtime-request.respond" &&
     value.type !== "thread.create" &&
     value.type !== "thread.metadata.update"
-  )
+  ) {
     throw new Error("Invalid queued translation command");
+  }
   return {
     kind: "message",
     value,
@@ -384,12 +342,19 @@ function decodeRequest(request: string): DeliveryRequest {
   };
 }
 
-function encodeRequest(request: DeliveryRequest) {
-  return JSON.stringify({
+const encodeRequest = (request: DeliveryRequest) =>
+  JSON.stringify({
     ...request,
     value: request.kind === "message" ? encodeCommand(request.value) : encodeLaunch(request.value),
   });
-}
+
+const sameEndpointOrigin = (a: string, b: string) => {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+};
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -419,14 +384,6 @@ const make = Effect.gen(function* () {
   const admission = yield* Semaphore.make(1);
   const waiting = new Map<string, Deferred.Deferred<DeliveryResult, ThreadTranslationError>>();
   const active = new Map<string, AbortController>();
-
-  const sameEndpointOrigin = (a: string, b: string): boolean => {
-    try {
-      return new URL(a).origin === new URL(b).origin;
-    } catch {
-      return false;
-    }
-  };
 
   const open = Effect.fn("ThreadTranslation.open")(function* () {
     const { translation: configured } = yield* serverSettings;
@@ -464,53 +421,48 @@ const make = Effect.gen(function* () {
       .getThreadRecords(threadId, ["turnItems"], { turnItemTypes: ["user_input_request"] })
       .pipe(Effect.option);
     const opaqueByQuestion = new Map<string, Set<string>>();
-    if (records._tag === "None") {
-      return { opaqueByQuestion, questionSummary: undefined as string | undefined };
-    }
-    const item = records.value.turnItems.findLast(
-      (candidate) => candidate.type === "user_input_request" && candidate.requestId === requestId,
-    );
+    const item =
+      records._tag === "Some"
+        ? records.value.turnItems.findLast(
+            (c) => c.type === "user_input_request" && c.requestId === requestId,
+          )
+        : undefined;
     if (!item || item.type !== "user_input_request") {
       return { opaqueByQuestion, questionSummary: undefined as string | undefined };
     }
     for (const question of item.questions) {
-      const opaque = new Set<string>();
-      for (const option of question.options) {
-        if (
-          option.value !== undefined &&
-          option.value !== option.label &&
-          !/\p{Script=Han}/u.test(option.value)
-        ) {
-          opaque.add(option.value);
-        }
-      }
+      const opaque = new Set(
+        question.options
+          .filter(
+            (o) => o.value !== undefined && o.value !== o.label && !/\p{Script=Han}/u.test(o.value),
+          )
+          .map((o) => o.value!),
+      );
       if (opaque.size > 0) opaqueByQuestion.set(question.id, opaque);
     }
     const questionSummary = formatUserInputQuestionsSummary(
       buildUserInputQuestionRecord(item.questions),
     );
-    return {
-      opaqueByQuestion,
-      questionSummary: questionSummary.length > 0 ? questionSummary : undefined,
-    };
+    return { opaqueByQuestion, questionSummary: questionSummary || undefined };
   });
 
   const requestSelection = Effect.fn("ThreadTranslation.requestSelection")(function* (
     request: DeliveryRequest,
   ) {
     if (request.kind === "launch") return request.value.modelSelection;
-    const value = request.value;
+    const { value } = request;
     if (value.type === "thread.create") return value.modelSelection;
     if (
       (value.type === "message.dispatch" || value.type === "queued-run.edit") &&
       value.modelSelection
-    )
+    ) {
       return value.modelSelection;
+    }
     if (value.type === "queued-run.edit") {
       const records = yield* threads
         .getThreadRecords(value.threadId, ["runs"], { runIds: [value.runId] })
         .pipe(Effect.mapError(() => fail("Could not read the queued run.")));
-      const run = records.runs.find((candidate) => candidate.id === value.runId);
+      const run = records.runs.find((c) => c.id === value.runId);
       if (run) {
         const messages = yield* threads
           .getMessagesById(value.threadId, [run.userMessageId])
@@ -523,15 +475,10 @@ const make = Effect.gen(function* () {
         .getThreadRecords(value.threadId, ["runtimeRequests", "nodes", "runs"])
         .pipe(Effect.option);
       if (records._tag === "Some") {
-        const pending = records.value.runtimeRequests.find((item) => item.id === value.requestId);
-        const node =
-          pending === undefined
-            ? undefined
-            : records.value.nodes.find((candidate) => candidate.id === pending.nodeId);
+        const pending = records.value.runtimeRequests.find((i) => i.id === value.requestId);
+        const node = pending && records.value.nodes.find((c) => c.id === pending.nodeId);
         const run =
-          node?.runId == null
-            ? undefined
-            : records.value.runs.find((candidate) => candidate.id === node.runId);
+          node?.runId != null ? records.value.runs.find((c) => c.id === node.runId) : undefined;
         if (run) return run.modelSelection;
       }
     }
@@ -548,7 +495,7 @@ const make = Effect.gen(function* () {
       rawPayload: string | null = null,
     ) {
       if (request.kind === "message") {
-        const value = request.value;
+        const { value } = request;
         let nextCommand: OrchestrationV2Command;
         if (value.type === "runtime-request.respond") {
           const payload = parseThreadTranslationPayload(rawPayload);
@@ -564,10 +511,7 @@ const make = Effect.gen(function* () {
                 : { feedback: payload.feedbackTranslated }),
             };
           } else {
-            nextCommand = {
-              ...value,
-              ...(value.feedback === undefined ? {} : { feedback: text }),
-            };
+            nextCommand = { ...value, ...(value.feedback === undefined ? {} : { feedback: text }) };
           }
         } else if (value.type === "thread.create") {
           nextCommand = {
@@ -694,9 +638,7 @@ const make = Effect.gen(function* () {
   ) {
     const removed = db.removeItems(threadId, itemIds);
     if (removed.length === 0) return;
-    for (const job of removed) {
-      active.get(jobKey(threadId, job.id))?.abort();
-    }
+    for (const job of removed) active.get(jobKey(threadId, job.id))?.abort();
     yield* notify(threadId);
     yield* PubSub.publish(remoteChanges, threadId);
   });
@@ -705,38 +647,33 @@ const make = Effect.gen(function* () {
     const { store: db } = yield* open();
     for (const key of db.threadIds()) {
       const threadId = ThreadId.make(key);
-      // A launch blocked on its first translation has no T3 thread yet.
       const records = yield* threads
-        .getThreadRecords(threadId, ["runs"], {
-          runStatuses: ["rolled_back"],
-        })
+        .getThreadRecords(threadId, ["runs"], { runStatuses: ["rolled_back"] })
         .pipe(Effect.option);
       if (records._tag === "None") continue;
-      if (records.value.thread.deletedAt !== null) yield* removeHistory(db, threadId);
-      else {
-        if (records.value.runs.length > 0) {
-          yield* removeHistory(
-            db,
-            threadId,
-            records.value.runs.map((run) => run.id),
-          );
-        }
-        const readIds = db.readIds(threadId);
-        if (readIds.length > 0) {
-          const existing = yield* threads
-            .getThreadRecords(threadId, ["messages", "turnItems"], {})
-            .pipe(Effect.option);
-          if (existing._tag === "Some") {
-            const liveIds = new Set<string>([
-              ...existing.value.messages.map((message) => message.id),
-              ...existing.value.turnItems.map((item) => item.id),
-            ]);
-            const orphanIds = readIds.filter((id) => !liveIds.has(id));
-            if (orphanIds.length > 0) {
-              yield* removePrunedItems(db, threadId, orphanIds);
-            }
-          }
-        }
+      if (records.value.thread.deletedAt !== null) {
+        yield* removeHistory(db, threadId);
+        continue;
+      }
+      if (records.value.runs.length > 0) {
+        yield* removeHistory(
+          db,
+          threadId,
+          records.value.runs.map((r) => r.id),
+        );
+      }
+      const readIds = db.readIds(threadId);
+      if (readIds.length === 0) continue;
+      const existing = yield* threads
+        .getThreadRecords(threadId, ["messages", "turnItems"], {})
+        .pipe(Effect.option);
+      if (existing._tag === "Some") {
+        const liveIds = new Set<string>([
+          ...existing.value.messages.map((m) => m.id),
+          ...existing.value.turnItems.map((i) => i.id),
+        ]);
+        const orphanIds = readIds.filter((id) => !liveIds.has(id));
+        if (orphanIds.length > 0) yield* removePrunedItems(db, threadId, orphanIds);
       }
     }
   });
@@ -823,26 +760,27 @@ const make = Effect.gen(function* () {
         readonly payload?: string;
         readonly translatedHtml?: string;
       }> => {
-        if (endpoint === undefined)
+        if (endpoint === undefined) {
           throw new TranslationRequestError({
             message: "The translation endpoint is not configured.",
           });
+        }
         const abort = AbortSignal.any([signal, controller.signal]);
         const checkpoint = db.memoryBefore(job);
         const memory = readTranslationMemory(checkpoint);
-        if (job.role === "memory")
+        if (job.role === "memory") {
           return {
-            text: encodeMemory(
+            text: encodeJson(
               await summarize(endpoint, memory, db.context(job, 24, checkpoint), abort),
             ),
           };
+        }
         const history = db.context(job, 8);
-        const structured = structuredJob;
         const translateReadIfNeeded = (source: string) =>
           needsReadTranslation(source)
             ? translate(endpoint, { source, role: "assistant", history, memory }, abort)
             : Promise.resolve(source);
-        if (job.role === "user" && structured?.kind === "user_input_answers") {
+        if (job.role === "user" && structuredJob?.kind === "user_input_answers") {
           const answerHistory =
             answerContext?.questionSummary &&
             history.at(-1)?.original !== answerContext.questionSummary
@@ -860,7 +798,7 @@ const make = Effect.gen(function* () {
                   abort,
                 );
           const translatedAnswers: Record<string, TranslatedUserInputAnswerValue> = {};
-          for (const [questionId, value] of Object.entries(structured.original)) {
+          for (const [questionId, value] of Object.entries(structuredJob.original)) {
             const opaque = answerContext?.opaqueByQuestion.get(questionId);
             if (typeof value === "string") {
               translatedAnswers[questionId] = await translateUserEntry(value, opaque);
@@ -871,24 +809,24 @@ const make = Effect.gen(function* () {
             }
           }
           const feedbackTranslated =
-            structured.feedbackOriginal === undefined
+            structuredJob.feedbackOriginal === undefined
               ? undefined
-              : await translateUserEntry(structured.feedbackOriginal);
+              : await translateUserEntry(structuredJob.feedbackOriginal);
           return {
             text: formatUserInputAnswersSummary(translatedAnswers, feedbackTranslated),
             payload: encodeJson({
               kind: "user_input_answers",
-              original: structured.original,
+              original: structuredJob.original,
               translated: translatedAnswers,
-              ...(structured.feedbackOriginal === undefined
+              ...(structuredJob.feedbackOriginal === undefined
                 ? {}
-                : { feedbackOriginal: structured.feedbackOriginal, feedbackTranslated }),
+                : { feedbackOriginal: structuredJob.feedbackOriginal, feedbackTranslated }),
             }),
           };
         }
-        if (job.role === "assistant" && structured?.kind === "user_input_questions") {
+        if (job.role === "assistant" && structuredJob?.kind === "user_input_questions") {
           const translatedQuestions: Record<string, TranslatedUserInputQuestion> = {};
-          for (const [questionId, question] of Object.entries(structured.original)) {
+          for (const [questionId, question] of Object.entries(structuredJob.original)) {
             const header = await translateReadIfNeeded(question.header);
             const promptText = await translateReadIfNeeded(question.question);
             const options: Array<{ readonly label: string; readonly description: string }> = [];
@@ -906,41 +844,35 @@ const make = Effect.gen(function* () {
             text: formatUserInputQuestionsSummary(translatedQuestions),
             payload: encodeJson({
               kind: "user_input_questions",
-              original: structured.original,
+              original: structuredJob.original,
               translated: translatedQuestions,
             }),
           };
         }
-        if (job.role === "assistant" && structured?.kind === "html_render") {
+        if (job.role === "assistant" && structuredJob?.kind === "html_render") {
           if (htmlRenderSource === undefined) {
             throw new TranslationRequestError({
               message: "The HTML render attachment could not be read.",
             });
           }
           const translatedHtml = await translateHtml(endpoint, htmlRenderSource, abort);
-          const translatedTitle = await translateReadIfNeeded(structured.originalTitle);
+          const translatedTitle = await translateReadIfNeeded(structuredJob.originalTitle);
           return {
             text: translatedTitle,
             ...(translatedHtml !== htmlRenderSource ? { translatedHtml } : {}),
             payload: encodeJson({
               kind: "html_render",
-              originalAttachmentId: structured.originalAttachmentId,
-              originalTitle: structured.originalTitle,
+              originalAttachmentId: structuredJob.originalAttachmentId,
+              originalTitle: structuredJob.originalTitle,
               translatedTitle,
             }),
           };
         }
         if (job.id.startsWith("file:")) {
-          if (/\.svg$/i.test(job.id)) {
-            return {
-              text: await translateSvg(endpoint, job.original, abort),
-            };
-          }
-          if (/\.html?$/i.test(job.id)) {
-            return {
-              text: await translateHtml(endpoint, job.original, abort),
-            };
-          }
+          if (/\.svg$/i.test(job.id))
+            return { text: await translateSvg(endpoint, job.original, abort) };
+          if (/\.html?$/i.test(job.id))
+            return { text: await translateHtml(endpoint, job.original, abort) };
           return {
             text: await translate(
               endpoint,
@@ -971,6 +903,7 @@ const make = Effect.gen(function* () {
               ? "The translation request timed out."
               : "The translation request could not be completed.",
     }).pipe(Effect.result, Effect.ensuring(Effect.sync(() => active.delete(key))));
+
     let finishedText = result._tag === "Success" ? result.success.text : null;
     let finishedPayload = result._tag === "Success" ? result.success.payload : undefined;
     if (
@@ -1037,23 +970,22 @@ const make = Effect.gen(function* () {
           yield* Queue.take(wake);
         } else if (job.retry_at > now) {
           yield* Queue.take(wake).pipe(
-            Effect.timeoutOrElse({
-              duration: job.retry_at - now,
-              orElse: () => Effect.void,
-            }),
+            Effect.timeoutOrElse({ duration: job.retry_at - now, orElse: () => Effect.void }),
           );
         } else {
           yield* processJob(current.store, job, current.endpoint);
         }
       }).pipe(Effect.catch(() => Effect.sleep("1 second"))),
     );
+
   yield* forkParked(
     threads.streamDomainEvents.pipe(
       Stream.runForEach((event) => {
         if (!store) return Effect.void;
         if (event.type === "thread.deleted") return removeHistory(store, event.threadId);
-        if (event.type === "run.updated" && event.payload.status === "rolled_back")
+        if (event.type === "run.updated" && event.payload.status === "rolled_back") {
           return removeHistory(store, event.threadId, [event.payload.id]);
+        }
         return Effect.void;
       }),
       Effect.tapError((cause) =>
@@ -1067,10 +999,11 @@ const make = Effect.gen(function* () {
   if (Option.isSome(retention)) {
     yield* forkParked(
       retention.value.streamPrunedItems.pipe(
-        Stream.runForEach((event) => {
-          if (!store || event.itemIds.length === 0) return Effect.void;
-          return removePrunedItems(store, event.threadId, event.itemIds);
-        }),
+        Stream.runForEach((event) =>
+          !store || event.itemIds.length === 0
+            ? Effect.void
+            : removePrunedItems(store, event.threadId, event.itemIds),
+        ),
         Effect.tapError((cause) =>
           Effect.logWarning("Translation pruned-item subscription failed", { cause }),
         ),
@@ -1124,10 +1057,9 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-        const claims = claimedPaths.length === 0 ? {} : { claimedPaths };
         return {
           ...request,
-          ...claims,
+          ...(claimedPaths.length === 0 ? {} : { claimedPaths }),
           value: { ...request.value, attachmentsByQuestionId },
         };
       }
@@ -1152,16 +1084,6 @@ const make = Effect.gen(function* () {
           },
         };
       });
-      if (request.kind === "message" && request.value.type === "thread.create") {
-        const initial = request.value.initialMessage;
-        if (initial?.attachments === undefined) return request;
-        const { claims, patch } = yield* claimParts(initial.attachments, initial.context);
-        return {
-          ...request,
-          ...claims,
-          value: { ...request.value, initialMessage: { ...initial, ...patch } },
-        };
-      }
       if (request.kind === "launch") {
         const initial = request.value.initialMessage;
         if (initial?.attachments === undefined) return request;
@@ -1172,10 +1094,22 @@ const make = Effect.gen(function* () {
           value: { ...request.value, initialMessage: { ...initial, ...patch } },
         };
       }
-      if (request.value.type !== "message.dispatch" && request.value.type !== "queued-run.edit") {
+      if (request.value.type === "thread.create") {
+        const initial = request.value.initialMessage;
+        if (initial?.attachments === undefined) return request;
+        const { claims, patch } = yield* claimParts(initial.attachments, initial.context);
+        return {
+          ...request,
+          ...claims,
+          value: { ...request.value, initialMessage: { ...initial, ...patch } },
+        };
+      }
+      if (
+        (request.value.type !== "message.dispatch" && request.value.type !== "queued-run.edit") ||
+        request.value.attachments === undefined
+      ) {
         return request;
       }
-      if (request.value.attachments === undefined) return request;
       const { claims, patch } = yield* claimParts(request.value.attachments, request.value.context);
       return { ...request, ...claims, value: { ...request.value, ...patch } };
     },
@@ -1189,20 +1123,9 @@ const make = Effect.gen(function* () {
     items: ReadonlyArray<OrchestrationV2TurnItem>,
     shouldTranslate: boolean,
   ) {
-    const translatableItems = items.filter(
-      (item) =>
-        item.type === "proposed_plan" ||
-        item.type === "user_input_request" ||
-        (item.type === "dynamic_tool" &&
-          item.status === "completed" &&
-          htmlRenderFromToolItem(item) !== undefined),
-    );
+    const translatableItems = items.filter(isTranslatableTurnItem);
     const runIds = [
-      ...new Set(
-        [...messages, ...translatableItems].flatMap((source) =>
-          source.runId ? [source.runId] : [],
-        ),
-      ),
+      ...new Set([...messages, ...translatableItems].flatMap((s) => (s.runId ? [s.runId] : []))),
     ];
     if (runIds.length === 0) return;
     const { providerInstances } = yield* serverSettings;
@@ -1213,25 +1136,22 @@ const make = Effect.gen(function* () {
     const claudeRuns = new Set(
       records.runs
         .filter(
-          (run) =>
-            run.status !== "rolled_back" &&
-            run.rolloverKind === undefined &&
-            isClaudeTranslationInstance(providerInstances, run.providerInstanceId),
+          (r) =>
+            r.status !== "rolled_back" &&
+            r.rolloverKind === undefined &&
+            isClaudeTranslationInstance(providerInstances, r.providerInstanceId),
         )
-        .map((run) => run.id),
+        .map((r) => r.id),
     );
     for (const message of messages) {
-      if (!message.runId || !claudeRuns.has(message.runId)) continue;
-      if (message.rolloverKind !== undefined) continue;
+      if (!message.runId || !claudeRuns.has(message.runId) || message.rolloverKind !== undefined)
+        continue;
       if (message.role === "user") db.verifyUser(threadId, message.id);
       else observeAssistant(db, threadId, message, shouldTranslate);
     }
     for (const item of translatableItems) {
-      if (!item.runId || !claudeRuns.has(item.runId)) continue;
-      if (item.type === "proposed_plan") observeProposedPlan(db, threadId, item, shouldTranslate);
-      else if (item.type === "user_input_request")
-        observeUserInputRequest(db, threadId, item, shouldTranslate);
-      else if (item.type === "dynamic_tool") observeHtmlRender(db, threadId, item, shouldTranslate);
+      if (item.runId && claudeRuns.has(item.runId))
+        observeTurnItem(db, threadId, item, shouldTranslate);
     }
   });
 
@@ -1242,21 +1162,30 @@ const make = Effect.gen(function* () {
     const snapshot = yield* threads
       .getThreadSnapshotWindow(threadId, { rowLimit: 36 })
       .pipe(Effect.option);
-    if (snapshot._tag === "None") return;
-    const { projection } = snapshot.value;
-    if (projection.thread.lineage.relationshipToParent === "subagent") return;
-    yield* indexClaudeSources(db, threadId, projection.messages, projection.turnItems, false);
+    if (
+      snapshot._tag === "None" ||
+      snapshot.value.projection.thread.lineage.relationshipToParent === "subagent"
+    ) {
+      return;
+    }
+    yield* indexClaudeSources(
+      db,
+      threadId,
+      snapshot.value.projection.messages,
+      snapshot.value.projection.turnItems,
+      false,
+    );
   });
 
   const admit = Effect.fn("ThreadTranslation.admit")(function* (request: DeliveryRequest) {
-    const threadId = request.value.threadId;
-    const commandId = request.value.commandId;
+    const { threadId, commandId } = request.value;
     const selection = yield* requestSelection(request);
     if (
       !selection ||
       !isClaudeTranslationInstance((yield* serverSettings).providerInstances, selection.instanceId)
-    )
+    ) {
       return;
+    }
 
     let messageId: MessageId | undefined;
     let source = "";
@@ -1269,14 +1198,14 @@ const make = Effect.gen(function* () {
       messageId = request.value.initialMessage.messageId;
       source = request.value.initialMessage.text;
       shouldTranslate = source.trim().length > 0;
-    } else if (request.value.type === "queued-run.edit") {
-      messageId = MessageId.make(`edit:${request.value.commandId}`);
-      source = request.value.text;
-      shouldTranslate = source.trim().length > 0;
     } else if (request.value.type === "thread.create") {
       if (!request.value.initialMessage) return;
       messageId = request.value.initialMessage.messageId;
       source = request.value.initialMessage.text;
+      shouldTranslate = source.trim().length > 0;
+    } else if (request.value.type === "queued-run.edit") {
+      messageId = MessageId.make(`edit:${request.value.commandId}`);
+      source = request.value.text;
       shouldTranslate = source.trim().length > 0;
     } else if (request.value.type === "thread.metadata.update") {
       if (!request.value.continuation) return;
@@ -1284,8 +1213,7 @@ const make = Effect.gen(function* () {
       source = request.value.continuation.text;
       shouldTranslate = source.trim().length > 0;
     } else if (request.value.type === "runtime-request.respond") {
-      const hasFeedback =
-        request.value.feedback !== undefined && request.value.feedback.trim().length > 0;
+      const hasFeedback = Boolean(request.value.feedback?.trim());
       if (request.value.answers !== undefined) {
         const normalized = normalizeUserInputAnswers(request.value.answers);
         if (normalized === undefined) return;
@@ -1327,8 +1255,9 @@ const make = Effect.gen(function* () {
       shouldTranslate = source.trim().length > 0;
     }
 
-    if (messageId === undefined || threadId === undefined)
+    if (messageId === undefined || threadId === undefined) {
       return yield* fail("A manual send requires a thread ID and message ID.");
+    }
     const { store: db } = yield* open();
     const prior = db.byCommand(commandId);
     if (
@@ -1349,7 +1278,7 @@ const make = Effect.gen(function* () {
           .getThreadSnapshotWindow(threadId, { rowLimit: 1 })
           .pipe(Effect.mapError(() => fail("Could not read the guest message.")));
         const guest = projection.thread.guestShare?.messages.find(
-          (message) => message.id === guestId && message.status === "pending",
+          (m) => m.id === guestId && m.status === "pending",
         );
         if (!guest || prior) return yield* fail("This guest message is no longer pending.");
         source = guest.text;
@@ -1382,11 +1311,9 @@ const make = Effect.gen(function* () {
         edit === undefined
           ? undefined
           : (yield* threads
-              .getThreadRecords(threadId, ["runs"], {
-                runIds: [edit.runId],
-              })
+              .getThreadRecords(threadId, ["runs"], { runIds: [edit.runId] })
               .pipe(Effect.mapError(() => fail("Could not read the queued message.")))).runs.find(
-              (run) => run.id === edit.runId && run.status === "queued",
+              (r) => r.id === edit.runId && r.status === "queued",
             )?.userMessageId;
       if (edit !== undefined && targetId === undefined)
         return yield* fail("This message is no longer queued.");
@@ -1418,13 +1345,14 @@ const make = Effect.gen(function* () {
   const submit = Effect.fn("ThreadTranslation.submit")(function* (request: DeliveryRequest) {
     const admitted = yield* admission.withPermits(1)(admit(request));
     if (admitted === undefined) return;
-    if ("replay" in admitted)
+    if ("replay" in admitted) {
       return yield* deliver(
         decodeRequest(admitted.replay.request!),
         admitted.replay.text!,
         admitted.replay.original,
         admitted.replay.payload,
       );
+    }
     return yield* Deferred.await(admitted.deferred);
   });
 
@@ -1440,8 +1368,7 @@ const make = Effect.gen(function* () {
       const result = yield* threads
         .getTurnItem({ threadId: input.threadId, itemId })
         .pipe(Effect.option);
-      const item = result._tag === "Some" ? result.value.item : null;
-      if (item !== null) items.push(item);
+      if (result._tag === "Some" && result.value.item !== null) items.push(result.value.item);
     }
     yield* indexClaudeSources(
       db,
@@ -1455,6 +1382,21 @@ const make = Effect.gen(function* () {
     yield* Queue.offer(readWake, undefined);
   });
 
+  const isClaudeThread = Effect.fn("ThreadTranslation.isClaudeThread")(
+    function* (threadId: ThreadId) {
+      const shell = yield* threadShell(threadId);
+      return (
+        shell !== null &&
+        shell.lineage.relationshipToParent !== "subagent" &&
+        isClaudeTranslationInstance(
+          (yield* serverSettings).providerInstances,
+          shell.modelSelection.instanceId,
+        )
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const observe = (input: ThreadTranslationObserveInput, canOperate: boolean) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -1463,22 +1405,20 @@ const make = Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changes);
         let indexed = false;
         const snapshot = Effect.gen(function* () {
-          const config = yield* serverSettings;
-          const fileOnly = ids.length > 0 && ids.every((id) => id.startsWith("file:"));
-          if (fileOnly) {
-            const available = config.translation !== undefined;
-            return {
-              available,
-              enabled: available,
-              entries: db.entries(input.threadId, ids),
-            };
+          const currentSettings = yield* serverSettings;
+          if (ids.length > 0 && ids.every((id) => id.startsWith("file:"))) {
+            const available = currentSettings.translation !== undefined;
+            return { available, enabled: available, entries: db.entries(input.threadId, ids) };
           }
           const shell = yield* threadShell(input.threadId);
           const claude =
             shell !== null &&
             shell.lineage.relationshipToParent !== "subagent" &&
-            isClaudeTranslationInstance(config.providerInstances, shell.modelSelection.instanceId);
-          const available = claude && config.translation !== undefined;
+            isClaudeTranslationInstance(
+              currentSettings.providerInstances,
+              shell.modelSelection.instanceId,
+            );
+          const available = claude && currentSettings.translation !== undefined;
           if (!claude && (ids.length > 0 || !db.hasPending(input.threadId))) {
             return { available: false, enabled: false, entries: [] };
           }
@@ -1489,11 +1429,7 @@ const make = Effect.gen(function* () {
           } else if (!enabled) {
             indexed = false;
           }
-          return {
-            available,
-            enabled,
-            entries: db.entries(input.threadId, ids),
-          };
+          return { available, enabled, entries: db.entries(input.threadId, ids) };
         });
         return Stream.concat(
           Stream.fromEffect(snapshot),
@@ -1508,12 +1444,12 @@ const make = Effect.gen(function* () {
               a.enabled === b.enabled &&
               a.entries.length === b.entries.length &&
               a.entries.every(
-                (entry, index) =>
-                  entry.id === b.entries[index]?.id &&
-                  entry.revision === b.entries[index]?.revision &&
-                  entry.text === b.entries[index]?.text &&
-                  entry.original === b.entries[index]?.original &&
-                  entry.payload === b.entries[index]?.payload,
+                (entry, i) =>
+                  entry.id === b.entries[i]?.id &&
+                  entry.revision === b.entries[i]?.revision &&
+                  entry.text === b.entries[i]?.text &&
+                  entry.original === b.entries[i]?.original &&
+                  entry.payload === b.entries[i]?.payload,
               ),
           ),
         );
@@ -1549,19 +1485,15 @@ const make = Effect.gen(function* () {
     } else if (action.type === "translateFile") {
       if (!endpoint) return yield* fail("The translation endpoint is not configured.");
       const id = fileTranslationId(action.path);
-      const now = (yield* DateTime.now).epochMilliseconds;
       db.observe({
         thread: threadId,
         id,
         role: "assistant",
         original: action.content,
-        at: now,
+        at: (yield* DateTime.now).epochMilliseconds,
         translate: true,
       });
-      const existing = db.get(threadId, id);
-      if (existing && existing.status === "failed") {
-        db.retry(threadId, id);
-      }
+      if (db.get(threadId, id)?.status === "failed") db.retry(threadId, id);
       yield* Queue.offer(readWake, undefined);
     } else if (action.type === "removeFile") {
       const id = fileTranslationId(action.path);
@@ -1569,14 +1501,14 @@ const make = Effect.gen(function* () {
       db.removeItems(threadId, [id]);
     } else if (action.type === "cancel") {
       const job = db.get(threadId, action.messageId);
-      if (!job || !db.cancel(threadId, action.messageId))
+      if (!job || !db.cancel(threadId, action.messageId)) {
         return yield* fail("This message is no longer waiting for translation.");
+      }
       active.get(jobKey(threadId, action.messageId))?.abort();
       if (job.request !== null) {
-        const claims = decodeRequest(job.request).claimedPaths ?? [];
-        yield* AttachmentClaims.releaseClaimedAttachments(claims).pipe(
-          Effect.provide(intakeContext),
-        );
+        yield* AttachmentClaims.releaseClaimedAttachments(
+          decodeRequest(job.request).claimedPaths ?? [],
+        ).pipe(Effect.provide(intakeContext));
       }
       yield* settle(job, Exit.fail(fail("Message cancelled.")));
       yield* Queue.offer(outboundWake, undefined);
@@ -1587,44 +1519,22 @@ const make = Effect.gen(function* () {
     yield* notify(threadId);
   });
 
-  const isClaudeThread = Effect.fn("ThreadTranslation.isClaudeThread")(
-    function* (threadId: ThreadId) {
-      const shell = yield* threadShell(threadId);
-      return (
-        shell !== null &&
-        shell.lineage.relationshipToParent !== "subagent" &&
-        isClaudeTranslationInstance(
-          (yield* serverSettings).providerInstances,
-          shell.modelSelection.instanceId,
-        )
-      );
-    },
-    Effect.orElseSucceed(() => false),
-  );
-
   const remote = remoteView(
     Effect.fnUntraced(
       function* (threadId, messages, items, canOperate) {
         if (!(yield* isClaudeThread(threadId))) return [];
         const { store: db, endpoint } = yield* open();
         if (!endpoint || !db.enabled(threadId)) return [];
-        const visibleMessages = messages.filter((message) => message.rolloverKind === undefined);
+        const visibleMessages = messages.filter((m) => m.rolloverKind === undefined);
         const ids = new Set<string>(visibleMessages.map((m) => m.id));
         const translatableItems: OrchestrationV2TurnItem[] = [];
         const missing = new Set<MessageId>();
         for (const item of items) {
           if (item.threadId !== threadId) continue;
-          if (
-            item.type === "proposed_plan" ||
-            item.type === "user_input_request" ||
-            (item.type === "dynamic_tool" &&
-              item.status === "completed" &&
-              htmlRenderFromToolItem(item) !== undefined)
-          ) {
+          if (isTranslatableTurnItem(item)) {
             translatableItems.push(item);
-            if (item.type === "user_input_request") {
+            if (item.type === "user_input_request")
               ids.add(runtimeRequestAnswerTranslationId(item.requestId));
-            }
           } else if (
             item.type === "assistant_message" ||
             (item.type === "user_message" && item.rolloverKind === undefined)
@@ -1674,10 +1584,10 @@ const make = Effect.gen(function* () {
     remoteUpdates: (threadId) =>
       Stream.unwrap(
         PubSub.subscribe(remoteChanges).pipe(
-          Effect.map((subscription) =>
+          Effect.map((sub) =>
             Stream.concat(
               Stream.make(threadId),
-              Stream.fromSubscription(subscription).pipe(
+              Stream.fromSubscription(sub).pipe(
                 Stream.filter((id) => id === threadId),
                 Stream.debounce("120 millis"),
               ),
@@ -1696,8 +1606,9 @@ const make = Effect.gen(function* () {
           ((value.manualContinuationOfRunId !== undefined ||
             value.usageLimitContinuationOfRunId !== undefined) &&
             !value.text.trim()))
-      )
+      ) {
         return;
+      }
       const result = yield* submit({ kind: "message", value, managesProviders });
       return result?.kind === "message" ? result.result : undefined;
     }),

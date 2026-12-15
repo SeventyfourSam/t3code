@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reopens a disposable SQLite file to exercise recovery.
+// oxlint-disable effecttsgo/node-builtin-import -- Reopens a disposable SQLite file to exercise recovery.
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeOS from "node:os";
@@ -464,7 +464,7 @@ describe("translation endpoint", () => {
     const thinkingOnly = new ReadableStream<Uint8Array>({
       start(ctrl) {
         const encoder = new TextEncoder();
-        // @effect-diagnostics-next-line globalTimers:off -- Mock SSE emitter timer in unit test.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Mock SSE emitter timer in unit test.
         timer = setInterval(() => {
           try {
             ctrl.enqueue(

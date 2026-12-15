@@ -7,6 +7,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
+import { forkCustomScheduledWork } from "./custom/DueHintWait.ts";
 
 export class Scheduler extends Context.Service<
   Scheduler,
@@ -26,18 +27,8 @@ const make = Effect.gen(function* () {
     runDueWork: Effect.Effect<void, E, R>,
     waitForWork?: Effect.Effect<void>,
   ) {
-    if (waitForWork !== undefined) {
-      const runCustom = runDueWork.pipe(
-        withoutParentSpan,
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : Effect.logWarning("Scheduler source failed", { source: name, cause }),
-        ),
-      );
-      yield* forkParked(runCustom.pipe(Effect.andThen(waitForWork), Effect.forever));
-      return;
-    }
+    if (waitForWork !== undefined)
+      return yield* forkCustomScheduledWork(name, runDueWork, waitForWork);
     const scope = yield* Effect.scope;
     const context = yield* Effect.context<R>();
     const permit = yield* Semaphore.make(1);

@@ -44,14 +44,12 @@ import {
 import { TrafficStore } from "./TrafficStore.ts";
 
 const TRAFFIC_DB_FILENAME = "traffic.sqlite3";
-
 const WHITELISTED_IDLE_REASONS = new Set<TrafficColdStartReason>([
   "turn",
   "quota_renew",
   "manual_refresh",
   "auth",
 ]);
-
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const DAILY_BUDGET_MIN_RECENT_HOUR_BYTES = 10 * 1024 * 1024;
 const DAILY_BUDGET_MIN_COOLDOWN_MS = 6 * 3_600_000;
@@ -85,7 +83,7 @@ const DIAGNOSIS_SYSTEM_PROMPT = `你是 T3 Code 本地流量监控与省流诊�
 判定原则：
 1. 若属于用户正常主动对话产生的大流量（例如活跃回合期间的 API/图片传输，且无空闲违规冷启动），请将 shouldNotify 设为 false、severity 设为 "info"，避免无意义打扰。
 2. 区分“近 1 小时实时增量”与“24 小时历史累计”：若近 1 小时计费流量很低（如 < 10 MB）且近 1 小时空闲违规冷启动为 0，说明高额 24h 累计只是历史旧数据，必须将 shouldNotify 设为 false、severity 设为 "info"。
-3. agy/claude 等进程名可能包含用户在 T3 外部直接运行的独立 CLI；若无近期 T3 空闲违规冷启动（idle=true 且 whitelisted=false），不要将外部 CLI 流量归因于 T3 空闲偷跑。
+3. agy/claude 进程名可能包含用户在 T3 外部直接运行的独立 CLI；若无近期 T3 空闲违规冷启动（idle=true 且 whitelisted=false），不要将外部 CLI 流量归因于 T3 空闲偷跑。
 4. 若发现近期 T3 空闲期间的异常后台冷启动、死循环、或计费出口正在被非预期进程/非必要域名显著消耗，请将 shouldNotify 设为 true，severity 设为 "warn" 或 "critical"，并给出 1-3 条具体可执行的中文优化建议。
 5. 提醒：不要建议把 *.googleapis.com 移出计费出口（用户明确保留）。
 6. barkSummary 控制在 45 个汉字以内，精炼直观。`;
@@ -128,8 +126,8 @@ export function parseAuxDiagnosisJson(
       barkSummary: fallback.summary,
     };
   }
-  const nonEmpty = (value: unknown, def: string) =>
-    typeof value === "string" && value.trim().length > 0 ? value.trim() : def;
+  const nonEmpty = (v: unknown, def: string) =>
+    typeof v === "string" && v.trim() ? v.trim() : def;
   const severity: TrafficAlertSeverity =
     parsed.severity === "critical" || parsed.severity === "warn" || parsed.severity === "info"
       ? parsed.severity
@@ -176,20 +174,19 @@ export class TrafficMonitorService extends Context.Service<
   TrafficMonitorServiceShape
 >()("t3/traffic/TrafficMonitorService") {}
 
-function resolveWindowHours(requested: number | undefined): number {
-  if (requested === undefined || !Number.isFinite(requested)) return 24;
-  if (requested <= 1) return 1;
-  if (requested <= 6) return 6;
-  if (requested <= 24) return 24;
-  return 168;
-}
+const resolveWindowHours = (req: number | undefined) =>
+  req === undefined || !Number.isFinite(req)
+    ? 24
+    : req <= 1
+      ? 1
+      : req <= 6
+        ? 6
+        : req <= 24
+          ? 24
+          : 168;
 
-function resolveTimelineBucketMs(windowHours: number): number {
-  if (windowHours <= 1) return 5 * 60_000;
-  if (windowHours <= 6) return 15 * 60_000;
-  if (windowHours <= 24) return 60 * 60_000;
-  return 6 * 60 * 60_000;
-}
+const resolveTimelineBucketMs = (hours: number) =>
+  hours <= 1 ? 5 * 60_000 : hours <= 6 ? 15 * 60_000 : hours <= 24 ? 60 * 60_000 : 6 * 3_600_000;
 
 const mihomoEndpoint = (policy: TrafficMonitorPolicy) => ({
   socketPath: policy.mihomoSocketPath,
@@ -199,11 +196,10 @@ const mihomoEndpoint = (policy: TrafficMonitorPolicy) => ({
 });
 
 const make = Effect.fn("TrafficMonitorService.make")(function* () {
-  const serverConfig = yield* ServerConfig.ServerConfig;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const platform = yield* HostProcess.Platform;
   const defaultMihomoSocketPath = platform === "win32" ? "\\\\.\\pipe\\Sparkle\\mihomo" : "";
-  const stateDir = serverConfig.stateDir;
   const store = yield* Effect.acquireRelease(
     Effect.sync(() => new TrafficStore(NodePath.join(stateDir, TRAFFIC_DB_FILENAME))),
     (opened) =>
@@ -214,7 +210,6 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
   );
 
   const deltaTracker = new MihomoDeltaTracker();
-
   const activeRuns = new Set<string>();
   const trippedThreads = new Map<string, TrafficTrippedThread>();
   const alertCooldowns = new Map<string, number>();
@@ -228,22 +223,19 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
 
   const readPolicy = (): TrafficMonitorPolicy => {
     const policy = readContextPolicySync(stateDir).traffic;
-    if (!policy.mihomoSocketPath && !policy.mihomoUrl && defaultMihomoSocketPath) {
-      return { ...policy, mihomoSocketPath: defaultMihomoSocketPath };
-    }
-    return policy;
+    return !policy.mihomoSocketPath && !policy.mihomoUrl && defaultMihomoSocketPath
+      ? { ...policy, mihomoSocketPath: defaultMihomoSocketPath }
+      : policy;
   };
-  const isT3Idle = (): boolean => activeRuns.size === 0;
+  const isT3Idle = () => activeRuns.size === 0;
 
   const buildSnapshotSync = (windowHours: number, nowMs: number): TrafficSnapshot => {
     const policy = readPolicy();
     const sinceMs = nowMs - windowHours * 3_600_000;
-    const kpisRaw = store.queryWindowKpis(sinceMs, nowMs);
     const meteredBudgetBytes =
       windowHours >= 24
         ? policy.dailyBudgetBytes * Math.max(1, windowHours / 24)
         : policy.hourlyBudgetBytes * windowHours;
-
     return {
       generatedAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs)),
       windowHours,
@@ -268,7 +260,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
         domainSpikeBytes: policy.domainSpikeBytes,
       },
       kpis: {
-        ...kpisRaw,
+        ...store.queryWindowKpis(sinceMs, nowMs),
         meteredBudgetBytes,
         openAlertCount: store.countOpenAlerts(),
       },
@@ -289,8 +281,8 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
       readonly t3IdleBytes: number;
       readonly idleViolationCount: number;
     },
-  ): string => {
-    const lines = [
+  ) =>
+    [
       `触发原因: ${triggerReason}`,
       `统计窗口: 最近 ${snapshot.windowHours} 小时`,
       `T3 当前状态: ${snapshot.idleState.isIdle ? "空闲 (0 活跃回合)" : `活跃 (${snapshot.idleState.activeRuns} 个活跃回合)`}`,
@@ -323,9 +315,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
           (row) =>
             `- ${row.provider} reason=${row.reason} idle=${row.isIdle} whitelisted=${row.whitelisted} thread=${row.threadId ?? "-"} ${row.detail ?? ""}`,
         ),
-    ];
-    return lines.join("\n");
-  };
+    ].join("\n");
 
   const runAuxReview = Effect.fn("TrafficMonitorService.runAuxReview")(function* (input: {
     readonly kind: TrafficAlertKind;
@@ -336,25 +326,28 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
     readonly allowBark: boolean;
   }) {
     const nowMs = yield* Clock.currentTimeMillis;
-    const snapshot = buildSnapshotSync(input.windowHours, nowMs);
-    const recentHourKpis = store.queryWindowKpis(nowMs - 3_600_000, nowMs);
-    const prompt = buildDiagnosisPrompt(input.triggerReason, snapshot, recentHourKpis);
-
+    const prompt = buildDiagnosisPrompt(
+      input.triggerReason,
+      buildSnapshotSync(input.windowHours, nowMs),
+      store.queryWindowKpis(nowMs - 3_600_000, nowMs),
+    );
     const auxResult = yield* Effect.tryPromise({
-      try: async () => {
-        const completion = await completeAuxText(stateDir, {
+      try: () =>
+        completeAuxText(stateDir, {
           profile: "decision",
           system: DIAGNOSIS_SYSTEM_PROMPT,
           messages: [{ role: "user", content: prompt }],
           maxTokens: 512,
-        });
-        return { text: completion.text, model: completion.model };
-      },
+        }),
       catch: (error) => (error instanceof Error ? error.message : String(error)),
     }).pipe(
       Effect.match({
-        onFailure: (message) => ({ text: "", model: null as string | null, error: message }),
-        onSuccess: (value) => ({ ...value, error: null as string | null }),
+        onFailure: (error) => ({ text: "", model: null as string | null, error }),
+        onSuccess: ({ text, model }) => ({
+          text,
+          model: model as string | null,
+          error: null as string | null,
+        }),
       }),
     );
 
@@ -393,7 +386,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
       const barkPolicy = readContextPolicySync(stateDir).notifications.bark;
       const target = barkPolicy.enabled ? parseBarkTarget(barkPolicy.url) : null;
       if (target) {
-        const sent = yield* Effect.tryPromise({
+        const err = yield* Effect.tryPromise({
           try: () =>
             sendBarkNotification({
               target,
@@ -406,21 +399,20 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
             }),
           catch: (error) => (error instanceof Error ? error.message : String(error)),
         }).pipe(Effect.match({ onFailure: (reason) => reason, onSuccess: () => null }));
-        if (sent === null) {
+        if (err === null) {
           store.markAlertNotified(alert.id, nowMs);
           return { ...alert, notifiedAt: nowMs };
         }
         yield* Effect.logWarning("traffic bark alert push failed", {
           alertId: alert.id,
-          reason: sent,
+          reason: err,
         });
       }
     }
-
     return alert;
   });
 
-  const canTriggerKind = (kind: string, nowMs: number, cooldownMs: number): boolean => {
+  const canTriggerKind = (kind: string, nowMs: number, cooldownMs: number) => {
     const last = alertCooldowns.get(kind);
     if (last !== undefined && nowMs - last < cooldownMs) return false;
     alertCooldowns.set(kind, nowMs);
@@ -430,7 +422,6 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
   const pollOnce = Effect.fn("TrafficMonitorService.pollOnce")(function* () {
     const policy = readPolicy();
     if (!policy.enabled) return;
-
     const endpoint = mihomoEndpoint(policy);
     if (!endpoint.socketPath && !endpoint.url) {
       collectorConnected = false;
@@ -448,7 +439,6 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
         onSuccess: (data) => ({ ok: true as const, data }),
       }),
     );
-
     if (!fetched.ok) {
       collectorConnected = false;
       collectorError = fetched.message;
@@ -458,68 +448,57 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
     collectorConnected = true;
     collectorError = null;
     collectorLastSampleIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-
     const result = deltaTracker.ingest(fetched.data, {
       nowMs,
       isIdle: isT3Idle(),
       meteredProxies: policy.meteredProxies,
     });
     collectorActiveConnections = result.activeConnections;
-
-    if (result.deltas.length > 0) {
-      store.recordTrafficDeltas(result.deltas);
-    }
-
+    if (result.deltas.length > 0) store.recordTrafficDeltas(result.deltas);
     if (nowMs - lastPruneMs >= 6 * 3_600_000) {
       lastPruneMs = nowMs;
-      const cutoff = nowMs - policy.retentionDays * 24 * 3_600_000;
-      store.pruneOlderThan(cutoff);
+      store.pruneOlderThan(nowMs - policy.retentionDays * 24 * 3_600_000);
     }
   });
 
   const evaluateRules = Effect.fn("TrafficMonitorService.evaluateRules")(function* () {
     const policy = readPolicy();
     if (!policy.enabled) return;
-
     const nowMs = yield* Clock.currentTimeMillis;
 
-    // 1. Check strict idle violation cold starts (T3-internal only) in the last 10 minutes.
-    const recentColdStarts = store.queryRecentColdStarts(nowMs - 10 * 60_000, 20);
-    const recentIdleViolations = recentColdStarts.filter((row) => row.isIdle && !row.whitelisted);
+    const recentIdleViolations = store
+      .queryRecentColdStarts(nowMs - 10 * 60_000, 20)
+      .filter((row) => row.isIdle && !row.whitelisted);
     if (
       recentIdleViolations.length > 0 &&
       canTriggerKind("idle_violation", nowMs, Math.min(policy.alertCooldownMs, 10 * 60_000))
     ) {
       const sample = recentIdleViolations[0]!;
-      yield* runAuxReview({
+      return yield* runAuxReview({
         kind: "idle_violation",
         triggerReason: `T3 空闲期间检测到 ${recentIdleViolations.length} 次非白名单后台冷启动（如 ${sample.provider}/${sample.reason}）`,
         windowHours: 1,
         defaultSeverity: "critical",
         defaultTitle: "T3 空闲后台冷启动异常",
         allowBark: true,
-      });
-      return;
+      }).pipe(Effect.asVoid);
     }
 
-    // 2. Metered proxy hourly budget check -> review via 58597 (never raw Bark push).
     const hourlyMetered = store.queryRecentMeteredBytes(nowMs - 3_600_000);
     if (
       hourlyMetered >= policy.hourlyBudgetBytes &&
       canTriggerKind("budget_hourly", nowMs, policy.alertCooldownMs)
     ) {
-      yield* runAuxReview({
+      return yield* runAuxReview({
         kind: "budget_hourly",
         triggerReason: `计费出口近 1 小时流量达 ${formatBytesCompact(hourlyMetered)}（阈值 ${formatBytesCompact(policy.hourlyBudgetBytes)}）`,
         windowHours: 1,
         defaultSeverity: "warn",
         defaultTitle: "计费出口小时流量超阈值",
         allowBark: true,
-      });
-      return;
+      }).pipe(Effect.asVoid);
     }
 
-    // 3. Metered proxy daily budget check -> review via 58597 only when recent traffic is still active.
     const dailyMetered = store.queryRecentMeteredBytes(nowMs - 24 * 3_600_000);
     if (
       shouldTriggerDailyBudgetReview({
@@ -534,18 +513,16 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
         Math.max(policy.alertCooldownMs * 6, DAILY_BUDGET_MIN_COOLDOWN_MS),
       )
     ) {
-      yield* runAuxReview({
+      return yield* runAuxReview({
         kind: "budget_daily",
         triggerReason: `计费出口近 24 小时累计流量达 ${formatBytesCompact(dailyMetered)}（阈值 ${formatBytesCompact(policy.dailyBudgetBytes)}）`,
         windowHours: 24,
         defaultSeverity: "warn",
         defaultTitle: "计费出口日累计流量超阈值",
         allowBark: true,
-      });
-      return;
+      }).pipe(Effect.asVoid);
     }
 
-    // 4. Single-domain 10-minute spike -> review via 58597.
     const topSpike = store.queryTopDomainSpike(nowMs - 10 * 60_000);
     if (
       topSpike &&
@@ -570,7 +547,6 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
     const nowMs = Date.now();
     const idle = isT3Idle();
     const whitelisted = !idle || WHITELISTED_IDLE_REASONS.has(input.reason);
-
     store.recordColdStart({
       at: nowMs,
       provider: input.provider,
@@ -598,7 +574,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
           createdAt: nowMs,
           kind: "circuit_breaker",
           severity: "critical",
-          title: `已自动熔断空闲异常线程`,
+          title: "已自动熔断空闲异常线程",
           summary: `线程 ${input.threadId} 在空闲状态下短时间内触发 ${count} 次 ${input.provider}/${input.reason} 冷启动，已暂停其后台历史同步。`,
           rootCause: `空闲线程后台重复冷启动（${input.provider}/${input.reason}）`,
           advice: ["在流量监控面板检查该线程的近期冷启动明细，确认不再循环后可手动解除熔断。"],
@@ -610,19 +586,14 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
     }
   };
 
-  const isThreadCircuitTripped = (threadId: string): boolean => trippedThreads.has(threadId);
-
-  registerTrafficMonitorHook({
-    recordColdStart,
-    isThreadCircuitTripped,
-  });
+  const isThreadCircuitTripped = (threadId: string) => trippedThreads.has(threadId);
+  registerTrafficMonitorHook({ recordColdStart, isThreadCircuitTripped });
 
   const handleDomainEvent = Effect.fn("TrafficMonitorService.handleDomainEvent")(function* (
     event: OrchestrationV2DomainEvent,
   ) {
     if (event.type !== "run.updated") return;
-    const runId = event.payload.id;
-    const status = event.payload.status;
+    const { id: runId, status } = event.payload;
     const wasIdle = activeRuns.size === 0;
     if (ACTIVE_RUN_STATUSES.has(status)) {
       const isNewRun = !activeRuns.has(runId);
@@ -638,9 +609,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
       }
     } else {
       activeRuns.delete(runId);
-      if (!wasIdle && activeRuns.size === 0) {
-        idleSinceMs = yield* Clock.currentTimeMillis;
-      }
+      if (!wasIdle && activeRuns.size === 0) idleSinceMs = yield* Clock.currentTimeMillis;
     }
   });
 
@@ -651,14 +620,12 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
       ),
     ),
   );
-
   yield* forkParked(
     pollOnce().pipe(
       Effect.catchCause((cause) => Effect.logWarning("traffic monitor poll failed", { cause })),
       Effect.repeat(Schedule.spaced(Duration.millis(readPolicy().pollIntervalMs))),
     ),
   );
-
   yield* forkParked(
     Effect.sleep(Duration.seconds(30)).pipe(
       Effect.andThen(
@@ -672,53 +639,42 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
     ),
   );
 
-  const getSnapshot = Effect.fn("TrafficMonitorService.getSnapshot")(function* (
-    input: TrafficSnapshotInput,
-  ) {
-    const nowMs = yield* Clock.currentTimeMillis;
-    const windowHours = resolveWindowHours(input.windowHours);
-    return buildSnapshotSync(windowHours, nowMs);
-  });
-
-  const diagnose = Effect.fn("TrafficMonitorService.diagnose")(function* (
-    input: TrafficDiagnoseInput,
-  ) {
-    const windowHours = resolveWindowHours(input.windowHours);
-    return yield* runAuxReview({
-      kind: "manual_diagnosis",
-      triggerReason: `用户手动触发最近 ${windowHours} 小时流量深度诊断`,
-      windowHours,
-      defaultSeverity: "info",
-      defaultTitle: "58597 流量诊断报告",
-      allowBark: false,
-    });
-  });
-
-  const acknowledgeAlerts = Effect.fn("TrafficMonitorService.acknowledgeAlerts")(function* (
-    input: TrafficAcknowledgeAlertsInput,
-  ) {
-    const nowMs = yield* Clock.currentTimeMillis;
-    const acknowledgedCount = store.acknowledgeAlerts(input.alertId, nowMs);
-    return { acknowledgedCount } satisfies TrafficAcknowledgeAlertsResult;
-  });
-
-  const resetCircuitBreaker = Effect.fn("TrafficMonitorService.resetCircuitBreaker")(
-    (input: TrafficResetCircuitBreakerInput) =>
-      Effect.sync((): TrafficResetCircuitBreakerResult => {
-        if (input.threadId) {
-          return { resetCount: trippedThreads.delete(input.threadId) ? 1 : 0 };
-        }
-        const count = trippedThreads.size;
-        trippedThreads.clear();
-        return { resetCount: count };
-      }),
-  );
-
   return {
-    getSnapshot,
-    diagnose,
-    acknowledgeAlerts,
-    resetCircuitBreaker,
+    getSnapshot: Effect.fn("TrafficMonitorService.getSnapshot")(function* (
+      input: TrafficSnapshotInput,
+    ) {
+      return buildSnapshotSync(
+        resolveWindowHours(input.windowHours),
+        yield* Clock.currentTimeMillis,
+      );
+    }),
+    diagnose: Effect.fn("TrafficMonitorService.diagnose")(function* (input: TrafficDiagnoseInput) {
+      const windowHours = resolveWindowHours(input.windowHours);
+      return yield* runAuxReview({
+        kind: "manual_diagnosis",
+        triggerReason: `用户手动触发最近 ${windowHours} 小时流量深度诊断`,
+        windowHours,
+        defaultSeverity: "info",
+        defaultTitle: "58597 流量诊断报告",
+        allowBark: false,
+      });
+    }),
+    acknowledgeAlerts: Effect.fn("TrafficMonitorService.acknowledgeAlerts")(function* (
+      input: TrafficAcknowledgeAlertsInput,
+    ) {
+      return {
+        acknowledgedCount: store.acknowledgeAlerts(input.alertId, yield* Clock.currentTimeMillis),
+      };
+    }),
+    resetCircuitBreaker: Effect.fn("TrafficMonitorService.resetCircuitBreaker")(
+      (input: TrafficResetCircuitBreakerInput) =>
+        Effect.sync((): TrafficResetCircuitBreakerResult => {
+          if (input.threadId) return { resetCount: trippedThreads.delete(input.threadId) ? 1 : 0 };
+          const resetCount = trippedThreads.size;
+          trippedThreads.clear();
+          return { resetCount };
+        }),
+    ),
     pollOnce,
     evaluateRules,
     recordColdStart,
