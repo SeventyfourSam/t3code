@@ -2,27 +2,22 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-const sessionIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
-const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
+const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
 
-async function matchingPaths(home: string, sessionId: string, subdirectory = false) {
-  if (!sessionIdPattern.test(sessionId)) throw new Error("Invalid Claude session ID.");
+async function matchingPaths(home: string, sid: string, subdir = false) {
+  if (!SESSION_ID.test(sid)) throw new Error("Invalid Claude session ID.");
   const projects = await NodeFSP.realpath(NodePath.join(home, "projects"));
   const found: string[] = [];
-  for (const entry of await NodeFSP.readdir(projects, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const file = NodePath.join(
-      projects,
-      entry.name,
-      subdirectory ? sessionId : sessionId + ".jsonl",
-    );
-    const info = await NodeFSP.lstat(file).catch((error: unknown) => {
-      if (isMissing(error)) return undefined;
-      throw error;
+  for (const e of await NodeFSP.readdir(projects, { withFileTypes: true })) {
+    if (!e.isDirectory() || e.isSymbolicLink()) continue;
+    const file = NodePath.join(projects, e.name, subdir ? sid : `${sid}.jsonl`);
+    const info = await NodeFSP.lstat(file).catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw err;
     });
     if (!info) continue;
     if (
-      (subdirectory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) ||
+      (subdir ? !info.isDirectory() : !info.isFile() || info.nlink !== 1) ||
       (await NodeFSP.realpath(file)) !== file
     )
       throw new Error("Unverified Claude session transcript.");
@@ -32,63 +27,58 @@ async function matchingPaths(home: string, sessionId: string, subdirectory = fal
   return found[0];
 }
 
-export async function readClaudeTranscriptTimes(home: string, sessionId: string) {
-  const file = await matchingPaths(home, sessionId);
+export async function readClaudeTranscriptTimes(home: string, sid: string) {
+  const file = await matchingPaths(home, sid);
   const times = new Map<string, string>();
   if (file) {
-    const handle = await NodeFSP.open(file, "r");
+    const h = await NodeFSP.open(file, "r");
     try {
-      for await (const line of handle.readLines()) {
+      for await (const line of h.readLines()) {
         if (!line.trim()) continue;
         const row = JSON.parse(line) as { uuid?: string; timestamp?: string; sessionId?: string };
         if (
-          row.sessionId === sessionId &&
+          row.sessionId === sid &&
           typeof row.uuid === "string" &&
           typeof row.timestamp === "string"
         )
           times.set(row.uuid, row.timestamp);
       }
     } finally {
-      await handle.close();
+      await h.close();
     }
   }
-  return { file, times, missing: !file && !(await matchingPaths(home, sessionId, true)) };
+  return { file, times, missing: !file && !(await matchingPaths(home, sid, true)) };
 }
 
 export async function deleteClaudeHistory(
   home: string,
-  sessionId: string,
+  sid: string,
   remove: (id: string) => Promise<void>,
 ) {
-  const transcript = await matchingPaths(home, sessionId);
-  const directory = await matchingPaths(home, sessionId, true);
-  if (transcript && directory && NodePath.dirname(transcript) !== NodePath.dirname(directory))
+  const [tr, dir] = [await matchingPaths(home, sid), await matchingPaths(home, sid, true)];
+  if (tr && dir && NodePath.dirname(tr) !== NodePath.dirname(dir))
     throw new Error("Claude transcript and subagents belong to different projects.");
-  if (transcript) await remove(sessionId);
-  if (await matchingPaths(home, sessionId))
+  if (tr) await remove(sid);
+  if (await matchingPaths(home, sid))
     throw new Error("The Claude SDK left the session transcript in place.");
   // The SDK deletes the transcript first and may fail before removing its subagents.
-  if (directory) {
-    const leftover = await matchingPaths(home, sessionId, true);
-    if (leftover === directory) await NodeFSP.rm(leftover, { recursive: true });
-  }
+  if (dir && (await matchingPaths(home, sid, true)) === dir)
+    await NodeFSP.rm(dir, { recursive: true });
 }
 
 /** The SDK's resumeSessionAt only selects the next prompt's parent; the CLI still sees its old tail. */
-export async function rewindClaudeTranscript(home: string, sessionId: string, boundary: string) {
-  const file = await matchingPaths(home, sessionId);
+export async function rewindClaudeTranscript(home: string, sid: string, boundary: string) {
+  const file = await matchingPaths(home, sid);
   if (!file) throw new Error("Claude session transcript is missing.");
-  const handle = await NodeFSP.open(file, "r+");
+  const h = await NodeFSP.open(file, "r+");
   try {
-    const before = await handle.stat({ bigint: true });
-    let offset = 0;
-    let kept = 0;
-    let matches = 0;
+    const before = await h.stat({ bigint: true });
+    let [offset, kept, matches] = [0, 0, 0];
     // Keep byte offsets from the original stream, including CRLF and multi-byte UTF-8.
-    let buffers: Buffer[] = [];
+    let bufs: Buffer[] = [];
     const record = (end: number) => {
-      const bytes = Buffer.concat(buffers);
-      buffers = [];
+      const bytes = Buffer.concat(bufs);
+      bufs = [];
       if (!bytes.length) return;
       const line = JSON.parse(bytes.toString("utf8")) as {
         uuid?: string;
@@ -96,26 +86,26 @@ export async function rewindClaudeTranscript(home: string, sessionId: string, bo
         type?: string;
       };
       if (line.uuid !== boundary || line.type !== "assistant") return;
-      if (line.sessionId !== sessionId)
+      if (line.sessionId !== sid)
         throw new Error("Claude rewind boundary belongs to a different session.");
       matches++;
       kept = end;
     };
     while (true) {
       const chunk = Buffer.allocUnsafe(64 * 1024);
-      const { bytesRead } = await handle.read(chunk);
-      if (bytesRead === 0) break;
+      const { bytesRead } = await h.read(chunk);
+      if (!bytesRead) break;
       const data = chunk.subarray(0, bytesRead);
       let start = 0;
       for (let end = data.indexOf(10); end >= 0; end = data.indexOf(10, start)) {
-        buffers.push(data.subarray(start, end));
+        bufs.push(data.subarray(start, end));
         record(offset + end + 1);
         start = end + 1;
       }
-      if (start < data.length) buffers.push(data.subarray(start));
+      if (start < data.length) bufs.push(data.subarray(start));
       offset += data.length;
     }
-    if (buffers.length) record(offset);
+    if (bufs.length) record(offset);
     if (matches !== 1) throw new Error("Claude rewind boundary could not be identified uniquely.");
     const after = await NodeFSP.stat(file, { bigint: true });
     if (
@@ -126,20 +116,20 @@ export async function rewindClaudeTranscript(home: string, sessionId: string, bo
     )
       throw new Error("Claude transcript changed during rewind.");
     if (kept < offset) {
-      await handle.truncate(kept);
-      await handle.sync();
+      await h.truncate(kept);
+      await h.sync();
     }
   } finally {
-    await handle.close();
+    await h.close();
   }
 }
 
 export async function deleteClaudeHistoryWorker(
-  sessionId: string,
-  remove: (sessionId: string) => Promise<void>,
-): Promise<void> {
+  sid: string,
+  remove: (id: string) => Promise<void>,
+) {
   const home = process.env.CLAUDE_CONFIG_DIR;
   if (!home) throw new Error("Claude history worker requires a configured profile.");
-  await deleteClaudeHistory(home, sessionId, remove);
+  await deleteClaudeHistory(home, sid, remove);
   process.stdout.write("null");
 }

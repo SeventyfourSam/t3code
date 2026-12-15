@@ -2,183 +2,148 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-
-import type {
-  OrchestrationV2ProviderTurnTokenUsage,
-  ThreadTokenUsageSnapshot,
-} from "@t3tools/contracts";
+import type * as C from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 const NATIVE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const PLANNER_RESPONSE_STEP_TYPE = 15;
+type ProtoValue = number | bigint | Uint8Array;
+type ProtoFields = Map<number, ProtoValue[]>;
 
-type ProtobufFieldValue = number | bigint | Uint8Array;
-type ProtobufFields = Map<number, ProtobufFieldValue[]>;
-
-function decodeProtobufFields(bytes: Uint8Array): ProtobufFields {
-  let offset = 0;
-  const result: ProtobufFields = new Map();
+function decodeProto(bytes: Uint8Array): ProtoFields {
+  let off = 0;
+  const out: ProtoFields = new Map();
   const varint = () => {
-    let value = 0n;
+    let val = 0n;
     for (let shift = 0n; shift < 70n; shift += 7n) {
-      const byte = bytes[offset++];
-      if (byte === undefined || (shift === 63n && byte > 1))
+      const b = bytes[off++];
+      if (b === undefined || (shift === 63n && b > 1))
         throw new Error("Invalid Antigravity protobuf varint");
-      value |= BigInt(byte & 127) << shift;
-      if (byte < 128) return value > BigInt(Number.MAX_SAFE_INTEGER) ? value : Number(value);
+      val |= BigInt(b & 127) << shift;
+      if (b < 128) return val > BigInt(Number.MAX_SAFE_INTEGER) ? val : Number(val);
     }
     throw new Error("Invalid Antigravity protobuf varint");
   };
-  while (offset < bytes.length) {
+  while (off < bytes.length) {
     const tag = varint();
-    if (typeof tag !== "number") throw new Error("Invalid protobuf field");
-    const number = Math.floor(tag / 8);
-    const wire = tag % 8;
-    if (number === 0) throw new Error("Invalid protobuf field");
-    let value: ProtobufFieldValue;
-    if (wire === 0) value = varint();
+    if (typeof tag !== "number" || tag < 8) throw new Error("Invalid protobuf field");
+    const [num, wire] = [Math.floor(tag / 8), tag % 8];
+    let val: ProtoValue;
+    if (wire === 0) val = varint();
     else if (wire === 1 || wire === 5 || wire === 2) {
-      const length = wire === 2 ? varint() : wire === 1 ? 8 : 4;
-      if (typeof length !== "number" || length > bytes.length - offset)
+      const len = wire === 2 ? varint() : wire === 1 ? 8 : 4;
+      if (typeof len !== "number" || len > bytes.length - off)
         throw new Error("Invalid protobuf field length");
-      value = bytes.subarray(offset, offset + length);
-      offset += length;
+      val = bytes.subarray(off, off + len);
+      off += len;
       if (wire !== 2) continue;
     } else throw new Error("Unsupported protobuf wire type");
-    const entries = result.get(number) ?? [];
-    entries.push(value);
-    result.set(number, entries);
+    const list = out.get(num) ?? [];
+    list.push(val);
+    out.set(num, list);
   }
-  return result;
+  return out;
 }
 
-const protoNumberAt = (fields: ProtobufFields, key: number) => {
-  const entry = fields.get(key)?.[0];
-  return typeof entry === "number" && Number.isFinite(entry) && entry >= 0 ? Math.trunc(entry) : 0;
+const pNum = (f: ProtoFields, k: number) => {
+  const v = f.get(k)?.[0];
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0;
+};
+const pBytes = (f: ProtoFields, k: number) => {
+  const v = f.get(k)?.[0];
+  return v instanceof Uint8Array ? v : undefined;
+};
+const pTimeMs = (f: ProtoFields, k: number) => {
+  const b = pBytes(f, k);
+  if (!b) return undefined;
+  const n = decodeProto(b);
+  const s = pNum(n, 1);
+  return s > 0 ? s * 1_000 + Math.floor(pNum(n, 2) / 1_000_000) : undefined;
 };
 
-const protoBytesAt = (fields: ProtobufFields, key: number) => {
-  const entry = fields.get(key)?.[0];
-  return entry instanceof Uint8Array ? entry : undefined;
-};
-
-const protoTimestampMs = (fields: ProtobufFields, key: number): number | undefined => {
-  const bytes = protoBytesAt(fields, key);
-  if (bytes === undefined) return undefined;
-  const nested = decodeProtobufFields(bytes);
-  const seconds = protoNumberAt(nested, 1);
-  return seconds > 0
-    ? seconds * 1_000 + Math.floor(protoNumberAt(nested, 2) / 1_000_000)
-    : undefined;
-};
-
-function parseAntigravityStepTokenUsage(input: {
-  readonly metadata: Uint8Array;
-  readonly contextUsage: ThreadTokenUsageSnapshot | null | undefined;
-  readonly minTimestampMs?: number;
-  readonly updatedAt: string;
-}): OrchestrationV2ProviderTurnTokenUsage | undefined {
-  let root: ProtobufFields;
-  let usage: ProtobufFields;
+function parseStepUsage(
+  metadata: Uint8Array,
+  ctx: C.ThreadTokenUsageSnapshot | null | undefined,
+  minTs: number | undefined,
+  updatedAt: string,
+): C.OrchestrationV2ProviderTurnTokenUsage | undefined {
+  let root: ProtoFields;
+  let usage: ProtoFields;
   try {
-    root = decodeProtobufFields(input.metadata);
-    const usageBytes = protoBytesAt(root, 9);
-    if (usageBytes === undefined) return undefined;
-    usage = decodeProtobufFields(usageBytes);
+    root = decodeProto(metadata);
+    const ub = pBytes(root, 9);
+    if (!ub) return undefined;
+    usage = decodeProto(ub);
   } catch {
     return undefined;
   }
-  const createdAtMs = protoTimestampMs(root, 1);
-  const firstChunkAtMs = protoTimestampMs(root, 6);
-  const completedAtMs = protoTimestampMs(root, 8) ?? createdAtMs;
-  if (
-    input.minTimestampMs !== undefined &&
-    completedAtMs !== undefined &&
-    completedAtMs < input.minTimestampMs
-  ) {
-    return undefined;
-  }
-  const cachedInput = protoNumberAt(usage, 5);
-  const inputTokens = protoNumberAt(usage, 2) + protoNumberAt(usage, 4) + cachedInput;
-  const reasoningRaw = protoNumberAt(usage, 9);
-  const outputTokens = Math.max(protoNumberAt(usage, 3), reasoningRaw + protoNumberAt(usage, 10));
+  const [created, firstChunk] = [pTimeMs(root, 1), pTimeMs(root, 6)];
+  const completed = pTimeMs(root, 8) ?? created;
+  if (minTs !== undefined && completed !== undefined && completed < minTs) return undefined;
+  const cached = pNum(usage, 5);
+  const inputTokens = pNum(usage, 2) + pNum(usage, 4) + cached;
+  const reasoning = pNum(usage, 9);
+  const outputTokens = Math.max(pNum(usage, 3), reasoning + pNum(usage, 10));
   if (inputTokens <= 0 && outputTokens <= 0) return undefined;
-  const decodeStartedAtMs =
-    firstChunkAtMs !== undefined &&
-    completedAtMs !== undefined &&
-    firstChunkAtMs < completedAtMs &&
-    (createdAtMs === undefined || firstChunkAtMs >= createdAtMs)
-      ? firstChunkAtMs
-      : createdAtMs;
-  const durationMs =
-    decodeStartedAtMs !== undefined &&
-    completedAtMs !== undefined &&
-    completedAtMs > decodeStartedAtMs
-      ? completedAtMs - decodeStartedAtMs
+  const start =
+    firstChunk !== undefined &&
+    completed !== undefined &&
+    firstChunk < completed &&
+    (created === undefined || firstChunk >= created)
+      ? firstChunk
+      : created;
+  const dur =
+    start !== undefined && completed !== undefined && completed > start
+      ? completed - start
       : undefined;
-  const outputTokensPerSecond =
-    outputTokens > 0 && durationMs && durationMs > 0
-      ? (1_000 * outputTokens) / durationMs
-      : undefined;
-  const maxTokens = input.contextUsage?.maxTokens;
+  const speed = outputTokens > 0 && dur && dur > 0 ? (1_000 * outputTokens) / dur : undefined;
+  const maxTokens = ctx?.maxTokens;
   return {
-    usedTokens: Math.max(
-      0,
-      Math.trunc(input.contextUsage?.usedTokens ?? inputTokens + outputTokens),
-    ),
+    usedTokens: Math.max(0, Math.trunc(ctx?.usedTokens ?? inputTokens + outputTokens)),
     ...(maxTokens != null ? { maxTokens: Math.max(0, Math.trunc(maxTokens)) } : {}),
-    ...(inputTokens > 0
-      ? { inputTokens, cachedInputTokens: Math.min(cachedInput, inputTokens) }
-      : {}),
+    ...(inputTokens > 0 ? { inputTokens, cachedInputTokens: Math.min(cached, inputTokens) } : {}),
     ...(outputTokens > 0
-      ? { outputTokens, reasoningOutputTokens: Math.min(outputTokens, reasoningRaw) }
+      ? { outputTokens, reasoningOutputTokens: Math.min(outputTokens, reasoning) }
       : {}),
-    ...(outputTokensPerSecond !== undefined && Number.isFinite(outputTokensPerSecond)
-      ? { outputTokensPerSecond }
-      : {}),
-    updatedAt: input.updatedAt,
+    ...(speed !== undefined && Number.isFinite(speed) ? { outputTokensPerSecond: speed } : {}),
+    updatedAt,
   };
 }
 
 export const readAntigravityLatestStepTokenUsage = Effect.fn(
   "AntigravityStepUsage.readLatestStepTokenUsage",
-)(function* (input: {
+)(function* (i: {
   readonly profileDirectory: string;
   readonly sessionId: string;
-  readonly contextUsage: ThreadTokenUsageSnapshot | null | undefined;
+  readonly contextUsage: C.ThreadTokenUsageSnapshot | null | undefined;
   readonly minTimestampMs?: number;
   readonly updatedAt: string;
 }) {
-  if (!NATIVE_SESSION_ID.test(input.sessionId)) return undefined;
+  if (!NATIVE_SESSION_ID.test(i.sessionId)) return undefined;
   const dbPath = NodePath.join(
-    input.profileDirectory,
+    i.profileDirectory,
     "antigravity-acp",
     "conversations",
-    `${input.sessionId}.db`,
+    `${i.sessionId}.db`,
   );
   const metadata = yield* Effect.tryPromise({
     try: async () => {
       const stat = await NodeFSP.lstat(dbPath);
       if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
-      const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+      const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
       try {
-        const row = database
+        const row = db
           .prepare(
-            "SELECT metadata FROM steps WHERE step_type = ? AND metadata IS NOT NULL ORDER BY idx DESC LIMIT 1",
+            "SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL ORDER BY idx DESC LIMIT 1",
           )
-          .get(PLANNER_RESPONSE_STEP_TYPE) as { readonly metadata?: unknown } | undefined;
+          .get() as { readonly metadata?: unknown } | undefined;
         return row?.metadata instanceof Uint8Array ? new Uint8Array(row.metadata) : undefined;
       } finally {
-        database.close();
+        db.close();
       }
     },
     catch: () => undefined,
   }).pipe(Effect.orElseSucceed(() => undefined));
-  if (metadata === undefined) return undefined;
-  return parseAntigravityStepTokenUsage({
-    metadata,
-    contextUsage: input.contextUsage,
-    ...(input.minTimestampMs === undefined ? {} : { minTimestampMs: input.minTimestampMs }),
-    updatedAt: input.updatedAt,
-  });
+  return metadata
+    ? parseStepUsage(metadata, i.contextUsage, i.minTimestampMs, i.updatedAt)
+    : undefined;
 });

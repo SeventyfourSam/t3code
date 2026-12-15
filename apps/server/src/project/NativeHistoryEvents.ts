@@ -1,12 +1,4 @@
-import {
-  EventId,
-  type MessageId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  type RunId,
-} from "@t3tools/contracts";
+import * as C from "@t3tools/contracts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import {
@@ -21,48 +13,40 @@ export function matchImportedMessages<T extends { role: string; text: string }>(
 ): T[] | undefined {
   const same = (i: number, j: number) =>
     stored[i]!.role === native[j]!.role && stored[i]!.text === native[j]!.text;
-  const positions: number[] = [];
-  let j = 0;
-  for (let i = 0; i < stored.length; i++) {
+  const pos: number[] = [];
+  for (let i = 0, j = 0; i < stored.length; i++) {
     while (j < native.length && !same(i, j)) j++;
     if (j === native.length) return;
-    positions.push(j++);
+    pos.push(j++);
   }
-  j = native.length - 1;
-  for (let i = stored.length - 1; i >= 0; i--) {
+  for (let i = stored.length - 1, j = native.length - 1; i >= 0; i--) {
     while (j >= 0 && !same(i, j)) j--;
-    if (positions[i] !== j--) return;
+    if (pos[i] !== j--) return;
   }
-  return positions.map((pos) => native[pos]!);
+  return pos.map((p) => native[p]!);
 }
 
-export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(function* ({
-  thread,
-  provider,
-  nativeId,
-  nativeCursor: cursor,
-  runId,
-  userMessageId,
-  ordinal,
-  turn,
-  cwd,
-  idAllocator,
-}: {
-  thread: OrchestrationV2AppThread;
-  provider: OrchestrationV2ProviderThread;
-  nativeId: string;
-  nativeCursor: string | undefined;
-  runId: RunId;
-  userMessageId: MessageId;
-  ordinal: number;
-  turn: ReadonlyArray<OrchestrationV2ConversationMessage>;
-  cwd: string;
-  idAllocator: IdAllocator.IdAllocatorV2["Service"];
-}) {
+export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(function* (
+  thread: C.OrchestrationV2AppThread,
+  provider: C.OrchestrationV2ProviderThread,
+  nativeId: string,
+  cursor: string | undefined,
+  runId: C.RunId,
+  userMessageId: C.MessageId,
+  ordinal: number,
+  turn: ReadonlyArray<C.OrchestrationV2ConversationMessage>,
+  cwd: string,
+  idAllocator: IdAllocator.IdAllocatorV2["Service"],
+) {
   const threadId = thread.id;
   const first = turn[0]!;
-  const events: OrchestrationV2DomainEvent[] = [];
   const at = turn.at(-1)!.updatedAt;
+  const done = { status: "completed" as const, startedAt: first.createdAt, completedAt: at };
+  const strong = (nid: string) => ({
+    driver: provider.driver,
+    nativeId: nid,
+    strength: "strong" as const,
+  });
   const providerTurnId = cursor
     ? idAllocator.derive.providerTurn({ driver: provider.driver, nativeTurnId: cursor })
     : null;
@@ -87,6 +71,8 @@ export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(
         ordinalWithinScope: ordinal,
       })
     : null;
+  const events: C.OrchestrationV2DomainEvent[] = [];
+
   if (rootNodeId && attemptId && providerTurnId && cursor && scope && checkpointId) {
     const common = {
       threadId,
@@ -95,113 +81,98 @@ export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(
       providerInstanceId: provider.providerInstanceId,
       occurredAt: at,
     };
-    const span = { startedAt: first.createdAt, completedAt: at };
-    if (ordinal === 1) {
-      const start = { scopeId: scope.id, ordinalWithinScope: 0 };
-      events.push({
+    const cpEv = Effect.fnUntraced(function* (
+      suffix: string,
+      ord: number,
+      id: typeof checkpointId,
+      capturedAt: typeof at,
+      evRunId: C.RunId | null,
+      appRunOrdinal: number | null,
+    ) {
+      return {
         ...common,
-        type: "checkpoint.captured",
-        id: EventId.make(`${runId}:start`),
+        type: "checkpoint.captured" as const,
+        id: C.EventId.make(`${runId}:${suffix}`),
         payload: {
-          id: yield* checkpointIdForScopeOrdinal(idAllocator, start),
+          id,
           threadId,
           scopeId: scope.id,
-          runId: null,
+          runId: evRunId,
           nodeId: rootNodeId,
           parentCheckpointId: null,
-          ordinalWithinScope: 0,
-          appRunOrdinal: null,
-          ref: yield* checkpointRefForScopeOrdinal(start),
-          status: "missing",
+          ordinalWithinScope: ord,
+          appRunOrdinal,
+          ref: yield* checkpointRefForScopeOrdinal({ scopeId: scope.id, ordinalWithinScope: ord }),
+          status: "missing" as const,
           files: [],
-          capturedAt: first.createdAt,
+          capturedAt,
         },
+      };
+    });
+    if (ordinal === 1) {
+      const startId = yield* checkpointIdForScopeOrdinal(idAllocator, {
+        scopeId: scope.id,
+        ordinalWithinScope: 0,
       });
+      events.push(yield* cpEv("start", 0, startId, first.createdAt, null, null));
     }
+    const base = { ...done, providerThreadId: provider.id, providerTurnId };
     events.push(
       {
         ...common,
         type: "node.updated",
-        id: EventId.make(`${runId}:root`),
+        id: C.EventId.make(`${runId}:root`),
         payload: {
+          ...base,
           id: rootNodeId,
           rootNodeId,
           threadId,
           runId,
           parentNodeId: null,
           kind: "root_turn",
-          status: "completed",
           countsForRun: true,
-          providerThreadId: provider.id,
-          providerTurnId,
           nativeItemRef: null,
           runtimeRequestId: null,
           checkpointScopeId: scope.id,
-          ...span,
         },
       },
       {
         ...common,
         type: "run-attempt.created",
-        id: EventId.make(`${runId}:attempt`),
+        id: C.EventId.make(`${runId}:attempt`),
         payload: {
+          ...base,
           id: attemptId,
           runId,
           rootNodeId,
           nativeThreadId: nativeId,
           attemptOrdinal: 1,
           providerInstanceId: provider.providerInstanceId,
-          providerThreadId: provider.id,
-          providerTurnId,
           reason: "initial",
-          status: "completed",
-          ...span,
         },
       },
       {
         ...common,
         type: "provider-turn.updated",
-        id: EventId.make(`${runId}:turn`),
+        id: C.EventId.make(`${runId}:turn`),
         payload: {
+          ...done,
           id: providerTurnId,
           providerThreadId: provider.id,
           nodeId: rootNodeId,
           runAttemptId: attemptId,
           ordinal,
-          status: "completed",
-          ...span,
-          nativeThreadRef: { driver: provider.driver, nativeId, strength: "strong" },
-          nativeTurnRef: { driver: provider.driver, nativeId: cursor, strength: "strong" },
+          nativeThreadRef: strong(nativeId),
+          nativeTurnRef: strong(cursor),
         },
       },
       {
         ...common,
         type: "checkpoint-scope.created",
-        id: EventId.make(`${runId}:scope`),
+        id: C.EventId.make(`${runId}:scope`),
         payload: scope,
       },
-      {
-        ...common,
-        type: "checkpoint.captured",
-        id: EventId.make(`${runId}:checkpoint`),
-        payload: {
-          id: checkpointId,
-          threadId,
-          scopeId: scope.id,
-          runId,
-          nodeId: rootNodeId,
-          parentCheckpointId: null,
-          ordinalWithinScope: ordinal,
-          appRunOrdinal: ordinal,
-          ref: yield* checkpointRefForScopeOrdinal({
-            scopeId: scope.id,
-            ordinalWithinScope: ordinal,
-          }),
-          status: "missing",
-          files: [],
-          capturedAt: at,
-        },
-      },
+      yield* cpEv("checkpoint", ordinal, checkpointId, at, runId, ordinal),
     );
   }
   events.push({
@@ -209,9 +180,10 @@ export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(
     threadId,
     runId,
     providerInstanceId: provider.providerInstanceId,
-    id: EventId.make(`${runId}:completed`),
+    id: C.EventId.make(`${runId}:completed`),
     occurredAt: at,
     payload: {
+      ...done,
       id: runId,
       threadId,
       ordinal,
@@ -221,10 +193,7 @@ export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(
       userMessageId,
       rootNodeId,
       activeAttemptId: attemptId,
-      status: "completed",
       requestedAt: first.createdAt,
-      startedAt: first.createdAt,
-      completedAt: at,
       checkpointId,
       contextHandoffId: null,
     },

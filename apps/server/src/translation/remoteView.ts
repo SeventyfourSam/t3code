@@ -1,236 +1,193 @@
-import {
-  parseThreadTranslationPayload,
-  runtimeRequestAnswerTranslationId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2ThreadHistoryPage,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadStreamItem,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-  type ThreadTranslationEntry,
-  type TranslatedUserInputAnswerValue,
-} from "@t3tools/contracts";
+import * as C from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-type Message = OrchestrationV2ConversationMessage;
-type Item = OrchestrationV2TurnItem;
-type Row = OrchestrationV2ThreadHistoryPage["items"][number];
+type Entries = ReadonlyMap<string, C.ThreadTranslationEntry>;
+type Item = C.OrchestrationV2TurnItem;
+type Msg = C.OrchestrationV2ConversationMessage;
+type Page = C.OrchestrationV2ThreadHistoryPage;
+type AnswerVal = C.TranslatedUserInputAnswerValue;
 
-function restoreUserInputAnswer(
-  current: unknown,
-  translated: TranslatedUserInputAnswerValue | undefined,
-  original: TranslatedUserInputAnswerValue | undefined,
-): unknown {
-  if (translated === undefined || original === undefined) return current;
-  if (
-    typeof current === "string" &&
-    typeof translated === "string" &&
-    typeof original === "string"
-  ) {
-    if (current === translated) return original;
-    if (translated.length > 0 && current.startsWith(`${translated}\n\nAttached `)) {
-      return `${original}${current.slice(translated.length)}`;
-    }
-    return current;
+const restoreAnswer = (cur: unknown, tr?: AnswerVal, orig?: AnswerVal): unknown =>
+  tr === undefined || orig === undefined
+    ? cur
+    : typeof cur === "string" && typeof tr === "string" && typeof orig === "string"
+      ? cur === tr
+        ? orig
+        : tr && cur.startsWith(`${tr}\n\nAttached `)
+          ? `${orig}${cur.slice(tr.length)}`
+          : cur
+      : Array.isArray(cur) &&
+          Array.isArray(tr) &&
+          Array.isArray(orig) &&
+          cur.length >= tr.length &&
+          tr.every((v, i) => cur[i] === v)
+        ? [...orig, ...cur.slice(tr.length)]
+        : cur;
+
+function mapChanged<V>(rec: Readonly<Record<string, V>>, fn: (k: string, v: V) => V) {
+  let out: Record<string, V> | undefined;
+  for (const [k, v] of Object.entries(rec)) {
+    const next = fn(k, v);
+    if (next !== v) (out ??= { ...rec })[k] = next;
   }
-  if (
-    Array.isArray(current) &&
-    Array.isArray(translated) &&
-    Array.isArray(original) &&
-    current.length >= translated.length &&
-    translated.every((value, index) => current[index] === value)
-  ) {
-    return [...original, ...current.slice(translated.length)];
-  }
-  return current;
+  return out;
 }
+
+const readyPayload = (entries: Entries, id: string) => {
+  const e = entries.get(id);
+  return e?.status === "ready" ? C.parseThreadTranslationPayload(e.payload) : undefined;
+};
+const swap = (entries: Entries, cur: string, id: string, user = false) => {
+  const e = entries.get(id);
+  if (!cur || e?.status !== "ready") return cur;
+  const [src, rep] = user ? [e.text, e.original] : [e.original, e.text];
+  return rep && src === cur && rep !== cur ? rep : cur;
+};
+const swapText = <T extends { text: string }>(
+  entries: Entries,
+  r: T,
+  id: string,
+  user: boolean,
+) => {
+  const next = swap(entries, r.text, id, user);
+  return next === r.text ? r : { ...r, text: next };
+};
+
+function mapUserInput(entries: Entries, i: Extract<Item, { type: "user_input_request" }>) {
+  let changed = false;
+  let { questions, questionAnswer: qa } = i;
+  const qp = readyPayload(entries, i.id);
+  if (qp?.kind === "user_input_questions" && qp.translated) {
+    const trMap = qp.translated;
+    questions = i.questions.map((q) => {
+      const [orig, tr] = [qp.original[q.id], trMap[q.id]];
+      if (!orig || !tr || orig.question !== q.question) return q;
+      changed = true;
+      return {
+        ...q,
+        header: tr.header,
+        question: tr.question,
+        options: q.options.map((o, idx) => {
+          const [to, oo] = [tr.options[idx], orig.options[idx]];
+          return !to || !oo || oo.label !== o.label
+            ? o
+            : { ...o, value: o.value ?? o.label, label: to.label, description: to.description };
+        }),
+      };
+    });
+    const nextText =
+      qa?.questionTextById &&
+      mapChanged(qa.questionTextById, (k, v) =>
+        qp.original[k]?.question === v && trMap[k] ? trMap[k].question : v,
+      );
+    if (nextText) {
+      changed = true;
+      qa = { ...qa!, questionTextById: nextText };
+    }
+  }
+  const ap = qa && readyPayload(entries, C.runtimeRequestAnswerTranslationId(i.requestId));
+  if (qa && ap?.kind === "user_input_answers" && ap.translated) {
+    const nextAns = mapChanged(qa.answers, (k, v) =>
+      restoreAnswer(v, ap.translated![k], ap.original[k]),
+    );
+    if (nextAns) {
+      changed = true;
+      qa = { ...qa, answers: nextAns };
+    }
+  }
+  return changed ? { ...i, questions, ...(qa ? { questionAnswer: qa } : {}) } : i;
+}
+
+const isViewItem = (i: Item) =>
+  i.type === "user_message" ||
+  i.type === "user_input_request" ||
+  ((i.type === "assistant_message" || i.type === "proposed_plan") && !i.streaming);
 
 export function remoteView(
   read: (
-    thread: ThreadId,
-    messages: readonly Message[],
+    t: C.ThreadId,
+    msgs: readonly Msg[],
     items: readonly Item[],
-    canOperate: boolean,
-  ) => Effect.Effect<readonly ThreadTranslationEntry[]>,
+    op: boolean,
+  ) => Effect.Effect<readonly C.ThreadTranslationEntry[]>,
 ) {
   const present = Effect.fnUntraced(function* (
-    thread: ThreadId,
-    messages: readonly Message[],
+    t: C.ThreadId,
+    msgs: readonly Msg[],
     items: readonly Item[],
-    canOperate: boolean,
+    op: boolean,
   ) {
-    const entries = new Map(
-      (yield* read(thread, messages, items, canOperate)).map((e) => [e.id, e]),
-    );
-    const readyPayload = (id: string) => {
-      const entry = entries.get(id);
-      return entry?.status === "ready" ? parseThreadTranslationPayload(entry.payload) : undefined;
-    };
-    const text = <T extends { text: string }>(record: T, id: string, user: boolean): T => {
-      if (!record.text) return record;
-      const entry = entries.get(id);
-      if (!entry || entry.status !== "ready") return record;
-      const replacement = user ? entry.original : entry.text;
-      const source = user ? entry.text : entry.original;
-      return replacement && source === record.text && replacement !== record.text
-        ? { ...record, text: replacement }
-        : record;
-    };
-    const proposedPlan = (i: Extract<Item, { type: "proposed_plan" }>) => {
-      if (i.streaming || !i.markdown) return i;
-      const entry = entries.get(i.id);
-      return entry?.status === "ready" &&
-        entry.text &&
-        entry.original === i.markdown &&
-        entry.text !== i.markdown
-        ? { ...i, markdown: entry.text }
-        : i;
-    };
-    const userInput = (i: Extract<Item, { type: "user_input_request" }>) => {
-      let changed = false;
-      let { questions, questionAnswer } = i;
-      const questionPayload = readyPayload(i.id);
-      if (questionPayload?.kind === "user_input_questions" && questionPayload.translated) {
-        const translatedQuestions = questionPayload.translated;
-        questions = i.questions.map((question) => {
-          const orig = questionPayload.original[question.id];
-          const tr = translatedQuestions[question.id];
-          if (!orig || !tr || orig.question !== question.question) return question;
-          changed = true;
-          return {
-            ...question,
-            header: tr.header,
-            question: tr.question,
-            options: question.options.map((option, index) => {
-              const trOpt = tr.options[index];
-              const origOpt = orig.options[index];
-              return !trOpt || !origOpt || origOpt.label !== option.label
-                ? option
-                : {
-                    ...option,
-                    value: option.value ?? option.label,
-                    label: trOpt.label,
-                    description: trOpt.description,
-                  };
-            }),
-          };
-        });
-        if (questionAnswer?.questionTextById) {
-          const nextTextById: Record<string, string> = { ...questionAnswer.questionTextById };
-          let textChanged = false;
-          for (const [qId, qText] of Object.entries(questionAnswer.questionTextById)) {
-            const orig = questionPayload.original[qId];
-            const tr = translatedQuestions[qId];
-            if (orig && tr && orig.question === qText && tr.question !== qText) {
-              nextTextById[qId] = tr.question;
-              textChanged = true;
-            }
-          }
-          if (textChanged) {
-            changed = true;
-            questionAnswer = { ...questionAnswer, questionTextById: nextTextById };
-          }
-        }
-      }
-      if (questionAnswer) {
-        const answerPayload = readyPayload(runtimeRequestAnswerTranslationId(i.requestId));
-        if (answerPayload?.kind === "user_input_answers" && answerPayload.translated) {
-          const nextAnswers: Record<string, unknown> = { ...questionAnswer.answers };
-          let answerChanged = false;
-          for (const [qId, current] of Object.entries(questionAnswer.answers)) {
-            const restored = restoreUserInputAnswer(
-              current,
-              answerPayload.translated[qId],
-              answerPayload.original[qId],
-            );
-            if (restored !== current) {
-              nextAnswers[qId] = restored;
-              answerChanged = true;
-            }
-          }
-          if (answerChanged) {
-            changed = true;
-            questionAnswer = { ...questionAnswer, answers: nextAnswers };
-          }
-        }
-      }
-      return changed ? { ...i, questions, ...(questionAnswer ? { questionAnswer } : {}) } : i;
-    };
-    const message = (m: Message) => text(m, m.id, m.role === "user");
-    const presented = new Map<string, Item>();
+    const entries: Entries = new Map((yield* read(t, msgs, items, op)).map((e) => [e.id, e]));
+    const seen = new Map<string, Item>();
     const item = (i: Item) => {
-      if (i.threadId !== thread) return i;
-      const existing = presented.get(i.id);
-      if (existing) return existing;
-      const result =
-        i.type === "proposed_plan"
-          ? proposedPlan(i)
+      if (i.threadId !== t) return i;
+      const hit = seen.get(i.id);
+      if (hit) return hit;
+      const res: Item =
+        i.type === "proposed_plan" && !i.streaming
+          ? ((n) => (n === i.markdown ? i : { ...i, markdown: n }))(swap(entries, i.markdown, i.id))
           : i.type === "user_input_request"
-            ? userInput(i)
+            ? mapUserInput(entries, i)
             : i.type === "user_message" || i.type === "assistant_message"
-              ? text(i, i.messageId, i.type === "user_message")
+              ? swapText(entries, i, i.messageId, i.type === "user_message")
               : i;
-      presented.set(i.id, result);
-      return result;
+      seen.set(i.id, res);
+      return res;
     };
-    const row = (r: Row) => {
-      const rendered = item(r.item);
-      return rendered === r.item ? r : { ...r, item: rendered };
+    const row = (r: Page["items"][number]) => {
+      const next = item(r.item);
+      return next === r.item ? r : { ...r, item: next };
     };
-    return { message, item, row, empty: entries.size === 0 };
+    return {
+      message: (m: Msg) => swapText(entries, m, m.id, m.role === "user"),
+      item,
+      row,
+      empty: !entries.size,
+    };
   });
 
   const projection = Effect.fnUntraced(function* (
-    p: OrchestrationV2ThreadProjection,
-    canOperate: boolean,
+    p: C.OrchestrationV2ThreadProjection,
+    op: boolean,
   ) {
-    const view = yield* present(p.thread.id, p.messages, p.turnItems, canOperate);
-    return view.empty
+    const v = yield* present(p.thread.id, p.messages, p.turnItems, op);
+    return v.empty
       ? p
       : {
           ...p,
-          messages: p.messages.map(view.message),
-          turnItems: p.turnItems.map(view.item),
-          visibleTurnItems: p.visibleTurnItems.map(view.row),
+          messages: p.messages.map(v.message),
+          turnItems: p.turnItems.map(v.item),
+          visibleTurnItems: p.visibleTurnItems.map(v.row),
         };
   });
-  const history = Effect.fnUntraced(function* (
-    thread: ThreadId,
-    page: OrchestrationV2ThreadHistoryPage,
-    canOperate: boolean,
-  ) {
-    const view = yield* present(
-      thread,
+  const history = Effect.fnUntraced(function* (t: C.ThreadId, page: Page, op: boolean) {
+    const v = yield* present(
+      t,
       [],
       page.items.map((r) => r.item),
-      canOperate,
+      op,
     );
-    return view.empty ? page : { ...page, items: page.items.map(view.row) };
+    return v.empty ? page : { ...page, items: page.items.map(v.row) };
   });
   const frame = Effect.fnUntraced(function* (
-    thread: ThreadId,
-    f: OrchestrationV2ThreadStreamItem,
-    canOperate: boolean,
+    t: C.ThreadId,
+    f: C.OrchestrationV2ThreadStreamItem,
+    op: boolean,
   ) {
-    if (f.kind === "snapshot")
-      return { ...f, projection: yield* projection(f.projection, canOperate) };
+    if (f.kind === "snapshot") return { ...f, projection: yield* projection(f.projection, op) };
     if (f.kind !== "event") return f;
     const e = f.event;
-    if (e.type === "message.updated" && !e.payload.streaming) {
-      const v = yield* present(thread, [e.payload], [], canOperate);
-      return { ...f, event: { ...e, payload: v.message(e.payload) } };
-    }
-    if (
-      e.type === "turn-item.updated" &&
-      (e.payload.type === "user_message" ||
-        e.payload.type === "user_input_request" ||
-        ((e.payload.type === "assistant_message" || e.payload.type === "proposed_plan") &&
-          !e.payload.streaming))
-    ) {
-      const v = yield* present(thread, [], [e.payload], canOperate);
-      return { ...f, event: { ...e, payload: v.item(e.payload) } };
-    }
+    if (e.type === "message.updated" && !e.payload.streaming)
+      return {
+        ...f,
+        event: { ...e, payload: (yield* present(t, [e.payload], [], op)).message(e.payload) },
+      };
+    if (e.type === "turn-item.updated" && isViewItem(e.payload))
+      return {
+        ...f,
+        event: { ...e, payload: (yield* present(t, [], [e.payload], op)).item(e.payload) },
+      };
     return f;
   });
   return { projection, history, frame };
@@ -238,5 +195,5 @@ export function remoteView(
 
 export const subscribeRemoteView = <E, R>(
   updates: Stream.Stream<unknown>,
-  snapshotThenLive: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
+  snapshotThenLive: Stream.Stream<C.OrchestrationV2ThreadStreamItem, E, R>,
 ) => updates.pipe(Stream.switchMap(() => snapshotThenLive));

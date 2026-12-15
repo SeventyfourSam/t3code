@@ -18,7 +18,6 @@ export interface AuxMessageContentBlock {
   readonly text?: string;
   readonly source?: { readonly type: "base64"; readonly media_type: string; readonly data: string };
 }
-
 export interface AuxRequestInput {
   readonly profile: AuxModelProfile;
   readonly system?: string;
@@ -33,140 +32,64 @@ export interface AuxRequestInput {
   readonly policyOverride?: Partial<AuxModelPolicy>;
   readonly modelsOverride?: ReadonlyArray<string>;
   readonly rotateUntilSuccess?: boolean;
+  readonly singleAttempt?: boolean;
 }
-
 export interface AuxStreamTimeouts {
   readonly idleTimeoutMs: number;
   readonly firstTextTimeoutMs: number;
   readonly totalTimeoutMs: number;
 }
-
-export interface AuxResponseContext {
+type AuxResponseContext = {
   readonly response: Response;
   readonly model: string;
   readonly attempts: number;
   readonly controller: AbortController;
   readonly streamTimeouts: AuxStreamTimeouts;
-}
-
-const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
-const MAX_RATE_LIMIT_BACKOFF_MS = 5_000;
-const cursors = new Map<string, number>();
-
-function parseRetryAfterMs(headerValue: string | null): number | null {
-  if (!headerValue) return null;
-  const seconds = Number(headerValue.trim());
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.round(seconds * 1_000));
-  }
-  const delta = Date.parse(headerValue) - Date.now();
-  return Number.isFinite(delta) && delta > 0 ? Math.min(MAX_RATE_LIMIT_BACKOFF_MS, delta) : null;
-}
-
-function pickOrderedModels(
-  profileKey: string,
-  models: ReadonlyArray<string>,
-  fullRotation = false,
-): ReadonlyArray<string> {
-  if (models.length <= 1) return models;
-  const spreadWidth = fullRotation ? models.length : Math.min(3, models.length);
-  const offset = (cursors.get(profileKey) ?? 0) % spreadWidth;
-  cursors.set(profileKey, (offset + 1) % spreadWidth);
-  return [
-    ...models.slice(offset, spreadWidth),
-    ...models.slice(0, offset),
-    ...models.slice(spreadWidth),
-  ];
-}
-
-const throwIfAborted = (signal?: AbortSignal) => {
-  if (signal?.aborted) throw new AuxModelError({ message: "Aux model request was aborted." });
 };
 
-const poolTimeoutError = (attempts: number, lastError: string) =>
-  new AuxModelError({
-    message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
-  });
+const RETRYABLE_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+const MAX_BACKOFF_MS = 5_000;
+const cursors = new Map<string, number>();
+const auxErr = (message: string) => new AuxModelError({ message });
 
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason ?? new Error("Aborted"));
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error("Aborted"));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+function parseRetryAfterMs(v: string | null) {
+  if (!v) return null;
+  const s = Number(v.trim());
+  const ms = Number.isFinite(s) && s > 0 ? Math.round(s * 1_000) : Date.parse(v) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(MAX_BACKOFF_MS, ms) : null;
 }
 
-function validateEndpoint(rawUrl: string): URL {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new AuxModelError({ message: `Invalid aux model endpoint: ${rawUrl}` });
-  }
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-    throw new AuxModelError({
-      message: "Aux model endpoint must be an HTTP or HTTPS URL without embedded credentials.",
-    });
-  }
-  return url;
+function pickOrderedModels(key: string, models: ReadonlyArray<string>, full = false) {
+  if (models.length <= 1) return models;
+  const w = full ? models.length : Math.min(3, models.length);
+  const off = (cursors.get(key) ?? 0) % w;
+  cursors.set(key, (off + 1) % w);
+  return [...models.slice(off, w), ...models.slice(0, off), ...models.slice(w)];
 }
 
-function resolvePolicy(
-  stateDir: string | undefined,
-  override?: Partial<AuxModelPolicy>,
-): AuxModelPolicy {
-  const base = readContextPolicySync(stateDir).auxModel;
-  return override
-    ? {
-        ...base,
-        ...override,
-        profiles: override.profiles ?? base.profiles,
-        thinkingModels: override.thinkingModels ?? base.thinkingModels,
-        headers: override.headers ? { ...base.headers, ...override.headers } : base.headers,
-      }
-    : base;
-}
-
-function computeStreamTimeouts(
-  policy: AuxModelPolicy,
-  override: Partial<AuxModelPolicy> | undefined,
-  remainingMs: number,
-  unboundedTotal: boolean,
-): AuxStreamTimeouts {
-  const clamp = override?.perRequestTimeoutMs !== undefined;
-  const baseIdle =
-    clamp && override?.streamIdleTimeoutMs === undefined
-      ? Math.min(policy.streamIdleTimeoutMs, policy.perRequestTimeoutMs)
-      : policy.streamIdleTimeoutMs;
-  const baseFirst =
-    clamp && override?.streamFirstTextTimeoutMs === undefined
-      ? Math.min(policy.streamFirstTextTimeoutMs, policy.perRequestTimeoutMs)
-      : policy.streamFirstTextTimeoutMs;
-  const totalTimeoutMs = unboundedTotal
-    ? policy.streamTotalTimeoutMs
-    : Math.max(1, Math.min(policy.streamTotalTimeoutMs, remainingMs));
-  return {
-    idleTimeoutMs: Math.max(1, Math.min(baseIdle, totalTimeoutMs)),
-    firstTextTimeoutMs: Math.max(1, Math.min(baseFirst, totalTimeoutMs)),
-    totalTimeoutMs,
-  };
-}
+const sleepAbortable = (ms: number, signal?: AbortSignal) =>
+  ms <= 0
+    ? Promise.resolve()
+    : new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason ?? new Error("Aborted"));
+        const onAbort = () => {
+          clearTimeout(t);
+          reject(signal?.reason ?? new Error("Aborted"));
+        };
+        const t = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
 
 export async function readStreamChunksWithTimeouts(
   body: ReadableStream<Uint8Array>,
   options: {
-    readonly controller?: AbortController;
-    readonly signal?: AbortSignal;
-    readonly timeouts?: AuxStreamTimeouts;
-    readonly label?: string;
+    readonly controller?: AbortController | undefined;
+    readonly signal?: AbortSignal | undefined;
+    readonly timeouts?: AuxStreamTimeouts | undefined;
+    readonly label?: string | undefined;
     readonly onChunk: (chunk: Uint8Array, markTextReceived: () => void) => boolean | void;
     readonly onDone?: () => void;
   },
@@ -174,87 +97,73 @@ export async function readStreamChunksWithTimeouts(
   const reader = body.getReader();
   const signal = options.controller?.signal ?? options.signal;
   const label = options.label ?? "Aux model";
-  let timeoutMessage: string | null = null;
-  let gotText = false;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  let firstTextTimer: ReturnType<typeof setTimeout> | undefined;
-  let totalTimer: ReturnType<typeof setTimeout> | undefined;
-  let rejectAbort: ((error: Error) => void) | null = null;
-
-  const abortPromise = new Promise<never>((_, reject) => {
-    rejectAbort = reject;
-  });
+  let [timeoutMsg, gotText] = [null as string | null, false];
+  let [idleTimer, firstTimer, totalTimer]: Array<ReturnType<typeof setTimeout> | undefined> = [
+    undefined,
+    undefined,
+    undefined,
+  ];
+  let rejectAbort!: (err: Error) => void;
+  const abortPromise = new Promise<never>((_, rej) => void (rejectAbort = rej));
   void abortPromise.catch(() => undefined);
 
-  const triggerTimeout = (reason: string) => {
-    if (timeoutMessage !== null) return;
-    timeoutMessage = reason;
-    const error = new AuxModelError({ message: reason });
-    rejectAbort?.(error);
-    options.controller?.abort(error);
+  const arm = (ms: number | undefined, reason: string) =>
+    ms && ms > 0
+      ? setTimeout(() => {
+          if (timeoutMsg !== null) return;
+          const err = auxErr((timeoutMsg = reason));
+          rejectAbort(err);
+          options.controller?.abort(err);
+          void reader.cancel().catch(() => undefined);
+        }, ms)
+      : undefined;
+  const onAbort = () => {
+    rejectAbort(
+      auxErr(
+        timeoutMsg ??
+          (signal?.reason instanceof Error
+            ? signal.reason.message
+            : `${label} stream was aborted.`),
+      ),
+    );
     void reader.cancel().catch(() => undefined);
   };
-
-  const onSignalAbort = () => {
-    const message =
-      timeoutMessage ??
-      (signal?.reason instanceof Error ? signal.reason.message : `${label} stream was aborted.`);
-    rejectAbort?.(new AuxModelError({ message }));
-    void reader.cancel().catch(() => undefined);
-  };
-
-  const markTextReceived = () => {
+  const markText = () => {
     if (gotText) return;
     gotText = true;
-    clearTimeout(firstTextTimer);
-    firstTextTimer = undefined;
+    clearTimeout(firstTimer);
+    firstTimer = undefined;
   };
 
   try {
     if (signal?.aborted) {
-      onSignalAbort();
+      onAbort();
       await abortPromise;
     }
-    signal?.addEventListener("abort", onSignalAbort, { once: true });
-
-    const { timeouts } = options;
-    if (timeouts && timeouts.totalTimeoutMs > 0) {
-      totalTimer = setTimeout(
-        () => triggerTimeout(`${label} stream timed out after ${timeouts.totalTimeoutMs}ms.`),
-        timeouts.totalTimeoutMs,
-      );
-    }
-    if (timeouts && timeouts.firstTextTimeoutMs > 0) {
-      firstTextTimer = setTimeout(
-        () => triggerTimeout(`${label} produced no text within ${timeouts.firstTextTimeoutMs}ms.`),
-        timeouts.firstTextTimeoutMs,
-      );
-    }
-
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const t = options.timeouts;
+    totalTimer = arm(t?.totalTimeoutMs, `${label} stream timed out after ${t?.totalTimeoutMs}ms.`);
+    firstTimer = arm(
+      t?.firstTextTimeoutMs,
+      `${label} produced no text within ${t?.firstTextTimeoutMs}ms.`,
+    );
     while (true) {
-      if (timeouts && timeouts.idleTimeoutMs > 0) {
-        idleTimer = setTimeout(
-          () => triggerTimeout(`${label} stream stalled for ${timeouts.idleTimeoutMs}ms.`),
-          timeouts.idleTimeoutMs,
-        );
-      }
-      const readPromise = reader.read();
-      void readPromise.catch(() => undefined);
-      const chunk = await Promise.race([readPromise, abortPromise]);
+      idleTimer = arm(t?.idleTimeoutMs, `${label} stream stalled for ${t?.idleTimeoutMs}ms.`);
+      const readP = reader.read();
+      void readP.catch(() => undefined);
+      const chunk = await Promise.race([readP, abortPromise]);
       clearTimeout(idleTimer);
       idleTimer = undefined;
-      if (timeoutMessage !== null) throw new AuxModelError({ message: timeoutMessage });
+      if (timeoutMsg !== null) throw auxErr(timeoutMsg);
       if (chunk.done) {
         options.onDone?.();
         break;
       }
-      if (options.onChunk(chunk.value, markTextReceived) === true) break;
+      if (options.onChunk(chunk.value, markText) === true) break;
     }
   } finally {
-    clearTimeout(idleTimer);
-    clearTimeout(firstTextTimer);
-    clearTimeout(totalTimer);
-    signal?.removeEventListener("abort", onSignalAbort);
+    for (const timer of [idleTimer, firstTimer, totalTimer]) clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
     await reader.cancel().catch(() => undefined);
     try {
       reader.releaseLock();
@@ -262,57 +171,141 @@ export async function readStreamChunksWithTimeouts(
   }
 }
 
+export async function readAnthropicSse(
+  body: ReadableStream<Uint8Array>,
+  options: {
+    readonly controller?: AbortController | undefined;
+    readonly signal?: AbortSignal | undefined;
+    readonly timeouts?: AuxStreamTimeouts | undefined;
+    readonly label: string;
+    readonly strict?: boolean;
+    readonly streamErrorMessage?: (detail?: string) => string;
+    readonly sizeLimitMessage?: string;
+  },
+): Promise<{ readonly output: string; readonly completed: boolean; readonly stopReason?: string }> {
+  const decoder = new TextDecoder();
+  let [buffer, output, completed] = ["", "", false];
+  let stopReason: string | undefined;
+  const consumeLine = (line: string, markText: () => void) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let ev: {
+      type?: string;
+      error?: { message?: string };
+      content_block?: { type?: string; text?: string };
+      delta?: { type?: string; text?: string; stop_reason?: string };
+    };
+    try {
+      ev = JSON.parse(data) as typeof ev;
+    } catch (e) {
+      if (options.strict) throw e;
+      return;
+    }
+    if (ev.type === "error")
+      throw auxErr(
+        options.streamErrorMessage?.(ev.error?.message) ??
+          `${options.label} stream error: ${ev.error?.message ?? "interrupted"}`,
+      );
+    const text =
+      ev.type === "content_block_start" && ev.content_block?.type === "text"
+        ? (ev.content_block.text ?? "")
+        : ev.type === "content_block_delta" && ev.delta?.type === "text_delta"
+          ? (ev.delta.text ?? "")
+          : "";
+    if (text) {
+      output += text;
+      markText();
+    }
+    if (ev.type === "message_delta") stopReason = ev.delta?.stop_reason ?? stopReason;
+    if (ev.type === "message_stop") completed = true;
+  };
+  await readStreamChunksWithTimeouts(body, {
+    controller: options.controller,
+    signal: options.signal,
+    timeouts: options.timeouts,
+    label: options.label,
+    onChunk: (chunk, markText) => {
+      buffer += decoder.decode(chunk, { stream: true });
+      const lines = buffer.split(/\r?\n/u);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) consumeLine(line, markText);
+      if (buffer.length + output.length > 4_000_000)
+        throw auxErr(options.sizeLimitMessage ?? `${options.label} stream exceeded size limit.`);
+      return options.strict ? completed : undefined;
+    },
+    onDone: () => consumeLine(buffer + decoder.decode(), () => undefined),
+  });
+  return { output, completed, ...(stopReason !== undefined ? { stopReason } : {}) };
+}
+
 export async function runAuxWithFailover<T>(
   stateDir: string | undefined,
   input: AuxRequestInput,
   consume: (ctx: AuxResponseContext) => Promise<T>,
 ): Promise<{ readonly value: T; readonly model: string; readonly attempts: number }> {
-  const policy = resolvePolicy(stateDir, input.policyOverride);
-  const endpoint = validateEndpoint(policy.endpoint);
-  const configuredModels = input.modelsOverride ?? policy.profiles[input.profile];
-  if (configuredModels.length === 0) {
-    throw new AuxModelError({
-      message: `No models configured for aux profile "${input.profile}".`,
-    });
-  }
-  const thinkingSet = new Set(policy.thinkingModels);
+  const basePol = readContextPolicySync(stateDir).auxModel;
+  const ov = input.policyOverride;
+  const policy: AuxModelPolicy = ov
+    ? {
+        ...basePol,
+        ...ov,
+        profiles: ov.profiles ?? basePol.profiles,
+        thinkingModels: ov.thinkingModels ?? basePol.thinkingModels,
+        headers: ov.headers ? { ...basePol.headers, ...ov.headers } : basePol.headers,
+      }
+    : basePol;
+  const endpoint = URL.parse(policy.endpoint);
+  if (!endpoint) throw auxErr(`Invalid aux model endpoint: ${policy.endpoint}`);
+  if (
+    (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") ||
+    endpoint.username ||
+    endpoint.password
+  )
+    throw auxErr("Aux model endpoint must be an HTTP or HTTPS URL without embedded credentials.");
+  const models = input.modelsOverride ?? policy.profiles[input.profile];
+  if (!models.length) throw auxErr(`No models configured for aux profile "${input.profile}".`);
+
+  const thinking = new Set(policy.thinkingModels);
   const sessionId = input.sessionId ?? NodeCrypto.randomUUID();
-  const normalizedMessages = input.messages.map((message) => ({
-    role: message.role,
+  const messages = input.messages.map((m) => ({
+    role: m.role,
     content:
-      typeof message.content === "string"
-        ? [{ type: "text" as const, text: message.content }]
-        : message.content,
+      typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content,
   }));
-  const rotateUntilSuccess = input.rotateUntilSuccess === true;
-  let deadline = Date.now() + policy.totalTimeoutMs;
-  let attempts = 0;
-  let consecutiveRateLimitPasses = 0;
-  let lastError = "no response";
+  const [rotateAll, single] = [input.rotateUntilSuccess === true, input.singleAttempt === true];
+  const checkAbort = () => {
+    if (input.signal?.aborted) throw auxErr("Aux model request was aborted.");
+  };
+  let [deadline, attempts, rlPasses, lastError] = [
+    Date.now() + policy.totalTimeoutMs,
+    0,
+    0,
+    "no response",
+  ];
 
   while (true) {
-    throwIfAborted(input.signal);
-    const ordered = pickOrderedModels(input.profile, configuredModels, rotateUntilSuccess);
-    let anyRetryable = false;
-    let sawRateLimit = false;
-    let retryAfterHintMs: number | null = null;
+    checkAbort();
+    const ordered = single ? [models[0]!] : pickOrderedModels(input.profile, models, rotateAll);
+    let [anyRetryable, saw429] = [false, false];
+    let retryHint: number | null = null;
 
     for (const model of ordered) {
-      const remainingMs = deadline - Date.now();
-      const unboundedTotal = rotateUntilSuccess || sawRateLimit || consecutiveRateLimitPasses > 0;
-      if (!unboundedTotal && remainingMs <= 0) throw poolTimeoutError(attempts, lastError);
+      const remMs = deadline - Date.now();
+      const unbounded = single || rotateAll || saw429 || rlPasses > 0;
+      if (!unbounded && remMs <= 0)
+        throw auxErr(`Aux model pool timed out after ${attempts} attempt(s): ${lastError}`);
       const retryCount = attempts++;
-      const requestedMax = input.maxTokens ?? 2048;
-      const maxTokens = thinkingSet.has(model) ? Math.max(requestedMax, 4096) : requestedMax;
-      const perTimeout = unboundedTotal
+      const reqMax = input.maxTokens ?? 2048;
+      const perTimeout = unbounded
         ? policy.perRequestTimeoutMs
-        : Math.min(Math.max(1, remainingMs), policy.perRequestTimeoutMs);
-      const attemptController = new AbortController();
-      const onOuterAbort = () => attemptController.abort(input.signal?.reason);
-      throwIfAborted(input.signal);
-      input.signal?.addEventListener("abort", onOuterAbort, { once: true });
-      const timeoutHandle = setTimeout(
-        () => attemptController.abort(new DOMException("The request timed out.", "TimeoutError")),
+        : Math.min(Math.max(1, remMs), policy.perRequestTimeoutMs);
+      const ctrl = new AbortController();
+      const onOuter = () => ctrl.abort(input.signal?.reason);
+      checkAbort();
+      input.signal?.addEventListener("abort", onOuter, { once: true });
+      const timer = setTimeout(
+        () => ctrl.abort(new DOMException("The request timed out.", "TimeoutError")),
         perTimeout,
       );
 
@@ -321,7 +314,7 @@ export async function runAuxWithFailover<T>(
         const response = await fetch(endpoint, {
           method: "POST",
           redirect: "error",
-          signal: attemptController.signal,
+          signal: ctrl.signal,
           headers: {
             ...policy.headers,
             "x-stainless-retry-count": String(retryCount),
@@ -330,151 +323,82 @@ export async function runAuxWithFailover<T>(
           },
           body: JSON.stringify({
             model,
-            max_tokens: maxTokens,
+            max_tokens: thinking.has(model) ? Math.max(reqMax, 4096) : reqMax,
             ...(input.stream ? { stream: true } : {}),
             ...(input.system ? { system: [{ type: "text", text: input.system }] } : {}),
-            messages: normalizedMessages,
+            messages,
           }),
         });
-        clearTimeout(timeoutHandle);
-
+        clearTimeout(timer);
         if (response.ok) {
-          const streamTimeouts = computeStreamTimeouts(
-            policy,
-            input.policyOverride,
-            deadline - Date.now(),
-            unboundedTotal,
-          );
+          const cap = (k: "streamIdleTimeoutMs" | "streamFirstTextTimeoutMs") =>
+            ov?.perRequestTimeoutMs !== undefined && ov[k] === undefined
+              ? Math.min(policy[k], policy.perRequestTimeoutMs)
+              : policy[k];
+          const total = unbounded
+            ? policy.streamTotalTimeoutMs
+            : Math.max(1, Math.min(policy.streamTotalTimeoutMs, deadline - Date.now()));
+          const streamTimeouts: AuxStreamTimeouts = {
+            idleTimeoutMs: Math.max(1, Math.min(cap("streamIdleTimeoutMs"), total)),
+            firstTextTimeoutMs: Math.max(1, Math.min(cap("streamFirstTextTimeoutMs"), total)),
+            totalTimeoutMs: total,
+          };
           const value = await consume({
             response,
             model,
             attempts,
-            controller: attemptController,
+            controller: ctrl,
             streamTimeouts,
           });
-          if (rotateUntilSuccess && configuredModels.length > 1) {
-            const idx = configuredModels.indexOf(model);
-            if (idx >= 0) cursors.set(input.profile, (idx + 1) % configuredModels.length);
+          if (rotateAll && models.length > 1) {
+            const idx = models.indexOf(model);
+            if (idx >= 0) cursors.set(input.profile, (idx + 1) % models.length);
           }
           return { value, model, attempts };
         }
-
         const retryAfter =
           response.status === 429 ? parseRetryAfterMs(response.headers.get("retry-after")) : null;
         await response.body?.cancel();
+        if (single) throw auxErr(`HTTP ${response.status}`);
         lastError = `${model} HTTP ${response.status}`;
         if (response.status === 429) {
-          sawRateLimit = true;
-          anyRetryable = true;
-          if (retryAfter !== null) {
-            retryAfterHintMs =
-              retryAfterHintMs === null ? retryAfter : Math.min(retryAfterHintMs, retryAfter);
-          }
-        } else if (RETRYABLE_HTTP_STATUS.has(response.status)) {
-          anyRetryable = true;
-        }
-      } catch (error) {
-        if (!attemptController.signal.aborted) attemptController.abort(error);
-        throwIfAborted(input.signal);
+          saw429 = anyRetryable = true;
+          if (retryAfter !== null)
+            retryHint = retryHint === null ? retryAfter : Math.min(retryHint, retryAfter);
+        } else if (RETRYABLE_HTTP.has(response.status)) anyRetryable = true;
+      } catch (err) {
+        if (!ctrl.signal.aborted) ctrl.abort(err);
+        if (single) throw err;
+        checkAbort();
         anyRetryable = true;
-        lastError = `${model}: ${error instanceof Error ? error.message : String(error)}`;
+        lastError = `${model}: ${err instanceof Error ? err.message : String(err)}`;
       } finally {
-        clearTimeout(timeoutHandle);
-        input.signal?.removeEventListener("abort", onOuterAbort);
+        clearTimeout(timer);
+        input.signal?.removeEventListener("abort", onOuter);
       }
     }
 
-    if (!anyRetryable && !rotateUntilSuccess) {
-      throw new AuxModelError({
-        message: `Aux model pool failed after ${attempts} attempt(s): ${lastError}`,
-      });
-    }
-    if (rotateUntilSuccess) {
+    if (!anyRetryable && !rotateAll)
+      throw auxErr(`Aux model pool failed after ${attempts} attempt(s): ${lastError}`);
+    if (rotateAll || saw429) {
       deadline = Date.now() + policy.totalTimeoutMs;
-      await sleepAbortable(Math.max(10, policy.retryDelayMs), input.signal);
-      continue;
-    }
-    if (sawRateLimit) {
-      // Retry HTTP 429 rate limits indefinitely until success or explicit AbortSignal cancellation.
-      consecutiveRateLimitPasses += 1;
-      deadline = Date.now() + policy.totalTimeoutMs;
-      const baseDelay = Math.max(10, policy.retryDelayMs);
-      const backoffMs = Math.min(
-        MAX_RATE_LIMIT_BACKOFF_MS,
-        Math.round(baseDelay * Math.min(5, consecutiveRateLimitPasses)),
-      );
+      const base = Math.max(10, policy.retryDelayMs);
       await sleepAbortable(
-        retryAfterHintMs !== null ? Math.max(baseDelay, retryAfterHintMs) : backoffMs,
+        rotateAll
+          ? base
+          : retryHint !== null
+            ? Math.max(base, retryHint)
+            : Math.min(MAX_BACKOFF_MS, Math.round(base * Math.min(5, ++rlPasses))),
         input.signal,
       );
       continue;
     }
-
-    consecutiveRateLimitPasses = 0;
+    rlPasses = 0;
     const sleepMs = Math.min(policy.retryDelayMs, deadline - Date.now());
-    if (sleepMs <= 0) throw poolTimeoutError(attempts, lastError);
+    if (sleepMs <= 0)
+      throw auxErr(`Aux model pool timed out after ${attempts} attempt(s): ${lastError}`);
     await sleepAbortable(sleepMs, input.signal);
   }
-}
-
-async function readAnthropicSseText(
-  body: ReadableStream<Uint8Array>,
-  model: string,
-  controller: AbortController,
-  timeouts: AuxStreamTimeouts,
-): Promise<string> {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let output = "";
-
-  const consumeLine = (line: string, markTextReceived: () => void) => {
-    if (!line.startsWith("data:")) return;
-    const data = line.slice(5).trim();
-    if (!data || data === "[DONE]") return;
-    let event: {
-      readonly type?: string;
-      readonly error?: { readonly message?: string };
-      readonly content_block?: { readonly type?: string; readonly text?: string };
-      readonly delta?: { readonly type?: string; readonly text?: string };
-    };
-    try {
-      event = JSON.parse(data) as typeof event;
-    } catch {
-      return;
-    }
-    if (event.type === "error") {
-      throw new AuxModelError({
-        message: `Aux model ${model} stream error: ${event.error?.message ?? "interrupted"}`,
-      });
-    }
-    const text =
-      event.type === "content_block_start" && event.content_block?.type === "text"
-        ? (event.content_block.text ?? "")
-        : event.type === "content_block_delta" && event.delta?.type === "text_delta"
-          ? (event.delta.text ?? "")
-          : "";
-    if (text.length > 0) {
-      output += text;
-      markTextReceived();
-    }
-  };
-
-  await readStreamChunksWithTimeouts(body, {
-    controller,
-    timeouts,
-    label: `Aux model ${model}`,
-    onChunk: (chunk, markTextReceived) => {
-      buffer += decoder.decode(chunk, { stream: true });
-      const lines = buffer.split(/\r?\n/u);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) consumeLine(line, markTextReceived);
-      if (buffer.length + output.length > 4_000_000) {
-        throw new AuxModelError({ message: `Aux model ${model} stream exceeded size limit.` });
-      }
-    },
-    onDone: () => consumeLine(buffer + decoder.decode(), () => undefined),
-  });
-  return output.trim();
 }
 
 export async function completeAuxText(
@@ -489,61 +413,56 @@ export async function completeAuxText(
   } = await runAuxWithFailover(
     stateDir,
     { ...input, stream: true },
-    async ({ response, model: attemptModel, controller, streamTimeouts }) => {
-      const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-      let text: string;
-      if (contentType.includes("text/event-stream") && response.body) {
-        text = await readAnthropicSseText(response.body, attemptModel, controller, streamTimeouts);
+    async ({ response, model: m, controller, streamTimeouts }) => {
+      const ct = response.headers.get("content-type")?.toLowerCase() ?? "";
+      let out: string;
+      if (ct.includes("text/event-stream") && response.body) {
+        out = (
+          await readAnthropicSse(response.body, {
+            controller,
+            timeouts: streamTimeouts,
+            label: `Aux model ${m}`,
+          })
+        ).output.trim();
       } else {
-        const jsonTimer = setTimeout(
+        const t = setTimeout(
           () =>
             controller.abort(
-              new AuxModelError({
-                message: `Aux model ${attemptModel} response body timed out after ${streamTimeouts.idleTimeoutMs}ms.`,
-              }),
+              auxErr(
+                `Aux model ${m} response body timed out after ${streamTimeouts.idleTimeoutMs}ms.`,
+              ),
             ),
           streamTimeouts.idleTimeoutMs,
         );
         try {
-          const payload = (await response.json()) as {
-            readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
+          const body = (await response.json()) as {
+            content?: Array<{ type?: string; text?: string }>;
           };
-          text = (payload.content ?? [])
-            .filter((b) => b.type === "text" && typeof b.text === "string")
-            .map((b) => b.text ?? "")
+          out = (body.content ?? [])
+            .flatMap((b) => (b.type === "text" && typeof b.text === "string" ? [b.text] : []))
             .join("\n")
             .trim();
         } finally {
-          clearTimeout(jsonTimer);
+          clearTimeout(t);
         }
       }
-      if (!text) {
-        throw new AuxModelError({
-          message: `Aux model ${attemptModel} returned empty text content.`,
-        });
-      }
-      return text;
+      if (!out) throw auxErr(`Aux model ${m} returned empty text content.`);
+      return out;
     },
   );
   return { text, model, attempts };
 }
 
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  const candidates = [trimmed];
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(trimmed);
-  if (fenced?.[1]) candidates.unshift(fenced[1].trim());
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
-  }
-  for (const candidate of candidates) {
+  const t = raw.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(t)?.[1]?.trim();
+  const [first, last] = [t.indexOf("{"), t.lastIndexOf("}")];
+  for (const c of [fenced, t, first >= 0 && last > first ? t.slice(first, last + 1) : undefined]) {
+    if (!c) continue;
     try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
+      const p: unknown = JSON.parse(c);
+      if (p !== null && typeof p === "object" && !Array.isArray(p))
+        return p as Record<string, unknown>;
     } catch {}
   }
   return null;

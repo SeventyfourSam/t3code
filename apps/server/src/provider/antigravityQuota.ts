@@ -1,28 +1,30 @@
 import type { ServerProviderUsageWindow } from "@t3tools/contracts";
-import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-const Credential = Schema.fromJsonString(
-  Schema.Struct({
-    id_token_email: Schema.optional(Schema.String),
-    token: Schema.Struct({ access_token: Schema.NonEmptyString, expiry: Schema.String }),
-  }),
+const decodeCredential = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id_token_email: Schema.optional(Schema.String),
+      token: Schema.Struct({ access_token: Schema.NonEmptyString, expiry: Schema.String }),
+    }),
+  ),
 );
+
 export const antigravityAccountEmail = Effect.fn("Antigravity.accountEmail")(function* (
   path: string,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  return yield* fs.readFileString(path).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Credential)),
-    Effect.map((credential) => credential.id_token_email?.trim() || undefined),
+  return yield* (yield* FileSystem.FileSystem).readFileString(path).pipe(
+    Effect.flatMap(decodeCredential),
+    Effect.map((c) => c.id_token_email?.trim() || undefined),
     Effect.orElseSucceed(() => undefined),
   );
 });
@@ -59,23 +61,23 @@ const decodeCliUsage = Schema.decodeUnknownEffect(
 
 export function antigravityQuotaWindows(summary: typeof Summary.Type) {
   const windows: ServerProviderUsageWindow[] = [];
-  for (const group of summary.groups) {
-    for (const { bucketId, remainingFraction, resetTime } of group.buckets) {
+  for (const g of summary.groups) {
+    for (const { bucketId: id, remainingFraction: rem, resetTime } of g.buckets) {
       if (
-        !/^(gemini|3p)-(5h|weekly)$/.test(bucketId) ||
-        remainingFraction === undefined ||
-        !Number.isFinite(remainingFraction) ||
-        remainingFraction < 0 ||
-        remainingFraction > 1
+        !/^(gemini|3p)-(5h|weekly)$/.test(id) ||
+        rem === undefined ||
+        !Number.isFinite(rem) ||
+        rem < 0 ||
+        rem > 1
       )
         continue;
-      const weekly = bucketId.endsWith("-weekly");
+      const weekly = id.endsWith("-weekly");
       windows.push({
-        id: bucketId,
-        label: group.displayName + (weekly ? " · 7d" : " · 5h"),
+        id,
+        label: g.displayName + (weekly ? " · 7d" : " · 5h"),
         kind: weekly ? "weekly" : "session",
         windowDurationMins: weekly ? 10080 : 300,
-        usedPercent: 100 * (1 - remainingFraction),
+        usedPercent: 100 * (1 - rem),
         ...(resetTime && Date.parse(resetTime) > 0 ? { resetsAt: resetTime } : {}),
       });
     }
@@ -84,7 +86,7 @@ export function antigravityQuotaWindows(summary: typeof Summary.Type) {
 }
 
 export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function* (
-  credentialPath: string,
+  credPath: string,
   renew: Effect.Effect<void>,
   readVersion: Effect.Effect<string | null>,
   readKeyringQuota?: Effect.Effect<string | undefined>,
@@ -92,19 +94,19 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const fs = yield* FileSystem.FileSystem;
   const http = yield* HttpClient.HttpClient;
-  const credential = fs.readFileString(credentialPath).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Credential)),
-    Effect.map((value) => value.token),
+  const readToken = fs.readFileString(credPath).pipe(
+    Effect.flatMap(decodeCredential),
+    Effect.map((v) => v.token),
   );
   const query = (token: string, version: string) =>
     http
       .execute(
+        // Antigravity ACP/CLI serves turns and /usage on daily-cloudcode-pa; prod cloudcode-pa stays at 100%.
         HttpClientRequest.post(
-          // Antigravity ACP/CLI serves turns and /usage on daily-cloudcode-pa; prod cloudcode-pa stays at 100%.
           "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
         ).pipe(
           HttpClientRequest.bearerToken(token),
-          HttpClientRequest.setHeader("user-agent", "antigravity/cli/" + version),
+          HttpClientRequest.setHeader("user-agent", `antigravity/cli/${version}`),
           HttpClientRequest.bodyJsonUnsafe({}),
         ),
       )
@@ -112,31 +114,32 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.timeout("10 seconds"),
       );
+
   return yield* Effect.gen(function* () {
-    if (readKeyringQuota && !(yield* fs.exists(credentialPath))) {
+    if (readKeyringQuota && !(yield* fs.exists(credPath))) {
       // Before 1.1.11 print mode did not implement the read-only /usage command.
-      const version = yield* readVersion;
-      if (!version || !parseSemver(version) || compareSemverVersions(version, "1.1.11") < 0)
-        return [];
-      const output = yield* readKeyringQuota;
-      if (!output) return [];
-      const result = yield* decodeCliUsage(output);
-      return antigravityQuotaWindows(result.command.data);
+      const v = yield* readVersion;
+      if (!v || !parseSemver(v) || compareSemverVersions(v, "1.1.11") < 0) return [];
+      const out = yield* readKeyringQuota;
+      return out ? antigravityQuotaWindows((yield* decodeCliUsage(out)).command.data) : [];
     }
-    const token = yield* credential;
+    const token = yield* readToken;
     // Google omits Gemini allowances when the CLI version in the user agent is unrecognized.
-    const version = yield* readVersion;
-    if (!version) return [];
-    const fresh = Date.parse(token.expiry) > Date.parse(checkedAt);
-    let response = fresh ? yield* query(token.access_token, version) : undefined;
-    if (!response || response.status === 401) {
+    const v = yield* readVersion;
+    if (!v) return [];
+    let res =
+      Date.parse(token.expiry) > Date.parse(checkedAt)
+        ? yield* query(token.access_token, v)
+        : undefined;
+    if (!res || res.status === 401) {
       yield* renew;
-      response = yield* query((yield* credential).access_token, version);
+      res = yield* query((yield* readToken).access_token, v);
     }
-    const summary = yield* HttpClientResponse.schemaBodyJson(Summary)(
-      yield* HttpClientResponse.filterStatusOk(response),
+    return antigravityQuotaWindows(
+      yield* HttpClientResponse.schemaBodyJson(Summary)(
+        yield* HttpClientResponse.filterStatusOk(res),
+      ),
     );
-    return antigravityQuotaWindows(summary);
   }).pipe(
     Effect.map((windows) =>
       windows.length

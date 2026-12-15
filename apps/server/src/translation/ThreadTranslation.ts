@@ -1,27 +1,4 @@
-import {
-  approvalFeedbackTranslationId,
-  fileTranslationId,
-  MessageId,
-  OrchestrationV2Command,
-  OrchestrationV2ThreadLaunchInput,
-  parseThreadTranslationPayload,
-  runtimeRequestAnswerTranslationId,
-  ThreadTranslationError,
-  isClaudeTranslationInstance,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2UserInputQuestion,
-  type ProviderUserInputAnswers,
-  type RunId,
-  type RuntimeRequestId,
-  ThreadId,
-  type ThreadTranslationControl,
-  type ThreadTranslationObserveInput,
-  type ThreadTranslationState,
-  type TranslatedUserInputAnswerValue,
-  type TranslatedUserInputQuestion,
-  type UserInputAttachments,
-} from "@t3tools/contracts";
+import * as C from "@t3tools/contracts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
@@ -44,636 +21,688 @@ import * as Stream from "effect/Stream";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId, resolveAttachmentPathById } from "../attachmentStore.ts";
 import { hasContextPolicyFile, readContextPolicySync } from "../auxModel/ContextPolicy.ts";
-import * as ServerConfig from "../config.ts";
+import { ServerConfig } from "../config.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
-import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
-import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../orchestration-v2/ThreadMessageIntake.ts";
-import * as ThreadRetentionService from "../orchestration-v2/ThreadRetentionService.ts";
-import * as DocumentText from "../provider/DocumentText.ts";
+import { ThreadRetentionService } from "../orchestration-v2/ThreadRetentionService.ts";
+import { DocumentText } from "../provider/DocumentText.ts";
 import { forkParked } from "../serverActivation.ts";
-import * as ServerSettings from "../serverSettings.ts";
-
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+import { ServerSettingsService } from "../serverSettings.ts";
 import { verifiedGuestSource } from "./guest.ts";
 import { remoteView } from "./remoteView.ts";
-import {
-  isTranslationRequestError,
-  needsReadTranslation,
-  sourceHash,
-  summarize,
-  translate,
-  translateHtml,
-  translateSvg,
-  TranslationRequestError,
-  type TranslationEndpoint,
-} from "./translate.ts";
+import * as Tr from "./translate.ts";
 import {
   readTranslationMemory,
   TranslationStore,
   type TranslationJob,
 } from "./TranslationStore.ts";
 
-type TranslatableCommand = Extract<
-  OrchestrationV2Command,
-  {
-    type:
-      | "message.dispatch"
-      | "queued-run.edit"
-      | "runtime-request.respond"
-      | "thread.create"
-      | "thread.metadata.update";
-  }
->;
-type DispatchResult = Effect.Success<ReturnType<typeof Intake.dispatchCommand>>;
-type LaunchResult = Effect.Success<ReturnType<typeof Intake.launchThread>>;
+const TR_TYPES = [
+  "message.dispatch",
+  "queued-run.edit",
+  "runtime-request.respond",
+  "thread.create",
+  "thread.metadata.update",
+] as const;
+const TR_TYPE_SET = new Set<string>(TR_TYPES);
+const STATE_FIELDS = ["id", "revision", "text", "original", "payload"] as const;
+
+type TranslatableCommand = Extract<C.OrchestrationV2Command, { type: (typeof TR_TYPES)[number] }>;
 type DeliveryRequest = (
   | {
       readonly kind: "message";
       readonly value: TranslatableCommand;
       readonly managesProviders: boolean;
     }
-  | { readonly kind: "launch"; readonly value: OrchestrationV2ThreadLaunchInput }
-) & { readonly claimedPaths?: ReadonlyArray<string>; readonly targetId?: MessageId };
+  | { readonly kind: "launch"; readonly value: C.OrchestrationV2ThreadLaunchInput }
+) & { readonly claimedPaths?: ReadonlyArray<string>; readonly targetId?: C.MessageId };
 type DeliveryResult =
-  | { readonly kind: "message"; readonly result: DispatchResult }
-  | { readonly kind: "launch"; readonly result: LaunchResult };
+  | {
+      readonly kind: "message";
+      readonly result: Effect.Success<ReturnType<typeof Intake.dispatchCommand>>;
+    }
+  | {
+      readonly kind: "launch";
+      readonly result: Effect.Success<ReturnType<typeof Intake.launchThread>>;
+    };
+type AnswerCtx = {
+  readonly opaque: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly summary: string | undefined;
+};
+type Atts = Parameters<typeof AttachmentClaims.claimPendingAttachments>[0]["attachments"];
 
-const fail = (message: string) => new ThreadTranslationError({ message });
-const jobKey = (thread: string, id: string) => JSON.stringify([thread, id]);
+const [decodeLaunch, decodeCommand, encodeLaunch, encodeCommand] = [
+  Schema.decodeUnknownSync(C.OrchestrationV2ThreadLaunchInput),
+  Schema.decodeUnknownSync(C.OrchestrationV2Command),
+  Schema.encodeSync(C.OrchestrationV2ThreadLaunchInput),
+  Schema.encodeSync(C.OrchestrationV2Command),
+];
+const toJson = (v: unknown) => JSON.stringify(v);
+const fail = (message: string) => new C.ThreadTranslationError({ message });
+const mapFail = (message: string) => Effect.mapError(() => fail(message));
+const jobKey = (t: string, id: string) => JSON.stringify([t, id]);
+const isStrArr = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every((e) => typeof e === "string");
+const definedFields = <T extends object>(o: T) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as {
+    [K in keyof T]: Exclude<T[K], undefined>;
+  };
 
-const decodeUserInputAnswersOption = Schema.decodeUnknownOption(
-  Schema.Record(
-    Schema.String,
-    Schema.Union([
-      Schema.String,
-      Schema.Array(Schema.String),
-      Schema.Struct({ answers: Schema.Array(Schema.String) }),
-    ]),
-  ),
-);
-
-function normalizeUserInputAnswers(
-  raw: ProviderUserInputAnswers,
-): Record<string, TranslatedUserInputAnswerValue> | undefined {
-  const decoded = decodeUserInputAnswersOption(raw);
-  if (Option.isNone(decoded)) return undefined;
-  return Object.fromEntries(
-    Object.entries(decoded.value).map(([qId, a]) => [
-      qId,
-      typeof a === "object" && "answers" in a ? a.answers : a,
-    ]),
-  );
+function normalizeAnswers(
+  raw: C.ProviderUserInputAnswers,
+): Record<string, C.TranslatedUserInputAnswerValue> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, C.TranslatedUserInputAnswerValue> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" || isStrArr(v)) out[k] = v;
+    else if (v && typeof v === "object" && "answers" in v && isStrArr(v.answers))
+      out[k] = v.answers;
+    else return undefined;
+  }
+  return out;
 }
 
-function formatUserInputAnswersSummary(
-  answers: Readonly<Record<string, TranslatedUserInputAnswerValue>>,
-  feedback?: string,
-) {
-  const parts = Object.values(answers)
-    .map((v) =>
+const fmtAnswers = (ans: Readonly<Record<string, C.TranslatedUserInputAnswerValue>>, fb?: string) =>
+  [
+    ...Object.values(ans).map((v) =>
       typeof v === "string"
         ? v.trim()
         : v
             .map((e) => e.trim())
             .filter(Boolean)
             .join(", "),
-    )
-    .filter(Boolean);
-  if (feedback?.trim()) parts.push(feedback.trim());
-  return parts.join("\n");
-}
+    ),
+    fb?.trim() ?? "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
-function hasTranslatableUserInputAnswers(
-  answers: Readonly<Record<string, TranslatedUserInputAnswerValue>>,
-  opaqueByQuestion: ReadonlyMap<string, ReadonlySet<string>>,
-) {
-  return Object.entries(answers).some(([qId, value]) => {
-    const opaque = opaqueByQuestion.get(qId);
-    const list = typeof value === "string" ? [value] : value;
-    return list.some((entry) => entry.trim().length > 0 && !opaque?.has(entry));
-  });
-}
-
-const buildUserInputQuestionRecord = (
-  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
-): Record<string, TranslatedUserInputQuestion> =>
+const buildQuestions = (
+  qs: ReadonlyArray<C.OrchestrationV2UserInputQuestion>,
+): Record<string, C.TranslatedUserInputQuestion> =>
   Object.fromEntries(
-    questions.map((q) => [
-      q.id,
+    qs.map(({ id, header, question, options }) => [
+      id,
       {
-        header: q.header,
-        question: q.question,
-        options: q.options.map((o) => ({ label: o.label, description: o.description })),
+        header,
+        question,
+        options: options.map(({ label, description }) => ({ label, description })),
       },
     ]),
   );
 
-const formatUserInputQuestionsSummary = (
-  questions: Readonly<Record<string, TranslatedUserInputQuestion>>,
-) =>
-  Object.values(questions)
-    .map((q) => {
-      const opts = q.options
-        .map((o) =>
-          o.description && o.description !== o.label
-            ? `- ${o.label}: ${o.description}`
-            : `- ${o.label}`,
-        )
-        .join("\n");
-      return [q.header, q.question, opts].filter(Boolean).join("\n");
-    })
+const fmtQuestions = (qs: Readonly<Record<string, C.TranslatedUserInputQuestion>>) =>
+  Object.values(qs)
+    .map((q) =>
+      [
+        q.header,
+        q.question,
+        q.options
+          .map((o) =>
+            o.description && o.description !== o.label
+              ? `- ${o.label}: ${o.description}`
+              : `- ${o.label}`,
+          )
+          .join("\n"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    )
     .join("\n\n");
 
-const userInputQuestionsNeedReadTranslation = (
-  questions: Readonly<Record<string, TranslatedUserInputQuestion>>,
-) =>
-  Object.values(questions).some(
-    (q) =>
-      needsReadTranslation(q.header) ||
-      needsReadTranslation(q.question) ||
-      q.options.some((o) => needsReadTranslation(o.label) || needsReadTranslation(o.description)),
+function parseUserInputCtx(item: C.OrchestrationV2TurnItem | undefined): AnswerCtx {
+  if (item?.type !== "user_input_request") return { opaque: new Map(), summary: undefined };
+  const opaque = new Map(
+    item.questions
+      .map(
+        (q) =>
+          [
+            q.id,
+            new Set(
+              q.options.flatMap((o) =>
+                o.value !== undefined && o.value !== o.label && !/\p{Script=Han}/u.test(o.value)
+                  ? [o.value]
+                  : [],
+              ),
+            ),
+          ] as const,
+      )
+      .filter(([, s]) => s.size),
   );
-
-const isTranslatableTurnItem = (item: OrchestrationV2TurnItem) =>
-  item.type === "proposed_plan" ||
-  item.type === "user_input_request" ||
-  (item.type === "dynamic_tool" &&
-    item.status === "completed" &&
-    htmlRenderFromToolItem(item) !== undefined);
-
-function observeAssistant(
-  db: TranslationStore,
-  threadId: ThreadId,
-  message: OrchestrationV2ConversationMessage,
-  shouldTranslate: boolean,
-) {
-  if (
-    message.role !== "assistant" ||
-    message.streaming ||
-    message.notification ||
-    message.rolloverKind !== undefined ||
-    !message.text.trim()
-  ) {
-    return;
-  }
-  db.observe({
-    thread: threadId,
-    id: message.id,
-    role: "assistant",
-    original: message.text,
-    at: message.createdAt.epochMilliseconds,
-    translate: shouldTranslate && needsReadTranslation(message.text),
-  });
+  return { opaque, summary: fmtQuestions(buildQuestions(item.questions)) || undefined };
 }
+
+const isTranslatableItem = (i: C.OrchestrationV2TurnItem) =>
+  i.type === "proposed_plan" ||
+  i.type === "user_input_request" ||
+  (i.type === "dynamic_tool" &&
+    i.status === "completed" &&
+    htmlRenderFromToolItem(i) !== undefined);
 
 function observeTurnItem(
   db: TranslationStore,
-  threadId: ThreadId,
-  item: OrchestrationV2TurnItem,
-  shouldTranslate: boolean,
+  t: C.ThreadId,
+  item: C.OrchestrationV2TurnItem,
+  tr: boolean,
 ) {
-  if (item.threadId !== threadId || item.parentItemId !== null) return;
+  if (item.threadId !== t || item.parentItemId !== null) return;
   const at = (item.startedAt ?? item.updatedAt).epochMilliseconds;
-  if (item.type === "proposed_plan") {
-    if (item.streaming || !item.markdown.trim()) return;
-    db.observe({
-      thread: threadId,
-      id: item.id,
-      role: "assistant",
-      original: item.markdown,
+  if (item.type === "proposed_plan" && !item.streaming && item.markdown.trim()) {
+    db.observe(t, item.id, item.markdown, at, tr && Tr.needsReadTranslation(item.markdown));
+  } else if (item.type === "user_input_request" && item.questions.length) {
+    const original = buildQuestions(item.questions);
+    const needs = Object.values(original).some((q) =>
+      [q.header, q.question, ...q.options.flatMap((o) => [o.label, o.description])].some(
+        Tr.needsReadTranslation,
+      ),
+    );
+    db.observe(
+      t,
+      item.id,
+      fmtQuestions(original),
       at,
-      translate: shouldTranslate && needsReadTranslation(item.markdown),
-    });
-  } else if (item.type === "user_input_request") {
-    if (item.questions.length === 0) return;
-    const originalRecord = buildUserInputQuestionRecord(item.questions);
-    const payload = JSON.stringify({ kind: "user_input_questions", original: originalRecord });
-    db.observe({
-      thread: threadId,
-      id: item.id,
-      role: "assistant",
-      original: formatUserInputQuestionsSummary(originalRecord),
-      hash: sourceHash(payload),
-      payload,
-      at,
-      translate: shouldTranslate && userInputQuestionsNeedReadTranslation(originalRecord),
-    });
+      tr && needs,
+      toJson({ kind: "user_input_questions", original }),
+    );
   } else if (item.type === "dynamic_tool" && item.status === "completed") {
-    const htmlRender = htmlRenderFromToolItem(item);
-    if (!htmlRender) return;
-    const payload = JSON.stringify({
-      kind: "html_render",
-      originalAttachmentId: htmlRender.attachmentId,
-      originalTitle: htmlRender.title,
-    });
-    db.observe({
-      thread: threadId,
-      id: item.id,
-      role: "assistant",
-      original: htmlRender.title,
-      hash: sourceHash(payload),
-      payload,
-      at,
-      translate: shouldTranslate,
-    });
+    const hr = htmlRenderFromToolItem(item);
+    if (hr)
+      db.observe(
+        t,
+        item.id,
+        hr.title,
+        at,
+        tr,
+        toJson({
+          kind: "html_render",
+          originalAttachmentId: hr.attachmentId,
+          originalTitle: hr.title,
+        }),
+      );
   }
 }
 
-export class ThreadTranslation extends Context.Service<
-  ThreadTranslation,
-  {
-    readonly dispatch: (
-      input: TranslatableCommand,
-      managesProviders: boolean,
-    ) => Effect.Effect<DispatchResult | undefined, ThreadTranslationError>;
-    readonly launch: (
-      input: OrchestrationV2ThreadLaunchInput,
-    ) => Effect.Effect<LaunchResult | undefined, ThreadTranslationError>;
-    readonly observe: (
-      input: ThreadTranslationObserveInput,
-      canOperate: boolean,
-    ) => Stream.Stream<ThreadTranslationState, ThreadTranslationError>;
-    readonly remote: ReturnType<typeof remoteView>;
-    readonly remoteUpdates: (thread: ThreadId) => Stream.Stream<ThreadId>;
-    readonly cancelPending: (
-      thread: ThreadId,
-      id?: string,
-    ) => Effect.Effect<void, ThreadTranslationError>;
-    readonly isClaudeThread: (thread: ThreadId) => Effect.Effect<boolean>;
-    readonly control: (
-      input: ThreadTranslationControl,
-    ) => Effect.Effect<void, ThreadTranslationError>;
-  }
->()("t3/translation/ThreadTranslation") {}
-
-const decodeLaunch = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput);
-const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
-const encodeLaunch = Schema.encodeSync(OrchestrationV2ThreadLaunchInput);
-const encodeCommand = Schema.encodeSync(OrchestrationV2Command);
-
-function decodeRequest(request: string): DeliveryRequest {
-  const encoded = JSON.parse(request) as {
+function decodeRequest(raw: string): DeliveryRequest {
+  const e = JSON.parse(raw) as {
     kind: string;
     value: unknown;
     managesProviders?: boolean;
     claimedPaths?: ReadonlyArray<string>;
-    targetId?: MessageId;
+    targetId?: C.MessageId;
   };
-  const claims = encoded.claimedPaths === undefined ? {} : { claimedPaths: encoded.claimedPaths };
-  if (encoded.kind === "launch")
-    return { kind: "launch", value: decodeLaunch(encoded.value), ...claims };
-  const value = decodeCommand(encoded.value);
-  if (
-    value.type !== "message.dispatch" &&
-    value.type !== "queued-run.edit" &&
-    value.type !== "runtime-request.respond" &&
-    value.type !== "thread.create" &&
-    value.type !== "thread.metadata.update"
-  ) {
-    throw new Error("Invalid queued translation command");
-  }
+  const claims = e.claimedPaths === undefined ? {} : { claimedPaths: e.claimedPaths };
+  if (e.kind === "launch") return { kind: "launch", value: decodeLaunch(e.value), ...claims };
+  const value = decodeCommand(e.value);
+  if (!TR_TYPE_SET.has(value.type)) throw new Error("Invalid queued translation command");
   return {
     kind: "message",
-    value,
-    managesProviders: encoded.managesProviders === true,
+    value: value as TranslatableCommand,
+    managesProviders: e.managesProviders === true,
     ...claims,
-    ...(encoded.targetId === undefined ? {} : { targetId: encoded.targetId }),
+    ...(e.targetId === undefined ? {} : { targetId: e.targetId }),
+  };
+}
+const encodeRequest = (r: DeliveryRequest) =>
+  toJson({ ...r, value: r.kind === "message" ? encodeCommand(r.value) : encodeLaunch(r.value) });
+const sameOrigin = (a: string, b: string) => {
+  const ua = URL.parse(a);
+  return ua !== null && ua.origin === URL.parse(b)?.origin;
+};
+async function mapSeq<T, R>(xs: ReadonlyArray<T>, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (const x of xs) out.push(await fn(x));
+  return out;
+}
+const mapWorkError = (c: unknown) =>
+  Tr.isTranslationRequestError(c)
+    ? c.message
+    : c instanceof SyntaxError
+      ? "Invalid JSON in the translation response."
+      : c instanceof DOMException && c.name === "TimeoutError"
+        ? "The translation request timed out."
+        : "The translation request could not be completed.";
+
+async function runTranslationWork(
+  db: TranslationStore,
+  job: TranslationJob,
+  ep: Tr.TranslationEndpoint | undefined,
+  abort: AbortSignal,
+  s: ReturnType<typeof C.parseThreadTranslationPayload>,
+  ansCtx: AnswerCtx | undefined,
+  htmlSrc: string | undefined,
+): Promise<{ readonly text: string; readonly payload?: string; readonly translatedHtml?: string }> {
+  if (!ep)
+    throw new Tr.TranslationRequestError({
+      message: "The translation endpoint is not configured.",
+    });
+  const cp = db.memoryBefore(job);
+  const memory = readTranslationMemory(cp);
+  if (job.role === "memory")
+    return { text: toJson(await Tr.summarize(ep, memory, db.context(job, 24, cp), abort)) };
+  const history = db.context(job, 8);
+  const tr = (source: string, role: "assistant" | "user" = "assistant", h = history, m = memory) =>
+    Tr.translate(ep, { source, role, history: h, memory: m }, abort);
+  const readTr = (src: string) => (Tr.needsReadTranslation(src) ? tr(src) : Promise.resolve(src));
+
+  if (job.role === "user" && s?.kind === "user_input_answers") {
+    const hist =
+      ansCtx?.summary && history.at(-1)?.original !== ansCtx.summary
+        ? [...history, { role: "assistant" as const, original: ansCtx.summary }]
+        : history;
+    const uTr = (src: string, o?: ReadonlySet<string>) =>
+      !src.trim() || o?.has(src) ? Promise.resolve(src) : tr(src, "user", hist);
+    const translated: Record<string, C.TranslatedUserInputAnswerValue> = {};
+    for (const [qId, val] of Object.entries(s.original)) {
+      const o = ansCtx?.opaque.get(qId);
+      translated[qId] =
+        typeof val === "string" ? await uTr(val, o) : await mapSeq(val, (e) => uTr(e, o));
+    }
+    const fbTr = s.feedbackOriginal === undefined ? undefined : await uTr(s.feedbackOriginal);
+    return {
+      text: fmtAnswers(translated, fbTr),
+      payload: toJson({
+        kind: "user_input_answers",
+        original: s.original,
+        translated,
+        ...(s.feedbackOriginal === undefined
+          ? {}
+          : { feedbackOriginal: s.feedbackOriginal, feedbackTranslated: fbTr }),
+      }),
+    };
+  }
+  if (job.role === "assistant" && s?.kind === "user_input_questions") {
+    const translated: Record<string, C.TranslatedUserInputQuestion> = {};
+    for (const [qId, q] of Object.entries(s.original))
+      translated[qId] = {
+        header: await readTr(q.header),
+        question: await readTr(q.question),
+        options: await mapSeq(q.options, async (o) => {
+          const label = await readTr(o.label);
+          return {
+            label,
+            description: o.description === o.label ? label : await readTr(o.description),
+          };
+        }),
+      };
+    return {
+      text: fmtQuestions(translated),
+      payload: toJson({ kind: "user_input_questions", original: s.original, translated }),
+    };
+  }
+  if (job.role === "assistant" && s?.kind === "html_render") {
+    if (htmlSrc === undefined)
+      throw new Tr.TranslationRequestError({
+        message: "The HTML render attachment could not be read.",
+      });
+    const translatedHtml = await Tr.translateHtml(ep, htmlSrc, abort);
+    return {
+      text: await readTr(s.originalTitle),
+      ...(translatedHtml !== htmlSrc ? { translatedHtml } : {}),
+    };
+  }
+  if (job.id.startsWith("file:"))
+    return {
+      text: /\.svg$/i.test(job.id)
+        ? await Tr.translateSvg(ep, job.original, abort)
+        : /\.html?$/i.test(job.id)
+          ? await Tr.translateHtml(ep, job.original, abort)
+          : await tr(job.original, "assistant", [], readTranslationMemory(undefined)),
+    };
+  return { text: await tr(job.original, job.role) };
+}
+
+function buildDeliveredCommand(
+  v: TranslatableCommand,
+  text: string,
+  original: string,
+  rawPayload: string | null,
+): C.OrchestrationV2Command | string {
+  if (v.type === "runtime-request.respond") {
+    const p = C.parseThreadTranslationPayload(rawPayload);
+    if (v.answers === undefined)
+      return { ...v, ...(v.feedback === undefined ? {} : { feedback: text }) };
+    if (p?.kind !== "user_input_answers" || p.translated === undefined)
+      return "Missing translated answers for runtime request.";
+    return {
+      ...v,
+      answers: p.translated,
+      ...(p.feedbackTranslated === undefined ? {} : { feedback: p.feedbackTranslated }),
+    };
+  }
+  if (v.type === "thread.create")
+    return { ...v, ...(v.initialMessage ? { initialMessage: { ...v.initialMessage, text } } : {}) };
+  if (v.type === "thread.metadata.update")
+    return { ...v, ...(v.continuation ? { continuation: { ...v.continuation, text } } : {}) };
+  const { manualComposer: _m, ...msg } = v;
+  return {
+    ...msg,
+    text,
+    ...(msg.type === "message.dispatch" && msg.guestMessageId !== undefined
+      ? verifiedGuestSource(original)
+      : {}),
   };
 }
 
-const encodeRequest = (request: DeliveryRequest) =>
-  JSON.stringify({
-    ...request,
-    value: request.kind === "message" ? encodeCommand(request.value) : encodeLaunch(request.value),
-  });
-
-const sameEndpointOrigin = (a: string, b: string) => {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
+function outboundTarget(req: DeliveryRequest, opaque?: ReadonlyMap<string, ReadonlySet<string>>) {
+  const simple =
+    req.kind === "launch"
+      ? req.value.initialMessage
+        ? ([req.value.initialMessage.messageId, req.value.initialMessage.text] as const)
+        : undefined
+      : req.value.type === "thread.create"
+        ? req.value.initialMessage
+          ? ([req.value.initialMessage.messageId, req.value.initialMessage.text] as const)
+          : undefined
+        : req.value.type === "thread.metadata.update"
+          ? req.value.continuation &&
+            ([req.value.continuation.messageId, req.value.continuation.text] as const)
+          : req.value.type === "queued-run.edit"
+            ? ([C.MessageId.make(`edit:${req.value.commandId}`), req.value.text] as const)
+            : req.value.type === "message.dispatch"
+              ? ([req.value.messageId, req.value.text] as const)
+              : undefined;
+  if (simple)
+    return {
+      messageId: simple[0],
+      source: simple[1],
+      expectedHash: undefined as string | undefined,
+      shouldTranslate: simple[1].trim().length > 0,
+      initialPayload: null as string | null,
+    };
+  if (req.kind !== "message" || req.value.type !== "runtime-request.respond") return;
+  const v = req.value;
+  const hasFb = Boolean(v.feedback?.trim());
+  if (v.answers !== undefined) {
+    const norm = normalizeAnswers(v.answers);
+    if (!norm) return;
+    const tr =
+      hasFb ||
+      Object.entries(norm).some(([qId, val]) =>
+        (typeof val === "string" ? [val] : val).some((e) => e.trim() && !opaque?.get(qId)?.has(e)),
+      );
+    const fb = v.feedback;
+    return {
+      messageId: C.runtimeRequestAnswerTranslationId(v.requestId),
+      source: fmtAnswers(norm, fb),
+      expectedHash: Tr.sourceHash(
+        toJson({ answers: norm, ...(fb === undefined ? {} : { feedback: fb }) }),
+      ),
+      shouldTranslate: tr,
+      initialPayload: toJson({
+        kind: "user_input_answers",
+        original: norm,
+        ...(tr ? {} : { translated: norm }),
+        ...(fb === undefined
+          ? {}
+          : { feedbackOriginal: fb, ...(tr ? {} : { feedbackTranslated: fb }) }),
+      }),
+    };
   }
-};
+  if (hasFb)
+    return {
+      messageId: C.approvalFeedbackTranslationId(v.requestId),
+      source: v.feedback!,
+      expectedHash: undefined as string | undefined,
+      shouldTranslate: true,
+      initialPayload: null as string | null,
+    };
+}
+
+const isClaudeShell = (
+  sh: Effect.Success<ReturnType<ThreadManagementService["Service"]["getThreadShell"]>>,
+  insts: Parameters<typeof C.isClaudeTranslationInstance>[0],
+) =>
+  sh !== null &&
+  sh.lineage.relationshipToParent !== "subagent" &&
+  C.isClaudeTranslationInstance(insts, sh.modelSelection.instanceId);
+
+const sameState = (a: C.ThreadTranslationState, b: C.ThreadTranslationState) =>
+  a.available === b.available &&
+  a.enabled === b.enabled &&
+  a.entries.length === b.entries.length &&
+  a.entries.every((e, i) => STATE_FIELDS.every((k) => e[k] === b.entries[i]?.[k]));
+
+const shouldSkipDispatch = (v: TranslatableCommand) =>
+  v.type === "message.dispatch" &&
+  v.guestMessageId === undefined &&
+  (v.rolloverKind !== undefined ||
+    ((v.idleCompaction !== undefined || v.messageId.startsWith("context-guardian:")) &&
+      v.text.trim() === "/compact") ||
+    ((v.manualContinuationOfRunId !== undefined || v.usageLimitContinuationOfRunId !== undefined) &&
+      !v.text.trim()));
 
 const make = Effect.gen(function* () {
-  const config = yield* ServerConfig.ServerConfig;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const paths = yield* Path.Path;
-  const settings = yield* ServerSettings.ServerSettingsService;
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const launches = yield* ThreadLaunch.ThreadLaunchService;
-  const intakeContext = yield* Effect.context<
-    | FileSystem.FileSystem
-    | ServerConfig.ServerConfig
-    | ServerSettings.ServerSettingsService
-    | DocumentText.DocumentText
-    | ThreadLaunch.ThreadLaunchService
-    | ThreadManagement.ThreadManagementService
-  >();
-  const serverSettings = settings.getSettings.pipe(
-    Effect.mapError(() => fail("Could not read translation settings.")),
+  const [config, fs, paths, settings, threads, launches] = [
+    yield* ServerConfig,
+    yield* FileSystem.FileSystem,
+    yield* Path.Path,
+    yield* ServerSettingsService,
+    yield* ThreadManagementService,
+    yield* ThreadLaunchService,
+  ];
+  const provideIntake = Effect.provide(
+    yield* Effect.context<
+      | FileSystem.FileSystem
+      | ServerConfig
+      | ServerSettingsService
+      | DocumentText
+      | ThreadLaunchService
+      | ThreadManagementService
+    >(),
   );
-  const path = paths.join(config.stateDir, "translations.sqlite3");
+  const nowMs = Effect.map(DateTime.now, (d) => d.epochMilliseconds);
+  const serverSettings = settings.getSettings.pipe(mapFail("Could not read translation settings."));
+  const dbPath = paths.join(config.stateDir, "translations.sqlite3");
   let store: TranslationStore | undefined;
   yield* Effect.addFinalizer(() => Effect.sync(() => store?.close()));
-  const changes = yield* PubSub.sliding<ThreadId>(100);
-  const remoteChanges = yield* PubSub.sliding<ThreadId>(100);
-  const outboundWake = yield* Queue.sliding<void>(1);
-  const readWake = yield* Queue.sliding<void>(1);
+
+  const [changes, remoteChanges] = [
+    yield* PubSub.sliding<C.ThreadId>(100),
+    yield* PubSub.sliding<C.ThreadId>(100),
+  ];
+  const [outboundWake, readWake] = [yield* Queue.sliding<void>(1), yield* Queue.sliding<void>(1)];
   const admission = yield* Semaphore.make(1);
-  const waiting = new Map<string, Deferred.Deferred<DeliveryResult, ThreadTranslationError>>();
+  const waiting = new Map<string, Deferred.Deferred<DeliveryResult, C.ThreadTranslationError>>();
   const active = new Map<string, AbortController>();
 
-  const open = Effect.fn("ThreadTranslation.open")(function* () {
-    const { translation: configured } = yield* serverSettings;
-    let endpoint: TranslationEndpoint | undefined = configured;
-    if (configured !== undefined && hasContextPolicyFile(config.stateDir)) {
+  const notify = (t: C.ThreadId) => PubSub.publish(changes, t).pipe(Effect.asVoid);
+  const notifyBoth = (t: C.ThreadId) =>
+    notify(t).pipe(Effect.andThen(PubSub.publish(remoteChanges, t)));
+  const wake = (q: Queue.Queue<void>) => Queue.offer(q, undefined);
+  const releaseClaims = (raw: string | null) =>
+    raw === null
+      ? Effect.void
+      : AttachmentClaims.releaseClaimedAttachments(decodeRequest(raw).claimedPaths ?? []).pipe(
+          provideIntake,
+        );
+  const threadShell = (t: C.ThreadId) =>
+    threads.getThreadShell(t).pipe(mapFail("Could not read the thread provider."));
+  const isClaudeInst = (id: string | undefined) =>
+    id === undefined
+      ? Effect.succeed(false)
+      : Effect.map(serverSettings, (s) =>
+          C.isClaudeTranslationInstance(s.providerInstances, id as never),
+        );
+  const settle = (
+    job: Pick<TranslationJob, "command">,
+    res: Exit.Exit<DeliveryResult, C.ThreadTranslationError>,
+  ) => {
+    const d = job.command === null ? undefined : waiting.get(job.command);
+    if (!d) return Effect.void;
+    waiting.delete(job.command!);
+    return Deferred.done(d, res).pipe(Effect.asVoid);
+  };
+
+  const open = Effect.fnUntraced(function* () {
+    const { translation: cfg } = yield* serverSettings;
+    let endpoint: Tr.TranslationEndpoint | undefined = cfg;
+    if (cfg && hasContextPolicyFile(config.stateDir)) {
       const aux = readContextPolicySync(config.stateDir).auxModel;
-      if (sameEndpointOrigin(configured.endpoint, aux.endpoint)) {
+      if (sameOrigin(cfg.endpoint, aux.endpoint))
         endpoint = {
-          ...configured,
+          ...cfg,
           models: aux.profiles.translation,
-          ...(configured.apiKeyEnv === undefined ? { apiKey: aux.apiKey } : {}),
+          ...(cfg.apiKeyEnv === undefined ? { apiKey: aux.apiKey } : {}),
           retryDelayMs: aux.retryDelayMs,
           thinkingModels: aux.thinkingModels,
           stateDir: config.stateDir,
         };
-      }
     }
     const db = yield* Effect.try({
-      try: () => (store ??= new TranslationStore(path)),
+      try: () => (store ??= new TranslationStore(dbPath)),
       catch: () => fail("Could not open the translation database."),
     });
     return { store: db, endpoint };
   });
 
-  const threadShell = (threadId: ThreadId) =>
-    threads
-      .getThreadShell(threadId)
-      .pipe(Effect.mapError(() => fail("Could not read the thread provider.")));
-
-  const readUserInputContext = Effect.fn("ThreadTranslation.readUserInputContext")(function* (
-    threadId: ThreadId,
-    requestId: RuntimeRequestId,
-  ) {
-    const records = yield* threads
-      .getThreadRecords(threadId, ["turnItems"], { turnItemTypes: ["user_input_request"] })
+  const readUserInputCtx = Effect.fnUntraced(function* (t: C.ThreadId, reqId: C.RuntimeRequestId) {
+    const rec = yield* threads
+      .getThreadRecords(t, ["turnItems"], { turnItemTypes: ["user_input_request"] })
       .pipe(Effect.option);
-    const opaqueByQuestion = new Map<string, Set<string>>();
-    const item =
-      records._tag === "Some"
-        ? records.value.turnItems.findLast(
-            (c) => c.type === "user_input_request" && c.requestId === requestId,
+    return parseUserInputCtx(
+      rec._tag === "Some"
+        ? rec.value.turnItems.findLast(
+            (c) => c.type === "user_input_request" && c.requestId === reqId,
           )
-        : undefined;
-    if (!item || item.type !== "user_input_request") {
-      return { opaqueByQuestion, questionSummary: undefined as string | undefined };
-    }
-    for (const question of item.questions) {
-      const opaque = new Set(
-        question.options
-          .filter(
-            (o) => o.value !== undefined && o.value !== o.label && !/\p{Script=Han}/u.test(o.value),
-          )
-          .map((o) => o.value!),
-      );
-      if (opaque.size > 0) opaqueByQuestion.set(question.id, opaque);
-    }
-    const questionSummary = formatUserInputQuestionsSummary(
-      buildUserInputQuestionRecord(item.questions),
+        : undefined,
     );
-    return { opaqueByQuestion, questionSummary: questionSummary || undefined };
   });
 
-  const requestSelection = Effect.fn("ThreadTranslation.requestSelection")(function* (
-    request: DeliveryRequest,
-  ) {
-    if (request.kind === "launch") return request.value.modelSelection;
-    const { value } = request;
-    if (value.type === "thread.create") return value.modelSelection;
-    if (
-      (value.type === "message.dispatch" || value.type === "queued-run.edit") &&
-      value.modelSelection
-    ) {
-      return value.modelSelection;
-    }
-    if (value.type === "queued-run.edit") {
-      const records = yield* threads
-        .getThreadRecords(value.threadId, ["runs"], { runIds: [value.runId] })
-        .pipe(Effect.mapError(() => fail("Could not read the queued run.")));
-      const run = records.runs.find((c) => c.id === value.runId);
+  const requestSelection = Effect.fnUntraced(function* (req: DeliveryRequest) {
+    if (req.kind === "launch") return req.value.modelSelection;
+    const v = req.value;
+    if (v.type === "thread.create") return v.modelSelection;
+    if ((v.type === "message.dispatch" || v.type === "queued-run.edit") && v.modelSelection)
+      return v.modelSelection;
+    if (v.type === "queued-run.edit") {
+      const run = (yield* threads
+        .getThreadRecords(v.threadId, ["runs"], { runIds: [v.runId] })
+        .pipe(mapFail("Could not read the queued run."))).runs.find((c) => c.id === v.runId);
       if (run) {
-        const messages = yield* threads
-          .getMessagesById(value.threadId, [run.userMessageId])
-          .pipe(Effect.mapError(() => fail("Could not read the queued message.")));
-        if (!messages.get(run.userMessageId)?.followsThreadSelection) return run.modelSelection;
+        const msgs = yield* threads
+          .getMessagesById(v.threadId, [run.userMessageId])
+          .pipe(mapFail("Could not read the queued message."));
+        if (!msgs.get(run.userMessageId)?.followsThreadSelection) return run.modelSelection;
       }
     }
-    if (value.type === "runtime-request.respond") {
-      const records = yield* threads
-        .getThreadRecords(value.threadId, ["runtimeRequests", "nodes", "runs"])
+    if (v.type === "runtime-request.respond") {
+      const rec = yield* threads
+        .getThreadRecords(v.threadId, ["runtimeRequests", "nodes", "runs"])
         .pipe(Effect.option);
-      if (records._tag === "Some") {
-        const pending = records.value.runtimeRequests.find((i) => i.id === value.requestId);
-        const node = pending && records.value.nodes.find((c) => c.id === pending.nodeId);
-        const run =
-          node?.runId != null ? records.value.runs.find((c) => c.id === node.runId) : undefined;
+      if (rec._tag === "Some") {
+        const r = rec.value.runtimeRequests.find((i) => i.id === v.requestId);
+        const n = r && rec.value.nodes.find((c) => c.id === r.nodeId);
+        const run = n?.runId != null ? rec.value.runs.find((c) => c.id === n.runId) : undefined;
         if (run) return run.modelSelection;
       }
     }
-    return (yield* threadShell(value.threadId))?.modelSelection;
+    return (yield* threadShell(v.threadId))?.modelSelection;
   });
-
-  const notify = (threadId: ThreadId) => PubSub.publish(changes, threadId).pipe(Effect.asVoid);
 
   const deliver = Effect.fn("ThreadTranslation.deliver")(
     function* (
-      request: DeliveryRequest,
+      req: DeliveryRequest,
       text: string,
       original: string,
       rawPayload: string | null = null,
     ) {
-      if (request.kind === "message") {
-        const { value } = request;
-        let nextCommand: OrchestrationV2Command;
-        if (value.type === "runtime-request.respond") {
-          const payload = parseThreadTranslationPayload(rawPayload);
-          if (value.answers !== undefined) {
-            if (payload?.kind !== "user_input_answers" || payload.translated === undefined) {
-              return yield* fail("Missing translated answers for runtime request.");
-            }
-            nextCommand = {
-              ...value,
-              answers: payload.translated,
-              ...(payload.feedbackTranslated === undefined
-                ? {}
-                : { feedback: payload.feedbackTranslated }),
-            };
-          } else {
-            nextCommand = { ...value, ...(value.feedback === undefined ? {} : { feedback: text }) };
-          }
-        } else if (value.type === "thread.create") {
-          nextCommand = {
-            ...value,
-            ...(value.initialMessage === undefined
-              ? {}
-              : { initialMessage: { ...value.initialMessage, text } }),
-          };
-        } else if (value.type === "thread.metadata.update") {
-          nextCommand = {
-            ...value,
-            ...(value.continuation === undefined
-              ? {}
-              : { continuation: { ...value.continuation, text } }),
-          };
-        } else {
-          const { manualComposer: _manual, ...message } = value;
-          nextCommand = {
-            ...message,
-            text,
-            ...(message.type === "message.dispatch" && message.guestMessageId !== undefined
-              ? verifiedGuestSource(original)
-              : {}),
-          };
-        }
-        const result = yield* Intake.dispatchCommand(nextCommand, {
-          managesProviders: request.managesProviders,
-        }).pipe(Effect.provide(intakeContext));
-        return { kind: "message", result } as const;
+      if (req.kind === "message") {
+        const nextCmd = buildDeliveredCommand(req.value, text, original, rawPayload);
+        if (typeof nextCmd === "string") return yield* fail(nextCmd);
+        return {
+          kind: "message",
+          result: yield* Intake.dispatchCommand(nextCmd, {
+            managesProviders: req.managesProviders,
+          }).pipe(provideIntake),
+        } as const;
       }
-      const { manualComposer: _manual, ...value } = request.value;
-      const workspaceStrategy = yield* launches.resolveClientWorkspaceStrategy(value);
+      const { manualComposer: _m, initialMessage, ...rest } = req.value;
+      const ws = yield* launches.resolveClientWorkspaceStrategy(req.value);
       yield* launches.checkWorktreeBase({
-        commandId: value.commandId,
-        projectId: value.projectId,
-        workspaceStrategy,
+        commandId: rest.commandId,
+        projectId: rest.projectId,
+        workspaceStrategy: ws,
       });
       const result = yield* Intake.launchThread({
-        commandId: value.commandId,
-        projectId: value.projectId,
-        title: value.title,
-        modelSelection: value.modelSelection,
-        runtimeMode: value.runtimeMode,
-        interactionMode: value.interactionMode,
-        workspaceStrategy,
-        ...(value.threadId === undefined ? {} : { threadId: value.threadId }),
-        ...(value.reuseExistingThread === undefined
-          ? {}
-          : { reuseExistingThread: value.reuseExistingThread }),
-        ...(value.generateTitle === undefined ? {} : { generateTitle: value.generateTitle }),
-        ...(value.initialMessage === undefined
-          ? {}
-          : {
-              initialMessage: {
-                text,
-                attachments: value.initialMessage.attachments,
-                ...(value.initialMessage.messageId === undefined
-                  ? {}
-                  : { messageId: value.initialMessage.messageId }),
-                ...(value.initialMessage.context === undefined
-                  ? {}
-                  : { context: value.initialMessage.context }),
-              },
-            }),
+        ...definedFields(rest),
+        workspaceStrategy: ws,
+        ...(initialMessage ? { initialMessage: { ...definedFields(initialMessage), text } } : {}),
         createdBy: "user",
-        creationSource: value.creationSource ?? "web",
-      }).pipe(Effect.provide(intakeContext));
+        creationSource: rest.creationSource ?? "web",
+      }).pipe(provideIntake);
       return { kind: "launch", result } as const;
     },
-    Effect.mapError((error) => fail(error.message)),
+    Effect.mapError((e) => fail(e.message)),
   );
 
-  const settle = Effect.fn("ThreadTranslation.settle")(function* (
-    job: Pick<TranslationJob, "command">,
-    result: Exit.Exit<DeliveryResult, ThreadTranslationError>,
-  ) {
-    const deferred = job.command === null ? undefined : waiting.get(job.command);
-    if (deferred !== undefined) {
-      waiting.delete(job.command!);
-      yield* Deferred.done(deferred, result);
-    }
-  });
-
-  const removeHistory = Effect.fn("ThreadTranslation.removeHistory")(function* (
+  const removeHistory = Effect.fnUntraced(function* (
     db: TranslationStore,
-    threadId: ThreadId,
-    runIds?: ReadonlyArray<RunId>,
+    t: C.ThreadId,
+    runIds?: ReadonlyArray<C.RunId>,
   ) {
-    const records =
-      runIds === undefined
-        ? undefined
-        : yield* threads.getThreadRecords(threadId, ["messages", "turnItems"], {
-            messageRunIds: runIds,
-            turnItemRunIds: runIds,
-          });
-    const ids = records && [
-      ...records.messages.map((item) => item.id),
-      ...records.turnItems.flatMap((item) => [
-        item.id,
-        ...(item.type === "user_input_request"
-          ? [runtimeRequestAnswerTranslationId(item.requestId)]
-          : item.type === "approval_request"
-            ? [approvalFeedbackTranslationId(item.requestId)]
+    const rec =
+      runIds &&
+      (yield* threads.getThreadRecords(t, ["messages", "turnItems"], {
+        messageRunIds: runIds,
+        turnItemRunIds: runIds,
+      }));
+    const ids = rec && [
+      ...rec.messages.map((m) => m.id),
+      ...rec.turnItems.flatMap((i) => [
+        i.id,
+        ...(i.type === "user_input_request"
+          ? [C.runtimeRequestAnswerTranslationId(i.requestId)]
+          : i.type === "approval_request"
+            ? [C.approvalFeedbackTranslationId(i.requestId)]
             : []),
       ]),
     ];
-    for (const job of db.removeHistory(threadId, ids)) {
-      active.get(jobKey(threadId, job.id))?.abort();
-      if (job.delivery === "pending" && job.request !== null) {
-        yield* AttachmentClaims.releaseClaimedAttachments(
-          decodeRequest(job.request).claimedPaths ?? [],
-        ).pipe(Effect.provide(intakeContext));
-      }
+    for (const job of db.removeHistory(t, ids)) {
+      active.get(jobKey(t, job.id))?.abort();
+      if (job.delivery === "pending") yield* releaseClaims(job.request);
       yield* settle(job, Exit.fail(fail("The conversation history was removed.")));
     }
-    yield* notify(threadId);
-    yield* PubSub.publish(remoteChanges, threadId);
+    yield* notifyBoth(t);
   });
 
-  const removePrunedItems = Effect.fn("ThreadTranslation.removePrunedItems")(function* (
-    db: TranslationStore,
-    threadId: ThreadId,
-    itemIds: ReadonlyArray<string>,
-  ) {
-    const removed = db.removeItems(threadId, itemIds);
-    if (removed.length === 0) return;
-    for (const job of removed) active.get(jobKey(threadId, job.id))?.abort();
-    yield* notify(threadId);
-    yield* PubSub.publish(remoteChanges, threadId);
-  });
+  const removePruned = (db: TranslationStore, t: C.ThreadId, itemIds: ReadonlyArray<string>) => {
+    const removed = db.removeItems(t, itemIds);
+    if (!removed.length) return Effect.void;
+    for (const job of removed) active.get(jobKey(t, job.id))?.abort();
+    return notifyBoth(t);
+  };
 
-  const reconcileHistory = Effect.fn("ThreadTranslation.reconcileHistory")(function* () {
+  const reconcileHistory = Effect.fnUntraced(function* () {
     const { store: db } = yield* open();
     for (const key of db.threadIds()) {
-      const threadId = ThreadId.make(key);
-      const records = yield* threads
-        .getThreadRecords(threadId, ["runs"], { runStatuses: ["rolled_back"] })
+      const t = C.ThreadId.make(key);
+      const rec = yield* threads
+        .getThreadRecords(t, ["runs"], { runStatuses: ["rolled_back"] })
         .pipe(Effect.option);
-      if (records._tag === "None") continue;
-      if (records.value.thread.deletedAt !== null) {
-        yield* removeHistory(db, threadId);
+      if (rec._tag === "None") continue;
+      if (rec.value.thread.deletedAt !== null) {
+        yield* removeHistory(db, t);
         continue;
       }
-      if (records.value.runs.length > 0) {
+      if (rec.value.runs.length)
         yield* removeHistory(
           db,
-          threadId,
-          records.value.runs.map((r) => r.id),
+          t,
+          rec.value.runs.map((r) => r.id),
         );
-      }
-      const readIds = db.readIds(threadId);
-      if (readIds.length === 0) continue;
-      const existing = yield* threads
-        .getThreadRecords(threadId, ["messages", "turnItems"], {})
+      const readIds = db.readIds(t);
+      if (!readIds.length) continue;
+      const live = yield* threads
+        .getThreadRecords(t, ["messages", "turnItems"], {})
         .pipe(Effect.option);
-      if (existing._tag === "Some") {
-        const liveIds = new Set<string>([
-          ...existing.value.messages.map((m) => m.id),
-          ...existing.value.turnItems.map((i) => i.id),
-        ]);
-        const orphanIds = readIds.filter((id) => !liveIds.has(id));
-        if (orphanIds.length > 0) yield* removePrunedItems(db, threadId, orphanIds);
+      if (live._tag === "Some") {
+        const liveIds = new Set<string>(
+          [...live.value.messages, ...live.value.turnItems].map((x) => x.id),
+        );
+        const orphans = readIds.filter((id) => !liveIds.has(id));
+        if (orphans.length) yield* removePruned(db, t, orphans);
       }
     }
   });
@@ -681,337 +710,168 @@ const make = Effect.gen(function* () {
   const processJob = Effect.fn("ThreadTranslation.processJob")(function* (
     db: TranslationStore,
     job: TranslationJob,
-    endpoint: TranslationEndpoint | undefined,
+    ep: Tr.TranslationEndpoint | undefined,
   ) {
-    const threadId = job.thread as ThreadId;
-    let deliveryRequest: DeliveryRequest | undefined;
+    const t = job.thread as C.ThreadId;
+    let deliveryReq: DeliveryRequest | undefined;
     if (job.request !== null) {
-      const request = decodeRequest(job.request);
-      const selection = yield* requestSelection(request);
-      if (
-        !selection ||
-        !isClaudeTranslationInstance(
-          (yield* serverSettings).providerInstances,
-          selection.instanceId,
-        )
-      ) {
-        if (db.cancel(threadId, job.id)) {
-          yield* AttachmentClaims.releaseClaimedAttachments(request.claimedPaths ?? []).pipe(
-            Effect.provide(intakeContext),
-          );
+      const req = decodeRequest(job.request);
+      const sel = yield* requestSelection(req);
+      if (!(yield* isClaudeInst(sel?.instanceId))) {
+        if (db.cancel(t, job.id)) {
+          yield* releaseClaims(job.request);
           yield* settle(job, Exit.fail(fail("Message cancelled because its provider changed.")));
-          yield* notify(threadId);
+          yield* notify(t);
         }
         return;
       }
-      if (!job.claude_scope) db.verifyUser(threadId, job.id);
-      deliveryRequest =
-        request.kind === "message" &&
-        (request.value.type === "message.dispatch" || request.value.type === "queued-run.edit")
-          ? { ...request, value: { ...request.value, modelSelection: selection } }
-          : request;
+      if (!job.claude_scope) db.verifyUser(t, job.id);
+      deliveryReq =
+        req.kind === "message" &&
+        (req.value.type === "message.dispatch" || req.value.type === "queued-run.edit")
+          ? { ...req, value: { ...req.value, modelSelection: sel! } }
+          : req;
     }
-    if (job.status === "ready" && deliveryRequest !== undefined && job.text !== null) {
+    if (job.status === "ready" && deliveryReq && job.text !== null) {
       if (!db.takeForDelivery(job)) return;
-      yield* notify(threadId);
-      const result = yield* Effect.exit(
-        deliver(deliveryRequest, job.text, job.original, job.payload),
-      );
-      if (Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)) return;
-      db.settleDelivery(job, Exit.isSuccess(result));
-      if (Exit.isSuccess(result)) {
-        db.checkpoint(threadId);
-        yield* Queue.offer(readWake, undefined);
+      yield* notify(t);
+      const res = yield* Effect.exit(deliver(deliveryReq, job.text, job.original, job.payload));
+      if (Exit.isFailure(res) && Cause.hasInterruptsOnly(res.cause)) return;
+      db.settleDelivery(job, Exit.isSuccess(res));
+      if (Exit.isSuccess(res)) {
+        db.checkpoint(t);
+        yield* wake(readWake);
       }
-      yield* settle(job, result);
-      yield* notify(threadId);
-      return;
+      yield* settle(job, res);
+      return yield* notify(t);
     }
     if (!db.setWorking(job)) return;
-    const answerContext =
-      deliveryRequest?.kind === "message" &&
-      deliveryRequest.value.type === "runtime-request.respond" &&
-      deliveryRequest.value.answers !== undefined
-        ? yield* readUserInputContext(threadId, deliveryRequest.value.requestId)
+    const ansCtx =
+      deliveryReq?.kind === "message" &&
+      deliveryReq.value.type === "runtime-request.respond" &&
+      deliveryReq.value.answers !== undefined
+        ? yield* readUserInputCtx(t, deliveryReq.value.requestId)
         : undefined;
-    const structuredJob = parseThreadTranslationPayload(job.payload);
-    const htmlRenderAttachmentPath =
-      job.role === "assistant" && structuredJob?.kind === "html_render"
+    const s = C.parseThreadTranslationPayload(job.payload);
+    const htmlPath =
+      job.role === "assistant" && s?.kind === "html_render"
         ? resolveAttachmentPathById({
             attachmentsDir: config.attachmentsDir,
-            attachmentId: structuredJob.originalAttachmentId,
+            attachmentId: s.originalAttachmentId,
           })
         : undefined;
-    const htmlRenderSource = htmlRenderAttachmentPath
-      ? yield* fileSystem
-          .readFileString(htmlRenderAttachmentPath)
-          .pipe(Effect.orElseSucceed(() => undefined))
+    const htmlSrc = htmlPath
+      ? yield* fs.readFileString(htmlPath).pipe(Effect.orElseSucceed(() => undefined))
       : undefined;
     // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- A cancellation RPC can abort a job in another fiber.
-    const controller = new AbortController();
+    const ctrl = new AbortController();
     const key = jobKey(job.thread, job.id);
-    active.set(key, controller);
-    yield* notify(threadId);
-    const result = yield* Effect.tryPromise({
-      try: async (
-        signal,
-      ): Promise<{
-        readonly text: string;
-        readonly payload?: string;
-        readonly translatedHtml?: string;
-      }> => {
-        if (endpoint === undefined) {
-          throw new TranslationRequestError({
-            message: "The translation endpoint is not configured.",
-          });
-        }
-        const abort = AbortSignal.any([signal, controller.signal]);
-        const checkpoint = db.memoryBefore(job);
-        const memory = readTranslationMemory(checkpoint);
-        if (job.role === "memory") {
-          return {
-            text: encodeJson(
-              await summarize(endpoint, memory, db.context(job, 24, checkpoint), abort),
-            ),
-          };
-        }
-        const history = db.context(job, 8);
-        const translateReadIfNeeded = (source: string) =>
-          needsReadTranslation(source)
-            ? translate(endpoint, { source, role: "assistant", history, memory }, abort)
-            : Promise.resolve(source);
-        if (job.role === "user" && structuredJob?.kind === "user_input_answers") {
-          const answerHistory =
-            answerContext?.questionSummary &&
-            history.at(-1)?.original !== answerContext.questionSummary
-              ? [
-                  ...history,
-                  { role: "assistant" as const, original: answerContext.questionSummary },
-                ]
-              : history;
-          const translateUserEntry = (source: string, opaque?: ReadonlySet<string>) =>
-            !source.trim() || opaque?.has(source)
-              ? Promise.resolve(source)
-              : translate(
-                  endpoint,
-                  { source, role: "user", history: answerHistory, memory },
-                  abort,
-                );
-          const translatedAnswers: Record<string, TranslatedUserInputAnswerValue> = {};
-          for (const [questionId, value] of Object.entries(structuredJob.original)) {
-            const opaque = answerContext?.opaqueByQuestion.get(questionId);
-            if (typeof value === "string") {
-              translatedAnswers[questionId] = await translateUserEntry(value, opaque);
-            } else {
-              const items: string[] = [];
-              for (const entry of value) items.push(await translateUserEntry(entry, opaque));
-              translatedAnswers[questionId] = items;
-            }
-          }
-          const feedbackTranslated =
-            structuredJob.feedbackOriginal === undefined
-              ? undefined
-              : await translateUserEntry(structuredJob.feedbackOriginal);
-          return {
-            text: formatUserInputAnswersSummary(translatedAnswers, feedbackTranslated),
-            payload: encodeJson({
-              kind: "user_input_answers",
-              original: structuredJob.original,
-              translated: translatedAnswers,
-              ...(structuredJob.feedbackOriginal === undefined
-                ? {}
-                : { feedbackOriginal: structuredJob.feedbackOriginal, feedbackTranslated }),
-            }),
-          };
-        }
-        if (job.role === "assistant" && structuredJob?.kind === "user_input_questions") {
-          const translatedQuestions: Record<string, TranslatedUserInputQuestion> = {};
-          for (const [questionId, question] of Object.entries(structuredJob.original)) {
-            const header = await translateReadIfNeeded(question.header);
-            const promptText = await translateReadIfNeeded(question.question);
-            const options: Array<{ readonly label: string; readonly description: string }> = [];
-            for (const option of question.options) {
-              const label = await translateReadIfNeeded(option.label);
-              const description =
-                option.description === option.label
-                  ? label
-                  : await translateReadIfNeeded(option.description);
-              options.push({ label, description });
-            }
-            translatedQuestions[questionId] = { header, question: promptText, options };
-          }
-          return {
-            text: formatUserInputQuestionsSummary(translatedQuestions),
-            payload: encodeJson({
-              kind: "user_input_questions",
-              original: structuredJob.original,
-              translated: translatedQuestions,
-            }),
-          };
-        }
-        if (job.role === "assistant" && structuredJob?.kind === "html_render") {
-          if (htmlRenderSource === undefined) {
-            throw new TranslationRequestError({
-              message: "The HTML render attachment could not be read.",
-            });
-          }
-          const translatedHtml = await translateHtml(endpoint, htmlRenderSource, abort);
-          const translatedTitle = await translateReadIfNeeded(structuredJob.originalTitle);
-          return {
-            text: translatedTitle,
-            ...(translatedHtml !== htmlRenderSource ? { translatedHtml } : {}),
-            payload: encodeJson({
-              kind: "html_render",
-              originalAttachmentId: structuredJob.originalAttachmentId,
-              originalTitle: structuredJob.originalTitle,
-              translatedTitle,
-            }),
-          };
-        }
-        if (job.id.startsWith("file:")) {
-          if (/\.svg$/i.test(job.id))
-            return { text: await translateSvg(endpoint, job.original, abort) };
-          if (/\.html?$/i.test(job.id))
-            return { text: await translateHtml(endpoint, job.original, abort) };
-          return {
-            text: await translate(
-              endpoint,
-              {
-                source: job.original,
-                role: "assistant",
-                history: [],
-                memory: readTranslationMemory(undefined),
-              },
-              abort,
-            ),
-          };
-        }
-        return {
-          text: await translate(
-            endpoint,
-            { source: job.original, role: job.role, history, memory },
-            abort,
-          ),
-        };
-      },
-      catch: (cause) =>
-        isTranslationRequestError(cause)
-          ? cause.message
-          : cause instanceof SyntaxError
-            ? "Invalid JSON in the translation response."
-            : cause instanceof DOMException && cause.name === "TimeoutError"
-              ? "The translation request timed out."
-              : "The translation request could not be completed.",
+    active.set(key, ctrl);
+    yield* notify(t);
+
+    const res = yield* Effect.tryPromise({
+      try: (sig) =>
+        runTranslationWork(db, job, ep, AbortSignal.any([sig, ctrl.signal]), s, ansCtx, htmlSrc),
+      catch: mapWorkError,
     }).pipe(Effect.result, Effect.ensuring(Effect.sync(() => active.delete(key))));
 
-    let finishedText = result._tag === "Success" ? result.success.text : null;
-    let finishedPayload = result._tag === "Success" ? result.success.payload : undefined;
-    if (
-      result._tag === "Success" &&
-      result.success.translatedHtml !== undefined &&
-      structuredJob?.kind === "html_render"
-    ) {
-      const translatedAttachmentId = createAttachmentId(threadId, "html");
-      const targetPath =
-        translatedAttachmentId === null
-          ? null
-          : resolveAttachmentRelativePath({
-              attachmentsDir: config.attachmentsDir,
-              relativePath: `${translatedAttachmentId}.html`,
-            });
-      const written =
-        translatedAttachmentId !== null && targetPath !== null
-          ? yield* fileSystem.writeFileString(targetPath, result.success.translatedHtml).pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
-            )
-          : false;
-      if (written && translatedAttachmentId !== null) {
-        finishedPayload = encodeJson({
+    let [fText, fPayload] =
+      res._tag === "Success"
+        ? [res.success.text as string | null, res.success.payload]
+        : [null, undefined];
+    if (res._tag === "Success" && s?.kind === "html_render") {
+      let trId: string | undefined;
+      if (res.success.translatedHtml !== undefined) {
+        const id = createAttachmentId(t, "html");
+        const target =
+          id &&
+          resolveAttachmentRelativePath({
+            attachmentsDir: config.attachmentsDir,
+            relativePath: `${id}.html`,
+          });
+        if (
+          id &&
+          target &&
+          (yield* fs.writeFileString(target, res.success.translatedHtml).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ))
+        )
+          trId = id;
+        else [fText, fPayload] = [null, undefined];
+      }
+      if (fText !== null)
+        fPayload = toJson({
           kind: "html_render",
-          originalAttachmentId: structuredJob.originalAttachmentId,
-          originalTitle: structuredJob.originalTitle,
-          translatedAttachmentId,
-          translatedTitle: result.success.text,
+          originalAttachmentId: s.originalAttachmentId,
+          originalTitle: s.originalTitle,
+          ...(trId ? { translatedAttachmentId: trId } : {}),
+          translatedTitle: res.success.text,
         });
-      } else {
-        finishedText = null;
-        finishedPayload = undefined;
-      }
     }
-    const now = (yield* DateTime.now).epochMilliseconds;
-    if (db.finish(job, finishedText, now, finishedPayload)) {
+    if (db.finish(job, fText, yield* nowMs, fPayload)) {
       if (
-        finishedText !== null &&
+        fText !== null &&
         job.role === "assistant" &&
-        (finishedText !== job.original || finishedPayload !== undefined)
-      ) {
-        yield* PubSub.publish(remoteChanges, threadId);
-      }
-      if (result._tag === "Failure" && job.attempts === 0) {
+        (fText !== job.original || fPayload !== undefined)
+      )
+        yield* PubSub.publish(remoteChanges, t);
+      if (res._tag === "Failure" && job.attempts === 0)
         yield* Effect.logWarning("Translation failed and will retry.", {
-          threadId,
+          threadId: t,
           entryId: job.id,
           role: job.role,
-          reason: result.failure,
+          reason: res.failure,
         });
-      }
-      yield* notify(threadId);
+      yield* notify(t);
     }
   });
 
-  const work = (outbound: boolean, wake: Queue.Queue<void>) =>
+  const work = (outbound: boolean, q: Queue.Queue<void>) =>
     Effect.forever(
       Effect.gen(function* () {
-        const current = yield* open();
-        const now = (yield* DateTime.now).epochMilliseconds;
-        const job = current.store.next(outbound);
-        if (job === undefined) {
-          yield* Queue.take(wake);
-        } else if (job.retry_at > now) {
-          yield* Queue.take(wake).pipe(
+        const [cur, now] = [yield* open(), yield* nowMs];
+        const job = cur.store.next(outbound);
+        if (!job) yield* Queue.take(q);
+        else if (job.retry_at > now)
+          yield* Queue.take(q).pipe(
             Effect.timeoutOrElse({ duration: job.retry_at - now, orElse: () => Effect.void }),
           );
-        } else {
-          yield* processJob(current.store, job, current.endpoint);
-        }
+        else yield* processJob(cur.store, job, cur.endpoint);
       }).pipe(Effect.catch(() => Effect.sleep("1 second"))),
     );
 
-  yield* forkParked(
-    threads.streamDomainEvents.pipe(
-      Stream.runForEach((event) => {
-        if (!store) return Effect.void;
-        if (event.type === "thread.deleted") return removeHistory(store, event.threadId);
-        if (event.type === "run.updated" && event.payload.status === "rolled_back") {
-          return removeHistory(store, event.threadId, [event.payload.id]);
-        }
-        return Effect.void;
-      }),
-      Effect.tapError((cause) =>
-        Effect.logWarning("Translation history subscription failed", { cause }),
-      ),
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- Background event watcher stays alive for the server lifetime.
-      Effect.retry({ schedule: Schedule.spaced("1 second") }),
-    ),
-  );
-  const retention = yield* Effect.serviceOption(ThreadRetentionService.ThreadRetentionService);
-  if (Option.isSome(retention)) {
-    yield* forkParked(
-      retention.value.streamPrunedItems.pipe(
-        Stream.runForEach((event) =>
-          !store || event.itemIds.length === 0
-            ? Effect.void
-            : removePrunedItems(store, event.threadId, event.itemIds),
-        ),
-        Effect.tapError((cause) =>
-          Effect.logWarning("Translation pruned-item subscription failed", { cause }),
-        ),
-        // oxlint-disable-next-line t3code/no-unbounded-retry -- Background retention watcher stays alive for the server lifetime.
+  const watch = <A, E, E2>(
+    s: Stream.Stream<A, E>,
+    label: string,
+    fn: (e: A) => Effect.Effect<void, E2>,
+  ) =>
+    forkParked(
+      s.pipe(
+        Stream.runForEach(fn),
+        Effect.tapError((cause) => Effect.logWarning(label, { cause })),
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- Background watcher stays alive for the server lifetime.
         Effect.retry({ schedule: Schedule.spaced("1 second") }),
       ),
     );
-  }
+
+  yield* watch(threads.streamDomainEvents, "Translation history subscription failed", (ev) =>
+    !store
+      ? Effect.void
+      : ev.type === "thread.deleted"
+        ? removeHistory(store, ev.threadId)
+        : ev.type === "run.updated" && ev.payload.status === "rolled_back"
+          ? removeHistory(store, ev.threadId, [ev.payload.id])
+          : Effect.void,
+  );
+  const retention = yield* Effect.serviceOption(ThreadRetentionService);
+  if (Option.isSome(retention))
+    yield* watch(
+      retention.value.streamPrunedItems,
+      "Translation pruned-item subscription failed",
+      (ev) =>
+        !store || !ev.itemIds.length ? Effect.void : removePruned(store, ev.threadId, ev.itemIds),
+    );
   yield* forkParked(
     reconcileHistory().pipe(
       // oxlint-disable-next-line t3code/no-unbounded-retry -- Background history reconciliation retries until SQLite/state is ready.
@@ -1022,519 +882,327 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const prepare = Effect.fn("ThreadTranslation.prepare")(
-    function* (request: DeliveryRequest) {
-      const threadId = request.value.threadId;
-      if (threadId === undefined) return request;
+  const prepare = Effect.fnUntraced(
+    function* (req: DeliveryRequest) {
+      const threadId = req.value.threadId;
+      if (threadId === undefined) return req;
+      const claimOne = (attachments: Atts) =>
+        AttachmentClaims.claimPendingAttachments({ threadId, attachments }).pipe(provideIntake);
       if (
-        request.kind === "message" &&
-        request.value.type === "runtime-request.respond" &&
-        request.value.attachmentsByQuestionId !== undefined
+        req.kind === "message" &&
+        req.value.type === "runtime-request.respond" &&
+        req.value.attachmentsByQuestionId
       ) {
-        const incomingByQuestionId = request.value.attachmentsByQuestionId;
-        yield* AttachmentClaims.validateAttachmentLimits(
-          Object.values(incomingByQuestionId).flat(),
-        );
+        const inc = req.value.attachmentsByQuestionId;
+        yield* AttachmentClaims.validateAttachmentLimits(Object.values(inc).flat());
         const claimedPaths: string[] = [];
-        const attachmentsByQuestionId = yield* Effect.gen(function* () {
-          const claimedMap: UserInputAttachments = {};
-          for (const [questionId, attachments] of Object.entries(incomingByQuestionId)) {
-            const claimed = yield* AttachmentClaims.claimPendingAttachments({
-              threadId,
-              attachments,
-            }).pipe(Effect.provide(intakeContext));
-            claimedPaths.push(...claimed.claimedPaths);
-            Object.defineProperty(claimedMap, questionId, {
-              value: claimed.attachments,
-              enumerable: true,
-            });
-          }
-          return claimedMap;
-        }).pipe(
-          Effect.onError(() =>
-            AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(
-              Effect.provide(intakeContext),
+        const claimedMap: Record<string, unknown> = {};
+        yield* Effect.forEach(Object.entries(inc), ([qId, atts]) =>
+          claimOne(atts).pipe(
+            Effect.tap((c) =>
+              Effect.sync(() => {
+                claimedPaths.push(...c.claimedPaths);
+                claimedMap[qId] = c.attachments;
+              }),
             ),
+          ),
+        ).pipe(
+          Effect.onError(() =>
+            AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(provideIntake),
           ),
         );
         return {
-          ...request,
-          ...(claimedPaths.length === 0 ? {} : { claimedPaths }),
-          value: { ...request.value, attachmentsByQuestionId },
+          ...req,
+          ...(claimedPaths.length ? { claimedPaths } : {}),
+          value: { ...req.value, attachmentsByQuestionId: claimedMap as C.UserInputAttachments },
         };
       }
-      const claimParts = Effect.fn("ThreadTranslation.claimParts")(function* (
-        attachments: Parameters<typeof AttachmentClaims.claimPendingAttachments>[0]["attachments"],
-        rawContext: Parameters<typeof remapComposerContextAttachments>[0],
-      ) {
-        const claimed = yield* AttachmentClaims.claimPendingAttachments({
-          threadId,
-          attachments,
-        }).pipe(Effect.provide(intakeContext));
-        const context = remapComposerContextAttachments(
-          rawContext,
-          attachments,
-          claimed.attachments,
-        );
-        return {
-          claims: claimed.claimedPaths.length === 0 ? {} : { claimedPaths: claimed.claimedPaths },
-          patch: {
-            attachments: claimed.attachments,
-            ...(context === undefined ? {} : { context }),
-          },
-        };
-      });
-      if (request.kind === "launch") {
-        const initial = request.value.initialMessage;
-        if (initial?.attachments === undefined) return request;
-        const { claims, patch } = yield* claimParts(initial.attachments, initial.context);
-        return {
-          ...request,
-          ...claims,
-          value: { ...request.value, initialMessage: { ...initial, ...patch } },
-        };
-      }
-      if (request.value.type === "thread.create") {
-        const initial = request.value.initialMessage;
-        if (initial?.attachments === undefined) return request;
-        const { claims, patch } = yield* claimParts(initial.attachments, initial.context);
-        return {
-          ...request,
-          ...claims,
-          value: { ...request.value, initialMessage: { ...initial, ...patch } },
-        };
-      }
-      if (
-        (request.value.type !== "message.dispatch" && request.value.type !== "queued-run.edit") ||
-        request.value.attachments === undefined
-      ) {
-        return request;
-      }
-      const { claims, patch } = yield* claimParts(request.value.attachments, request.value.context);
-      return { ...request, ...claims, value: { ...request.value, ...patch } };
+      const target =
+        req.kind === "launch" || req.value.type === "thread.create"
+          ? "initialMessage" in req.value
+            ? req.value.initialMessage
+            : undefined
+          : req.value.type === "message.dispatch" || req.value.type === "queued-run.edit"
+            ? req.value
+            : undefined;
+      if (!target?.attachments) return req;
+      const c = yield* claimOne(target.attachments);
+      const context = remapComposerContextAttachments(
+        target.context,
+        target.attachments,
+        c.attachments,
+      );
+      const patch = { attachments: c.attachments, ...(context === undefined ? {} : { context }) };
+      const claims = c.claimedPaths.length ? { claimedPaths: c.claimedPaths } : {};
+      return (
+        target === req.value
+          ? { ...req, ...claims, value: { ...req.value, ...patch } }
+          : { ...req, ...claims, value: { ...req.value, initialMessage: { ...target, ...patch } } }
+      ) as DeliveryRequest;
     },
-    Effect.mapError((error) => fail(error.message)),
+    Effect.mapError((e) => fail(e.message)),
   );
 
-  const indexClaudeSources = Effect.fn("ThreadTranslation.indexClaudeSources")(function* (
+  const indexClaudeSources = Effect.fnUntraced(function* (
     db: TranslationStore,
-    threadId: ThreadId,
-    messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
-    items: ReadonlyArray<OrchestrationV2TurnItem>,
-    shouldTranslate: boolean,
+    t: C.ThreadId,
+    messages: ReadonlyArray<C.OrchestrationV2ConversationMessage>,
+    items: ReadonlyArray<C.OrchestrationV2TurnItem>,
+    tr: boolean,
   ) {
-    const translatableItems = items.filter(isTranslatableTurnItem);
+    const trItems = items.filter(isTranslatableItem);
     const runIds = [
-      ...new Set([...messages, ...translatableItems].flatMap((s) => (s.runId ? [s.runId] : []))),
+      ...new Set([...messages, ...trItems].flatMap((s) => (s.runId ? [s.runId] : []))),
     ];
-    if (runIds.length === 0) return;
+    if (!runIds.length) return;
     const { providerInstances } = yield* serverSettings;
-    const records = yield* threads
-      .getThreadRecords(threadId, ["runs"], { runIds })
-      .pipe(Effect.mapError(() => fail("Could not read the message providers.")));
-    if (records.thread.deletedAt != null) return;
+    const rec = yield* threads
+      .getThreadRecords(t, ["runs"], { runIds })
+      .pipe(mapFail("Could not read the message providers."));
+    if (rec.thread.deletedAt != null) return;
     const claudeRuns = new Set(
-      records.runs
-        .filter(
-          (r) =>
-            r.status !== "rolled_back" &&
-            r.rolloverKind === undefined &&
-            isClaudeTranslationInstance(providerInstances, r.providerInstanceId),
-        )
-        .map((r) => r.id),
+      rec.runs.flatMap((r) =>
+        r.status !== "rolled_back" &&
+        r.rolloverKind === undefined &&
+        C.isClaudeTranslationInstance(providerInstances, r.providerInstanceId)
+          ? [r.id]
+          : [],
+      ),
     );
-    for (const message of messages) {
-      if (!message.runId || !claudeRuns.has(message.runId) || message.rolloverKind !== undefined)
-        continue;
-      if (message.role === "user") db.verifyUser(threadId, message.id);
-      else observeAssistant(db, threadId, message, shouldTranslate);
+    for (const m of messages) {
+      if (!m.runId || !claudeRuns.has(m.runId) || m.rolloverKind !== undefined) continue;
+      if (m.role === "user") db.verifyUser(t, m.id);
+      else if (m.role === "assistant" && !m.streaming && !m.notification && m.text.trim())
+        db.observe(
+          t,
+          m.id,
+          m.text,
+          m.createdAt.epochMilliseconds,
+          tr && Tr.needsReadTranslation(m.text),
+        );
     }
-    for (const item of translatableItems) {
-      if (item.runId && claudeRuns.has(item.runId))
-        observeTurnItem(db, threadId, item, shouldTranslate);
-    }
+    for (const item of trItems)
+      if (item.runId && claudeRuns.has(item.runId)) observeTurnItem(db, t, item, tr);
   });
 
-  const seedRecentContext = Effect.fn("ThreadTranslation.seedRecentContext")(function* (
-    db: TranslationStore,
-    threadId: ThreadId,
-  ) {
-    const snapshot = yield* threads
-      .getThreadSnapshotWindow(threadId, { rowLimit: 36 })
-      .pipe(Effect.option);
-    if (
-      snapshot._tag === "None" ||
-      snapshot.value.projection.thread.lineage.relationshipToParent === "subagent"
-    ) {
-      return;
-    }
-    yield* indexClaudeSources(
-      db,
-      threadId,
-      snapshot.value.projection.messages,
-      snapshot.value.projection.turnItems,
-      false,
-    );
-  });
-
-  const admit = Effect.fn("ThreadTranslation.admit")(function* (request: DeliveryRequest) {
-    const { threadId, commandId } = request.value;
-    const selection = yield* requestSelection(request);
-    if (
-      !selection ||
-      !isClaudeTranslationInstance((yield* serverSettings).providerInstances, selection.instanceId)
-    ) {
-      return;
-    }
-
-    let messageId: MessageId | undefined;
-    let source = "";
-    let expectedHash: string | undefined;
-    let initialPayload: string | null = null;
-    let shouldTranslate = false;
-
-    if (request.kind === "launch") {
-      if (!request.value.initialMessage) return;
-      messageId = request.value.initialMessage.messageId;
-      source = request.value.initialMessage.text;
-      shouldTranslate = source.trim().length > 0;
-    } else if (request.value.type === "thread.create") {
-      if (!request.value.initialMessage) return;
-      messageId = request.value.initialMessage.messageId;
-      source = request.value.initialMessage.text;
-      shouldTranslate = source.trim().length > 0;
-    } else if (request.value.type === "queued-run.edit") {
-      messageId = MessageId.make(`edit:${request.value.commandId}`);
-      source = request.value.text;
-      shouldTranslate = source.trim().length > 0;
-    } else if (request.value.type === "thread.metadata.update") {
-      if (!request.value.continuation) return;
-      messageId = request.value.continuation.messageId;
-      source = request.value.continuation.text;
-      shouldTranslate = source.trim().length > 0;
-    } else if (request.value.type === "runtime-request.respond") {
-      const hasFeedback = Boolean(request.value.feedback?.trim());
-      if (request.value.answers !== undefined) {
-        const normalized = normalizeUserInputAnswers(request.value.answers);
-        if (normalized === undefined) return;
-        const { opaqueByQuestion } = yield* readUserInputContext(
-          request.value.threadId,
-          request.value.requestId,
-        );
-        messageId = runtimeRequestAnswerTranslationId(request.value.requestId);
-        source = formatUserInputAnswersSummary(normalized, request.value.feedback);
-        expectedHash = sourceHash(
-          encodeJson({
-            answers: normalized,
-            ...(request.value.feedback === undefined ? {} : { feedback: request.value.feedback }),
-          }),
-        );
-        shouldTranslate =
-          hasTranslatableUserInputAnswers(normalized, opaqueByQuestion) || hasFeedback;
-        initialPayload = encodeJson({
-          kind: "user_input_answers",
-          original: normalized,
-          ...(shouldTranslate ? {} : { translated: normalized }),
-          ...(request.value.feedback === undefined
-            ? {}
-            : {
-                feedbackOriginal: request.value.feedback,
-                ...(shouldTranslate ? {} : { feedbackTranslated: request.value.feedback }),
-              }),
-        });
-      } else if (hasFeedback) {
-        messageId = approvalFeedbackTranslationId(request.value.requestId);
-        source = request.value.feedback!;
-        shouldTranslate = true;
-      } else {
-        return;
-      }
-    } else {
-      messageId = request.value.messageId;
-      source = request.value.text;
-      shouldTranslate = source.trim().length > 0;
-    }
-
-    if (messageId === undefined || threadId === undefined) {
+  const admit = Effect.fnUntraced(function* (req: DeliveryRequest) {
+    const { threadId: t, commandId: cmdId } = req.value;
+    if (!(yield* isClaudeInst((yield* requestSelection(req))?.instanceId))) return;
+    const opaque =
+      req.kind === "message" &&
+      req.value.type === "runtime-request.respond" &&
+      req.value.answers !== undefined
+        ? (yield* readUserInputCtx(req.value.threadId, req.value.requestId)).opaque
+        : undefined;
+    const target = outboundTarget(req, opaque);
+    if (!target) return;
+    const mId = target.messageId;
+    if (mId === undefined || t === undefined)
       return yield* fail("A manual send requires a thread ID and message ID.");
-    }
+
     const { store: db } = yield* open();
-    const prior = db.byCommand(commandId);
+    const prior = db.byCommand(cmdId);
     if (
-      request.kind === "message" &&
-      request.value.type === "message.dispatch" &&
-      request.value.guestMessageId !== undefined
+      req.kind === "message" &&
+      req.value.type === "message.dispatch" &&
+      req.value.guestMessageId !== undefined
     ) {
-      const guestId = request.value.guestMessageId;
-      const previous = prior?.request ? decodeRequest(prior.request) : undefined;
+      const gId = req.value.guestMessageId;
+      const prev = prior?.request ? decodeRequest(prior.request) : undefined;
       if (
-        previous?.kind === "message" &&
-        previous.value.type === "message.dispatch" &&
-        previous.value.guestMessageId === guestId
+        prev?.kind === "message" &&
+        prev.value.type === "message.dispatch" &&
+        prev.value.guestMessageId === gId
       ) {
-        source = prior!.original;
+        target.source = prior!.original;
       } else {
         const { projection } = yield* threads
-          .getThreadSnapshotWindow(threadId, { rowLimit: 1 })
-          .pipe(Effect.mapError(() => fail("Could not read the guest message.")));
+          .getThreadSnapshotWindow(t, { rowLimit: 1 })
+          .pipe(mapFail("Could not read the guest message."));
         const guest = projection.thread.guestShare?.messages.find(
-          (m) => m.id === guestId && m.status === "pending",
+          (m) => m.id === gId && m.status === "pending",
         );
         if (!guest || prior) return yield* fail("This guest message is no longer pending.");
-        source = guest.text;
+        target.source = guest.text;
       }
-      shouldTranslate = source.trim().length > 0;
+      target.shouldTranslate = target.source.trim().length > 0;
     }
-    const hash = expectedHash ?? sourceHash(source);
-    if (
-      prior !== undefined &&
-      (prior.hash !== hash || prior.thread !== threadId || prior.id !== messageId)
-    ) {
+    const { source: src, shouldTranslate: tr, initialPayload: pay } = target;
+    const hash = target.expectedHash ?? Tr.sourceHash(src);
+    if (prior && (prior.hash !== hash || prior.thread !== t || prior.id !== mId))
       return yield* fail("This translation command was already used for a different message.");
-    }
     if (prior?.status === "cancelled") return yield* fail("Message cancelled.");
     if (prior?.delivery === "rejected")
       return yield* fail("T3 could not accept the translated message.");
     if (prior?.delivery === "sent" && prior.request !== null && prior.text !== null)
       return { replay: prior } as const;
-    const existing = waiting.get(commandId);
-    if (existing !== undefined) return { deferred: existing } as const;
-    if (prior === undefined) {
-      if (db.get(threadId, messageId)?.delivery === "pending") {
+    const existing = waiting.get(cmdId);
+    if (existing) return { deferred: existing } as const;
+    if (!prior) {
+      if (db.get(t, mId)?.delivery === "pending")
         return yield* fail("This message already has a pending translation.");
-      }
       const edit =
-        request.kind === "message" && request.value.type === "queued-run.edit"
-          ? request.value
-          : undefined;
+        req.kind === "message" && req.value.type === "queued-run.edit" ? req.value : undefined;
       const targetId =
-        edit === undefined
-          ? undefined
-          : (yield* threads
-              .getThreadRecords(threadId, ["runs"], { runIds: [edit.runId] })
-              .pipe(Effect.mapError(() => fail("Could not read the queued message.")))).runs.find(
-              (r) => r.id === edit.runId && r.status === "queued",
-            )?.userMessageId;
-      if (edit !== undefined && targetId === undefined)
-        return yield* fail("This message is no longer queued.");
-      const prepared = yield* prepare({
-        ...request,
-        ...(targetId === undefined ? {} : { targetId }),
-      });
-      if (shouldTranslate) yield* seedRecentContext(db, threadId);
-      const job = db.enqueue({
-        thread: threadId,
-        id: messageId,
-        source,
-        hash,
-        payload: initialPayload,
-        command: commandId,
-        request: encodeRequest(prepared),
-        translate: shouldTranslate,
-        at: (yield* DateTime.now).epochMilliseconds,
-      });
-      if (job.command !== commandId) return yield* fail("This message already has a translation.");
+        edit &&
+        (yield* threads
+          .getThreadRecords(t, ["runs"], { runIds: [edit.runId] })
+          .pipe(mapFail("Could not read the queued message."))).runs.find(
+          (r) => r.id === edit.runId && r.status === "queued",
+        )?.userMessageId;
+      if (edit && targetId === undefined) return yield* fail("This message is no longer queued.");
+      const prepared = yield* prepare({ ...req, ...(targetId === undefined ? {} : { targetId }) });
+      if (tr) {
+        const snap = yield* threads
+          .getThreadSnapshotWindow(t, { rowLimit: 36 })
+          .pipe(Effect.option);
+        if (
+          snap._tag === "Some" &&
+          snap.value.projection.thread.lineage.relationshipToParent !== "subagent"
+        )
+          yield* indexClaudeSources(
+            db,
+            t,
+            snap.value.projection.messages,
+            snap.value.projection.turnItems,
+            false,
+          );
+      }
+      if (
+        db.enqueue(t, mId, src, cmdId, encodeRequest(prepared), tr, yield* nowMs, hash, pay)
+          .command !== cmdId
+      )
+        return yield* fail("This message already has a translation.");
     }
-    const deferred = yield* Deferred.make<DeliveryResult, ThreadTranslationError>();
-    waiting.set(commandId, deferred);
-    yield* notify(threadId);
-    yield* Queue.offer(outboundWake, undefined);
+    const deferred = yield* Deferred.make<DeliveryResult, C.ThreadTranslationError>();
+    waiting.set(cmdId, deferred);
+    yield* notify(t);
+    yield* wake(outboundWake);
     return { deferred } as const;
   });
 
-  const submit = Effect.fn("ThreadTranslation.submit")(function* (request: DeliveryRequest) {
-    const admitted = yield* admission.withPermits(1)(admit(request));
-    if (admitted === undefined) return;
-    if ("replay" in admitted) {
-      return yield* deliver(
-        decodeRequest(admitted.replay.request!),
-        admitted.replay.text!,
-        admitted.replay.original,
-        admitted.replay.payload,
-      );
-    }
-    return yield* Deferred.await(admitted.deferred);
-  });
-
-  const readSource = Effect.fn("ThreadTranslation.readSource")(function* (
-    db: TranslationStore,
-    input: ThreadTranslationObserveInput,
-  ) {
-    const messages = yield* threads
-      .getMessagesById(input.threadId, input.messageIds)
-      .pipe(Effect.option);
-    const items: OrchestrationV2TurnItem[] = [];
-    for (const itemId of input.itemIds) {
-      const result = yield* threads
-        .getTurnItem({ threadId: input.threadId, itemId })
-        .pipe(Effect.option);
-      if (result._tag === "Some" && result.value.item !== null) items.push(result.value.item);
-    }
-    yield* indexClaudeSources(
-      db,
-      input.threadId,
-      messages._tag === "Some" ? [...messages.value.values()] : [],
-      items,
-      true,
-    );
-    db.checkpoint(input.threadId);
-    yield* notify(input.threadId);
-    yield* Queue.offer(readWake, undefined);
+  const submit = Effect.fnUntraced(function* (req: DeliveryRequest) {
+    const res = yield* admission.withPermits(1)(admit(req));
+    if (!res) return;
+    return "replay" in res
+      ? yield* deliver(
+          decodeRequest(res.replay.request!),
+          res.replay.text!,
+          res.replay.original,
+          res.replay.payload,
+        )
+      : yield* Deferred.await(res.deferred);
   });
 
   const isClaudeThread = Effect.fn("ThreadTranslation.isClaudeThread")(
-    function* (threadId: ThreadId) {
-      const shell = yield* threadShell(threadId);
-      return (
-        shell !== null &&
-        shell.lineage.relationshipToParent !== "subagent" &&
-        isClaudeTranslationInstance(
-          (yield* serverSettings).providerInstances,
-          shell.modelSelection.instanceId,
-        )
-      );
+    function* (t: C.ThreadId) {
+      return isClaudeShell(yield* threadShell(t), (yield* serverSettings).providerInstances);
     },
     Effect.orElseSucceed(() => false),
   );
 
-  const observe = (input: ThreadTranslationObserveInput, canOperate: boolean) =>
+  const observe = (input: C.ThreadTranslationObserveInput, canOperate: boolean) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const { store: db } = yield* open();
-        const ids = [...input.messageIds, ...input.itemIds];
-        const subscription = yield* PubSub.subscribe(changes);
+        const [{ store: db }, sub] = [yield* open(), yield* PubSub.subscribe(changes)];
+        const [t, ids] = [input.threadId, [...input.messageIds, ...input.itemIds]];
         let indexed = false;
         const snapshot = Effect.gen(function* () {
-          const currentSettings = yield* serverSettings;
-          if (ids.length > 0 && ids.every((id) => id.startsWith("file:"))) {
-            const available = currentSettings.translation !== undefined;
-            return { available, enabled: available, entries: db.entries(input.threadId, ids) };
+          const cur = yield* serverSettings;
+          if (ids.length && ids.every((id) => id.startsWith("file:"))) {
+            const avail = cur.translation !== undefined;
+            return { available: avail, enabled: avail, entries: db.entries(t, ids) };
           }
-          const shell = yield* threadShell(input.threadId);
-          const claude =
-            shell !== null &&
-            shell.lineage.relationshipToParent !== "subagent" &&
-            isClaudeTranslationInstance(
-              currentSettings.providerInstances,
-              shell.modelSelection.instanceId,
-            );
-          const available = claude && currentSettings.translation !== undefined;
-          if (!claude && (ids.length > 0 || !db.hasPending(input.threadId))) {
+          const claude = isClaudeShell(yield* threadShell(t), cur.providerInstances);
+          const available = claude && cur.translation !== undefined;
+          if (!claude && (ids.length || !db.hasPending(t)))
             return { available: false, enabled: false, entries: [] };
-          }
-          const enabled = available && db.enabled(input.threadId);
-          if (canOperate && enabled && !indexed && ids.length > 0) {
+          const enabled = available && db.enabled(t);
+          if (canOperate && enabled && !indexed && ids.length) {
             indexed = true;
-            yield* readSource(db, input);
-          } else if (!enabled) {
-            indexed = false;
-          }
-          return { available, enabled, entries: db.entries(input.threadId, ids) };
+            const msgs = yield* threads.getMessagesById(t, input.messageIds).pipe(Effect.option);
+            const items = (yield* Effect.forEach(input.itemIds, (itemId) =>
+              threads.getTurnItem({ threadId: t, itemId }).pipe(Effect.option),
+            )).flatMap((r) => (r._tag === "Some" && r.value.item ? [r.value.item] : []));
+            yield* indexClaudeSources(
+              db,
+              t,
+              msgs._tag === "Some" ? [...msgs.value.values()] : [],
+              items,
+              true,
+            );
+            db.checkpoint(t);
+            yield* notify(t);
+            yield* wake(readWake);
+          } else if (!enabled) indexed = false;
+          return { available, enabled, entries: db.entries(t, ids) };
         });
         return Stream.concat(
           Stream.fromEffect(snapshot),
-          Stream.fromSubscription(subscription).pipe(
-            Stream.filter((threadId) => threadId === input.threadId),
+          Stream.fromSubscription(sub).pipe(
+            Stream.filter((id) => id === t),
             Stream.mapEffect(() => snapshot),
           ),
-        ).pipe(
-          Stream.changesWith(
-            (a, b) =>
-              a.available === b.available &&
-              a.enabled === b.enabled &&
-              a.entries.length === b.entries.length &&
-              a.entries.every(
-                (entry, i) =>
-                  entry.id === b.entries[i]?.id &&
-                  entry.revision === b.entries[i]?.revision &&
-                  entry.text === b.entries[i]?.text &&
-                  entry.original === b.entries[i]?.original &&
-                  entry.payload === b.entries[i]?.payload,
-              ),
-          ),
-        );
+        ).pipe(Stream.changesWith(sameState));
       }),
     );
 
   const control = Effect.fn("ThreadTranslation.control")(function* ({
-    threadId,
-    action,
-  }: ThreadTranslationControl) {
+    threadId: t,
+    action: a,
+  }: C.ThreadTranslationControl) {
     const { store: db, endpoint } = yield* open();
-    if (
-      action.type !== "cancel" &&
-      action.type !== "translateFile" &&
-      action.type !== "removeFile"
-    ) {
-      const shell = yield* threadShell(threadId);
-      if (
-        !shell ||
-        !isClaudeTranslationInstance(
-          (yield* serverSettings).providerInstances,
-          shell.modelSelection.instanceId,
-        )
-      ) {
+    if (!["cancel", "translateFile", "removeFile"].includes(a.type)) {
+      const sh = yield* threadShell(t);
+      if (!sh || !(yield* isClaudeInst(sh.modelSelection.instanceId)))
         return yield* fail("Conversation translation is available only for Claude Code.");
-      }
     }
-    if (action.type === "setEnabled") {
-      if (!endpoint) return yield* fail("The translation endpoint is not configured.");
-      db.setEnabled(threadId, action.enabled);
-      yield* PubSub.publish(remoteChanges, threadId);
-      yield* Queue.offer(readWake, undefined);
-    } else if (action.type === "translateFile") {
-      if (!endpoint) return yield* fail("The translation endpoint is not configured.");
-      const id = fileTranslationId(action.path);
-      db.observe({
-        thread: threadId,
-        id,
-        role: "assistant",
-        original: action.content,
-        at: (yield* DateTime.now).epochMilliseconds,
-        translate: true,
-      });
-      if (db.get(threadId, id)?.status === "failed") db.retry(threadId, id);
-      yield* Queue.offer(readWake, undefined);
-    } else if (action.type === "removeFile") {
-      const id = fileTranslationId(action.path);
-      active.get(jobKey(threadId, id))?.abort();
-      db.removeItems(threadId, [id]);
-    } else if (action.type === "cancel") {
-      const job = db.get(threadId, action.messageId);
-      if (!job || !db.cancel(threadId, action.messageId)) {
+    if ((a.type === "setEnabled" || a.type === "translateFile") && !endpoint)
+      return yield* fail("The translation endpoint is not configured.");
+    if (a.type === "setEnabled") {
+      db.setEnabled(t, a.enabled);
+      yield* PubSub.publish(remoteChanges, t);
+      yield* wake(readWake);
+    } else if (a.type === "translateFile") {
+      const id = C.fileTranslationId(a.path);
+      db.observe(t, id, a.content, yield* nowMs, true);
+      if (db.get(t, id)?.status === "failed") db.retry(t, id);
+      yield* wake(readWake);
+    } else if (a.type === "removeFile") {
+      const id = C.fileTranslationId(a.path);
+      active.get(jobKey(t, id))?.abort();
+      db.removeItems(t, [id]);
+    } else if (a.type === "cancel") {
+      const job = db.get(t, a.messageId);
+      if (!job || !db.cancel(t, a.messageId))
         return yield* fail("This message is no longer waiting for translation.");
-      }
-      active.get(jobKey(threadId, action.messageId))?.abort();
-      if (job.request !== null) {
-        yield* AttachmentClaims.releaseClaimedAttachments(
-          decodeRequest(job.request).claimedPaths ?? [],
-        ).pipe(Effect.provide(intakeContext));
-      }
+      active.get(jobKey(t, a.messageId))?.abort();
+      yield* releaseClaims(job.request);
       yield* settle(job, Exit.fail(fail("Message cancelled.")));
-      yield* Queue.offer(outboundWake, undefined);
+      yield* wake(outboundWake);
     } else {
-      db.retry(threadId, action.id);
-      yield* Queue.offer(readWake, undefined);
+      db.retry(t, a.id);
+      yield* wake(readWake);
     }
-    yield* notify(threadId);
+    yield* notify(t);
   });
 
   const remote = remoteView(
     Effect.fnUntraced(
-      function* (threadId, messages, items, canOperate) {
-        if (!(yield* isClaudeThread(threadId))) return [];
+      function* (t, messages, items, canOperate) {
+        if (!(yield* isClaudeThread(t))) return [];
         const { store: db, endpoint } = yield* open();
-        if (!endpoint || !db.enabled(threadId)) return [];
-        const visibleMessages = messages.filter((m) => m.rolloverKind === undefined);
-        const ids = new Set<string>(visibleMessages.map((m) => m.id));
-        const translatableItems: OrchestrationV2TurnItem[] = [];
-        const missing = new Set<MessageId>();
+        if (!endpoint || !db.enabled(t)) return [];
+        const visible = messages.filter((m) => m.rolloverKind === undefined);
+        const ids = new Set<string>(visible.map((m) => m.id));
+        const trItems: C.OrchestrationV2TurnItem[] = [];
+        const missing = new Set<C.MessageId>();
         for (const item of items) {
-          if (item.threadId !== threadId) continue;
-          if (isTranslatableTurnItem(item)) {
-            translatableItems.push(item);
+          if (item.threadId !== t) continue;
+          if (isTranslatableItem(item)) {
+            trItems.push(item);
             if (item.type === "user_input_request")
-              ids.add(runtimeRequestAnswerTranslationId(item.requestId));
+              ids.add(C.runtimeRequestAnswerTranslationId(item.requestId));
           } else if (
             item.type === "assistant_message" ||
             (item.type === "user_message" && item.rolloverKind === undefined)
@@ -1545,92 +1213,82 @@ const make = Effect.gen(function* () {
         }
         if (canOperate) {
           const extra = missing.size
-            ? [...(yield* threads.getMessagesById(threadId, [...missing])).values()]
+            ? [...(yield* threads.getMessagesById(t, [...missing])).values()]
             : [];
-          yield* indexClaudeSources(
-            db,
-            threadId,
-            [...visibleMessages, ...extra],
-            translatableItems,
-            true,
-          );
-          yield* Queue.offer(readWake, undefined);
+          yield* indexClaudeSources(db, t, [...visible, ...extra], trItems, true);
+          yield* wake(readWake);
         }
-        const keys = [...ids, ...translatableItems.map((i) => i.id)];
-        return keys.length ? db.entries(threadId, keys) : [];
+        const keys = [...ids, ...trItems.map((i) => i.id)];
+        return keys.length ? db.entries(t, keys) : [];
       },
       Effect.orElseSucceed(() => []),
     ),
   );
 
-  return ThreadTranslation.of({
+  return {
     isClaudeThread,
     remote,
-    cancelPending: Effect.fn("ThreadTranslation.cancelPending")((threadId, id) =>
-      admission.withPermits(1)(
-        Effect.gen(function* () {
-          if (!store?.hasPending(threadId)) return;
-          for (const entry of store.entries(threadId, [])) {
-            if (entry.delivery === "pending" && (id === undefined || entry.id === id)) {
-              yield* control({
-                threadId,
-                action: { type: "cancel", messageId: MessageId.make(entry.id) },
-              });
-            }
-          }
-        }),
-      ),
+    observe,
+    control,
+    cancelPending: Effect.fn("ThreadTranslation.cancelPending")(
+      (threadId: C.ThreadId, id?: string) =>
+        admission.withPermits(1)(
+          Effect.gen(function* () {
+            if (!store?.hasPending(threadId)) return;
+            for (const e of store.entries(threadId, []))
+              if (e.delivery === "pending" && (id === undefined || e.id === id))
+                yield* control({
+                  threadId,
+                  action: { type: "cancel", messageId: C.MessageId.make(e.id) },
+                });
+          }),
+        ),
     ),
-    remoteUpdates: (threadId) =>
+    remoteUpdates: (t: C.ThreadId) =>
       Stream.unwrap(
         PubSub.subscribe(remoteChanges).pipe(
           Effect.map((sub) =>
             Stream.concat(
-              Stream.make(threadId),
+              Stream.make(t),
               Stream.fromSubscription(sub).pipe(
-                Stream.filter((id) => id === threadId),
+                Stream.filter((id) => id === t),
                 Stream.debounce("120 millis"),
               ),
             ),
           ),
         ),
       ),
-    dispatch: Effect.fn("ThreadTranslation.dispatch")(function* (value, managesProviders) {
-      if (
-        value.type === "message.dispatch" &&
-        value.guestMessageId === undefined &&
-        (value.rolloverKind !== undefined ||
-          ((value.idleCompaction !== undefined ||
-            value.messageId.startsWith("context-guardian:")) &&
-            value.text.trim() === "/compact") ||
-          ((value.manualContinuationOfRunId !== undefined ||
-            value.usageLimitContinuationOfRunId !== undefined) &&
-            !value.text.trim()))
-      ) {
-        return;
-      }
-      const result = yield* submit({ kind: "message", value, managesProviders });
-      return result?.kind === "message" ? result.result : undefined;
+    dispatch: Effect.fn("ThreadTranslation.dispatch")(function* (
+      value: TranslatableCommand,
+      managesProviders: boolean,
+    ) {
+      if (shouldSkipDispatch(value)) return;
+      const res = yield* submit({ kind: "message", value, managesProviders });
+      return res?.kind === "message" ? res.result : undefined;
     }),
-    launch: Effect.fn("ThreadTranslation.launch")(function* (value) {
+    launch: Effect.fn("ThreadTranslation.launch")(function* (
+      value: C.OrchestrationV2ThreadLaunchInput,
+    ) {
       if (!value.initialMessage) return;
-      const key = sourceHash(value.commandId);
-      const result = yield* submit({
+      const key = Tr.sourceHash(value.commandId);
+      const res = yield* submit({
         kind: "launch",
         value: {
           ...value,
-          threadId: value.threadId ?? ThreadId.make(`translation-${key}`),
+          threadId: value.threadId ?? C.ThreadId.make(`translation-${key}`),
           initialMessage: {
             ...value.initialMessage,
-            messageId: value.initialMessage.messageId ?? MessageId.make(`translation-${key}`),
+            messageId: value.initialMessage.messageId ?? C.MessageId.make(`translation-${key}`),
           },
         },
       });
-      return result?.kind === "launch" ? result.result : undefined;
+      return res?.kind === "launch" ? res.result : undefined;
     }),
-    observe,
-    control,
-  });
+  };
 });
 
+export class ThreadTranslation extends Context.Service<
+  ThreadTranslation,
+  Effect.Success<typeof make>
+>()("t3/translation/ThreadTranslation") {}
 export const layer = Layer.effect(ThreadTranslation, make);

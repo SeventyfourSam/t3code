@@ -1,16 +1,4 @@
-import {
-  IDLE_COMPACTION_TEXT,
-  isListedThreadLineage,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type RuntimeRequestId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import * as C from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
@@ -29,20 +17,14 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
 
-export type BarkEventKind = "completed" | "approval" | "userInput" | "failed";
-
-export interface BarkTarget {
-  readonly endpoint: string;
-  readonly deviceKey: string;
-}
-
-export interface BarkPushPayload {
+type BarkEventKind = "completed" | "approval" | "userInput" | "failed";
+type BarkTarget = { readonly endpoint: string; readonly deviceKey: string };
+type BarkPushPayload = {
   readonly title: string;
   readonly body: string;
   readonly group: string;
   readonly level: "active" | "timeSensitive";
-}
-
+};
 export interface BarkSummaryContext {
   readonly kind: BarkEventKind;
   readonly projectTitle: string;
@@ -55,30 +37,22 @@ export interface BarkSummaryContext {
   readonly changedFileCount?: number;
   readonly maxChars: number;
 }
-
-type NotificationThreadRecords = Pick<
-  OrchestrationV2ThreadProjection,
+type BarkSummarizeFn = (
+  i: BarkSummaryContext,
+  policy: BarkNotificationPolicy,
+  stateDir: string | undefined,
+) => Promise<string>;
+type ThreadRecords = Pick<
+  C.OrchestrationV2ThreadProjection,
   "thread" | "runs" | "messages" | "runtimeRequests" | "turnItems"
 >;
 
-const MAX_NOTIFIED_KEYS = 2_000;
-const DEFAULT_SETTLE_DELAY_MS = 300;
-const BARK_REQUEST_TIMEOUT_MS = 8_000;
-
-const KIND_TAG: Readonly<Record<BarkEventKind, string>> = {
-  completed: "完成",
-  approval: "审批",
-  userInput: "提问",
-  failed: "失败",
+const KIND_INFO: Record<BarkEventKind, readonly [tag: string, fallback: string]> = {
+  completed: ["完成", "本轮任务已完成"],
+  approval: ["审批", "需要确认操作权限"],
+  userInput: ["提问", "等待你回答问题"],
+  failed: ["失败", "任务执行失败"],
 };
-
-const KIND_DEFAULT_FALLBACK: Readonly<Record<BarkEventKind, string>> = {
-  completed: "本轮任务已完成",
-  approval: "需要确认操作权限",
-  userInput: "等待你回答问题",
-  failed: "任务执行失败",
-};
-
 const SUMMARY_SYSTEM_PROMPT = `你是精炼的手机通知助手。请把编码 Agent 的当前状态压缩成一句完整的简体中文通知正文。
 严格要求：
 1. 只输出一句话，不要引号、不要序号、不要 Markdown、不要前缀（如“摘要：”“状态：”），也不要重复项目名（标题里已有）。
@@ -88,41 +62,35 @@ const SUMMARY_SYSTEM_PROMPT = `你是精炼的手机通知助手。请把编码 
 export function parseBarkTarget(rawUrl: string): BarkTarget | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  const u = URL.parse(trimmed);
+  if (!u || (u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password)
     return null;
-  }
-  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password)
-    return null;
-  const parts = parsed.pathname.split("/").filter(Boolean);
-  const deviceKey = parts.pop();
-  if (!deviceKey) return null;
-  parsed.pathname = `/${[...parts, "push"].join("/")}`;
-  parsed.search = "";
-  parsed.hash = "";
-  return { endpoint: parsed.toString(), deviceKey: decodeURIComponent(deviceKey) };
+  const parts = u.pathname.split("/").filter(Boolean);
+  const key = parts.pop();
+  if (!key) return null;
+  u.pathname = `/${[...parts, "push"].join("/")}`;
+  u.search = u.hash = "";
+  return { endpoint: u.toString(), deviceKey: decodeURIComponent(key) };
 }
 
-const collapseWhitespace = (text: string) => text.replace(/\s+/gu, " ").trim();
-
-const clipChars = (text: string, maxChars: number) => {
-  const chars = Array.from(text);
-  if (chars.length <= maxChars) return text;
-  return maxChars <= 1
-    ? chars.slice(0, maxChars).join("")
-    : `${chars.slice(0, maxChars - 1).join("")}…`;
+const collapseWs = (s: string) => s.replace(/\s+/gu, " ").trim();
+const clipChars = (s: string, max: number) => {
+  const chars = Array.from(s);
+  return chars.length <= max
+    ? s
+    : max <= 1
+      ? chars.slice(0, max).join("")
+      : `${chars.slice(0, max - 1).join("")}…`;
 };
 
 export function normalizeBarkSummary(raw: string, maxChars: number): string {
-  const firstLine =
+  const first =
     raw
       .split(/\r?\n/u)
       .map((l) => l.trim())
       .find(Boolean) ?? "";
-  const cleaned = collapseWhitespace(
-    firstLine
+  const cleaned = collapseWs(
+    first
       .replace(/^(?:摘要|总结|状态|通知|结果|回复)[:：]\s*/u, "")
       .replace(/^[`"'“”‘’*#\-\s]+/u, "")
       .replace(/[`"'“”‘’*]+$/u, "")
@@ -133,75 +101,68 @@ export function normalizeBarkSummary(raw: string, maxChars: number): string {
   return chars.length <= maxChars ? cleaned : chars.slice(0, maxChars).join("");
 }
 
-export function buildBarkNotificationTitle(input: {
+export function buildBarkNotificationTitle(i: {
   readonly kind: BarkEventKind;
   readonly projectTitle: string;
   readonly threadTitle: string;
   readonly isSubagent: boolean;
 }): string {
-  const prefix = `[${KIND_TAG[input.kind]}${input.isSubagent ? "·子任务" : ""}]`;
-  const project = collapseWhitespace(input.projectTitle);
-  const thread = collapseWhitespace(input.threadTitle);
-  const label =
-    project && thread && thread !== project ? `${project} · ${thread}` : project || thread || "T3";
-  return clipChars(`${prefix} ${label}`, 48);
+  const [proj, thread] = [collapseWs(i.projectTitle), collapseWs(i.threadTitle)];
+  const label = proj && thread && thread !== proj ? `${proj} · ${thread}` : proj || thread || "T3";
+  return clipChars(`[${KIND_INFO[i.kind][0]}${i.isSubagent ? "·子任务" : ""}] ${label}`, 48);
 }
 
-export function buildBarkFallbackSummary(input: BarkSummaryContext): string {
-  const rawCandidate =
-    input.kind === "failed"
-      ? input.errorText
-      : input.kind === "approval" || input.kind === "userInput"
-        ? input.requestText
-        : input.assistantText || input.userText;
-  const normalized = rawCandidate ? normalizeBarkSummary(rawCandidate, input.maxChars) : "";
-  return normalized || KIND_DEFAULT_FALLBACK[input.kind];
+export function buildBarkFallbackSummary(i: BarkSummaryContext): string {
+  const raw =
+    i.kind === "failed"
+      ? i.errorText
+      : i.kind === "approval" || i.kind === "userInput"
+        ? i.requestText
+        : i.assistantText || i.userText;
+  return (raw ? normalizeBarkSummary(raw, i.maxChars) : "") || KIND_INFO[i.kind][1];
 }
 
-function buildAuxUserPrompt(input: BarkSummaryContext): string {
-  const targetChars = Math.max(8, input.maxChars - 4);
-  const lines = [
-    `事件类型: ${KIND_TAG[input.kind]}`,
-    `字数要求: 建议${targetChars}字以内，硬上限${input.maxChars}字`,
-    `项目: ${input.projectTitle || "未知"}`,
-    `会话: ${input.threadTitle || "未命名"}`,
-  ];
-  if (input.userText) lines.push(`用户请求: ${clipChars(collapseWhitespace(input.userText), 180)}`);
-  if (input.requestText)
-    lines.push(`待处理请求: ${clipChars(collapseWhitespace(input.requestText), 380)}`);
-  if (input.errorText)
-    lines.push(`报错信息: ${clipChars(collapseWhitespace(input.errorText), 380)}`);
-  if (input.assistantText)
-    lines.push(`助手回复: ${clipChars(collapseWhitespace(input.assistantText), 520)}`);
-  if (input.changedFileCount && input.changedFileCount > 0) {
-    lines.push(`修改文件数: ${input.changedFileCount}`);
-  }
-  lines.push(`请输出一句完整且不超过${input.maxChars}字的简体中文状态摘要（不要包含项目名）：`);
-  return lines.join("\n");
-}
+const buildAuxUserPrompt = (i: BarkSummaryContext) =>
+  [
+    `事件类型: ${KIND_INFO[i.kind][0]}`,
+    `字数要求: 建议${Math.max(8, i.maxChars - 4)}字以内，硬上限${i.maxChars}字`,
+    `项目: ${i.projectTitle || "未知"}`,
+    `会话: ${i.threadTitle || "未命名"}`,
+    ...(
+      [
+        ["用户请求", i.userText, 180],
+        ["待处理请求", i.requestText, 380],
+        ["报错信息", i.errorText, 380],
+        ["助手回复", i.assistantText, 520],
+      ] as const
+    )
+      .filter(([, text]) => Boolean(text))
+      .map(([label, text, max]) => `${label}: ${clipChars(collapseWs(text!), max)}`),
+    ...(i.changedFileCount ? [`修改文件数: ${i.changedFileCount}`] : []),
+    `请输出一句完整且不超过${i.maxChars}字的简体中文状态摘要（不要包含项目名）：`,
+  ].join("\n");
 
-function isInternalHousekeepingRun(
-  run: OrchestrationV2Run,
-  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
-): boolean {
+function isHousekeepingRun(
+  run: C.OrchestrationV2Run,
+  messages: ReadonlyArray<C.OrchestrationV2ConversationMessage>,
+) {
   if (run.rolloverKind !== undefined) return true;
-  const userMsg = messages.find((m) => m.id === run.userMessageId);
-  if (!userMsg) return false;
-  const trimmed = userMsg.text.trim();
+  const u = messages.find((m) => m.id === run.userMessageId);
+  const t = u?.text.trim() ?? "";
   return (
-    /^\/compact(?:\s|$)/iu.test(trimmed) ||
-    (userMsg.creationSource === "server" && trimmed === IDLE_COMPACTION_TEXT)
+    Boolean(u) &&
+    (/^\/compact(?:\s|$)/iu.test(t) ||
+      (u!.creationSource === "server" && t === C.IDLE_COMPACTION_TEXT))
   );
 }
 
 function extractRequestText(
-  request: OrchestrationV2RuntimeRequest,
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-): string {
-  const item = turnItems.find(
+  req: C.OrchestrationV2RuntimeRequest,
+  items: ReadonlyArray<C.OrchestrationV2TurnItem>,
+) {
+  const item = items.find(
     (e) =>
-      (e.type === "approval_request" || e.type === "user_input_request") &&
-      e.requestId === request.id,
+      (e.type === "approval_request" || e.type === "user_input_request") && e.requestId === req.id,
   );
   if (item?.type === "approval_request") {
     const parts = [
@@ -212,76 +173,65 @@ function extractRequestText(
     ]
       .map((p) => p.trim())
       .filter(Boolean);
-    if (parts.length > 0) return parts.join(": ");
+    if (parts.length) return parts.join(": ");
   }
   if (item?.type === "user_input_request") {
-    const questions = item.questions
-      .map((q) => {
-        const opts = q.options?.length
-          ? `（选项：${q.options.map((o) => o.label).join(" / ")}）`
-          : "";
-        return `${q.header ? `${q.header}: ` : ""}${q.question}${opts}`;
-      })
+    const qs = item.questions
+      .map(
+        (q) =>
+          `${q.header ? `${q.header}: ` : ""}${q.question}${q.options?.length ? `（选项：${q.options.map((o) => o.label).join(" / ")}）` : ""}`,
+      )
       .filter(Boolean);
-    if (questions.length > 0) return questions.join("；");
+    if (qs.length) return qs.join("；");
   }
-  return request.kind === "user_input" ? "等待用户回答问题" : `请求 ${request.kind} 权限`;
+  return req.kind === "user_input" ? "等待用户回答问题" : `请求 ${req.kind} 权限`;
 }
 
-function extractRunContext(run: OrchestrationV2Run, records: NotificationThreadRecords) {
-  const userText = records.messages.find((m) => m.id === run.userMessageId)?.text;
-  const latestAssistant = records.messages
+function extractRunContext(run: C.OrchestrationV2Run, rec: ThreadRecords) {
+  const userText = rec.messages.find((m) => m.id === run.userMessageId)?.text;
+  const assistantText = rec.messages
     .filter((m) => m.runId === run.id && m.role === "assistant")
     .toSorted((a, b) => a.createdAt.epochMilliseconds - b.createdAt.epochMilliseconds)
-    .at(-1);
-  const runItems = records.turnItems.filter((item) => item.runId === run.id);
-  const errorItem = [...runItems].reverse().find((item) => item.type === "error");
-  const changedFiles = new Set(
-    runItems.flatMap((item) =>
-      item.type === "file_change" && item.fileName ? [item.fileName] : [],
-    ),
+    .at(-1)?.text;
+  const runItems = rec.turnItems.filter((it) => it.runId === run.id);
+  const errItem = runItems.findLast((it) => it.type === "error");
+  const changed = new Set(
+    runItems.flatMap((it) => (it.type === "file_change" && it.fileName ? [it.fileName] : [])),
   );
   return {
     ...(userText !== undefined ? { userText } : {}),
-    ...(latestAssistant?.text !== undefined ? { assistantText: latestAssistant.text } : {}),
-    ...(errorItem?.type === "error" ? { errorText: errorItem.failure.message } : {}),
-    ...(changedFiles.size > 0 ? { changedFileCount: changedFiles.size } : {}),
+    ...(assistantText !== undefined ? { assistantText } : {}),
+    ...(errItem?.type === "error" ? { errorText: errItem.failure.message } : {}),
+    ...(changed.size ? { changedFileCount: changed.size } : {}),
   };
 }
 
-export async function sendBarkNotification(options: {
+export async function sendBarkNotification(opts: {
   readonly target: BarkTarget;
   readonly payload: BarkPushPayload;
   readonly fetchImpl?: typeof fetch;
 }): Promise<void> {
-  const response = await (options.fetchImpl ?? fetch)(options.target.endpoint, {
+  const res = await (opts.fetchImpl ?? fetch)(opts.target.endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(BARK_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(8_000),
     redirect: "error",
-    body: JSON.stringify({ device_key: options.target.deviceKey, ...options.payload }),
+    body: JSON.stringify({ device_key: opts.target.deviceKey, ...opts.payload }),
   });
-  if (!response.ok) throw new Error(`Bark HTTP ${response.status}`);
-  const body = (await response.json()) as { readonly code?: unknown };
-  if (body.code !== 200) {
+  if (!res.ok) throw new Error(`Bark HTTP ${res.status}`);
+  const body = (await res.json()) as { readonly code?: unknown };
+  if (body.code !== 200)
     throw new Error(`Bark rejected notification (code=${String(body.code ?? "unknown")})`);
-  }
 }
 
-export type BarkSummarizeFn = (
+async function defaultSummarize(
   input: BarkSummaryContext,
   policy: BarkNotificationPolicy,
   stateDir: string | undefined,
-) => Promise<string>;
-
-async function defaultSummarizeWithAux(
-  input: BarkSummaryContext,
-  policy: BarkNotificationPolicy,
-  stateDir: string | undefined,
-): Promise<string> {
+) {
   if (!policy.useAuxSummary) return buildBarkFallbackSummary(input);
   try {
-    const result = await completeAuxText(stateDir, {
+    const res = await completeAuxText(stateDir, {
       profile: "decision",
       system: SUMMARY_SYSTEM_PROMPT,
       messages: [{ role: "user", content: buildAuxUserPrompt(input) }],
@@ -291,8 +241,8 @@ async function defaultSummarizeWithAux(
         totalTimeoutMs: policy.summaryTimeoutMs,
       },
     });
-    const normalized = normalizeBarkSummary(result.text, input.maxChars);
-    if (normalized) return normalized;
+    const norm = normalizeBarkSummary(res.text, input.maxChars);
+    if (norm) return norm;
   } catch {}
   return buildBarkFallbackSummary(input);
 }
@@ -306,103 +256,81 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
-  const config = yield* ServerConfig.ServerConfig;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
 
   const readPolicy = options?.readPolicy ?? readContextPolicySync;
-  const summarize: BarkSummarizeFn = options?.summarize ?? defaultSummarizeWithAux;
-  const settleDelayMs = options?.settleDelayMs ?? DEFAULT_SETTLE_DELAY_MS;
+  const summarize: BarkSummarizeFn = options?.summarize ?? defaultSummarize;
+  const settleDelayMs = options?.settleDelayMs ?? 300;
   const notifiedKeys = new Set<string>();
 
-  const recordNotified = (key: string) => {
-    notifiedKeys.add(key);
-    while (notifiedKeys.size > MAX_NOTIFIED_KEYS) {
-      const oldest = notifiedKeys.values().next().value;
-      if (oldest === undefined) break;
-      notifiedKeys.delete(oldest);
-    }
-  };
-
   const deliver = Effect.fn("BarkNotificationService.deliver")(
-    function* (input: {
-      readonly key: string;
-      readonly kind: BarkEventKind;
-      readonly threadId: ThreadId;
-      readonly runId?: RunId;
-      readonly requestId?: RuntimeRequestId;
-    }) {
-      if (notifiedKeys.has(input.key)) return;
+    function* (
+      key: string,
+      kind: BarkEventKind,
+      threadId: C.ThreadId,
+      runId?: C.RunId,
+      requestId?: C.RuntimeRequestId,
+    ) {
+      if (notifiedKeys.has(key)) return;
       if (settleDelayMs > 0) yield* Effect.sleep(Duration.millis(settleDelayMs));
-      if (notifiedKeys.has(input.key)) return;
-
-      const barkPolicy = readPolicy(config.stateDir).notifications.bark;
-      if (!barkPolicy.enabled || !barkPolicy.events[input.kind]) return;
-      const target = parseBarkTarget(barkPolicy.url);
+      if (notifiedKeys.has(key)) return;
+      const policy = readPolicy(stateDir).notifications.bark;
+      const target = policy.enabled && policy.events[kind] ? parseBarkTarget(policy.url) : null;
       if (!target) return;
 
-      const records = yield* projections.getThreadRecords(
-        input.threadId,
+      const rec = yield* projections.getThreadRecords(
+        threadId,
         ["runs", "messages", "runtimeRequests", "turnItems"],
         {},
       );
-      const { thread } = records;
+      const { thread } = rec;
       if (thread.deletedAt !== null || thread.archivedAt !== null) return;
+      const isSubagent = !C.isListedThreadLineage(thread.lineage);
+      if ((kind === "completed" || kind === "failed") && isSubagent) return;
 
-      const isSubagent = !isListedThreadLineage(thread.lineage);
-      if ((input.kind === "completed" || input.kind === "failed") && isSubagent) return;
-
-      let contextFields: Omit<
-        BarkSummaryContext,
-        "kind" | "projectTitle" | "threadTitle" | "isSubagent" | "maxChars"
-      > | null = null;
-      if (input.kind === "completed" || input.kind === "failed") {
-        const run = records.runs.find((c) => c.id === input.runId);
-        if (run && run.status === input.kind && !isInternalHousekeepingRun(run, records.messages)) {
-          contextFields = extractRunContext(run, records);
-        }
+      let fields: Partial<BarkSummaryContext> | null = null;
+      if (kind === "completed" || kind === "failed") {
+        const run = rec.runs.find((c) => c.id === runId);
+        if (run && run.status === kind && !isHousekeepingRun(run, rec.messages))
+          fields = extractRunContext(run, rec);
       } else {
-        const request = records.runtimeRequests.find((c) => c.id === input.requestId);
-        if (request?.status === "pending") {
-          const latestRun = records.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+        const req = rec.runtimeRequests.find((c) => c.id === requestId);
+        if (req?.status === "pending") {
+          const latestRun = rec.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
           const userText = latestRun
-            ? records.messages.find((m) => m.id === latestRun.userMessageId)?.text
+            ? rec.messages.find((m) => m.id === latestRun.userMessageId)?.text
             : undefined;
-          contextFields = {
-            requestText: extractRequestText(request, records.turnItems),
+          fields = {
+            requestText: extractRequestText(req, rec.turnItems),
             ...(userText !== undefined ? { userText } : {}),
           };
         }
       }
-      if (contextFields === null) return;
+      if (!fields) return;
 
       const project = yield* projects
         .getById(thread.projectId)
         .pipe(Effect.orElseSucceed(() => Option.none()));
       const projectTitle = Option.isSome(project) ? project.value.title : "";
       const threadTitle = thread.title ?? "";
-
       const body = yield* Effect.promise(() =>
         summarize(
           {
-            kind: input.kind,
+            kind,
             projectTitle,
             threadTitle,
             isSubagent,
-            ...contextFields,
-            maxChars: barkPolicy.summaryMaxChars,
+            ...fields,
+            maxChars: policy.summaryMaxChars,
           },
-          barkPolicy,
-          config.stateDir,
+          policy,
+          stateDir,
         ),
       );
-      const title = buildBarkNotificationTitle({
-        kind: input.kind,
-        projectTitle,
-        threadTitle,
-        isSubagent,
-      });
-
+      const title = buildBarkNotificationTitle({ kind, projectTitle, threadTitle, isSubagent });
       // Mark delivered before HTTP POST so concurrent triggers cannot double-push.
-      recordNotified(input.key);
+      notifiedKeys.add(key);
+      if (notifiedKeys.size > 2_000) notifiedKeys.delete(notifiedKeys.values().next().value!);
 
       yield* Effect.tryPromise({
         try: () =>
@@ -411,74 +339,64 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
             payload: {
               title,
               body,
-              group: barkPolicy.group,
-              level: input.kind === "completed" ? "active" : "timeSensitive",
+              group: policy.group,
+              level: kind === "completed" ? "active" : "timeSensitive",
             },
             ...(options?.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
           }),
-        catch: (error) => (error instanceof Error ? error.message : String(error)),
+        catch: (e) => (e instanceof Error ? e.message : String(e)),
       }).pipe(
         Effect.catch((reason) =>
-          Effect.logWarning("bark notification failed", {
-            threadId: input.threadId,
-            kind: input.kind,
-            reason,
-          }),
+          Effect.logWarning("bark notification failed", { threadId, kind, reason }),
         ),
       );
     },
-    (effect, input) =>
-      effect.pipe(
+    (eff, _k, kind, threadId, _r, _req) =>
+      eff.pipe(
         Effect.catch((cause) =>
-          Effect.logWarning("bark notification skipped", {
-            threadId: input.threadId,
-            kind: input.kind,
-            cause,
-          }),
+          Effect.logWarning("bark notification skipped", { threadId, kind, cause }),
         ),
       ),
   );
 
-  const scheduleDelivery = (
-    pending: FiberMap.FiberMap<string>,
-    input: Parameters<typeof deliver>[0],
-  ) =>
-    notifiedKeys.has(input.key) ? Effect.void : FiberMap.run(pending, input.key, deliver(input));
-
-  const handleDomainEvent = (
-    pending: FiberMap.FiberMap<string>,
-    event: OrchestrationV2DomainEvent,
-  ) => {
-    if (event.type === "run.updated") {
-      if (event.payload.status !== "completed" && event.payload.status !== "failed")
-        return Effect.void;
-      return scheduleDelivery(pending, {
-        key: `run:${event.payload.status}:${event.payload.id}`,
-        kind: event.payload.status,
-        threadId: event.threadId,
-        runId: event.payload.id,
-      });
-    }
-    if (event.type === "runtime-request.updated") {
-      if (event.payload.kind === "dynamic_tool_call") return Effect.void;
-      const key = `request:${event.payload.id}`;
-      if (event.payload.status !== "pending") return FiberMap.remove(pending, key);
-      return scheduleDelivery(pending, {
-        key,
-        kind: event.payload.kind === "user_input" ? "userInput" : "approval",
-        threadId: event.threadId,
-        requestId: event.payload.id,
-      });
-    }
-    return Effect.void;
-  };
-
   const start = Effect.fn("BarkNotificationService.start")(function* () {
     const pending = yield* FiberMap.make<string>();
+    const schedule = (
+      key: string,
+      kind: BarkEventKind,
+      threadId: C.ThreadId,
+      runId?: C.RunId,
+      reqId?: C.RuntimeRequestId,
+    ) =>
+      notifiedKeys.has(key)
+        ? Effect.void
+        : FiberMap.run(pending, key, deliver(key, kind, threadId, runId, reqId));
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        handleDomainEvent(pending, event),
-      ),
+      Stream.runForEach(orchestrator.streamDomainEvents, (ev: C.OrchestrationV2DomainEvent) => {
+        if (
+          ev.type === "run.updated" &&
+          (ev.payload.status === "completed" || ev.payload.status === "failed")
+        )
+          return schedule(
+            `run:${ev.payload.status}:${ev.payload.id}`,
+            ev.payload.status,
+            ev.threadId,
+            ev.payload.id,
+          );
+        if (ev.type === "runtime-request.updated" && ev.payload.kind !== "dynamic_tool_call") {
+          const key = `request:${ev.payload.id}`;
+          return ev.payload.status !== "pending"
+            ? FiberMap.remove(pending, key)
+            : schedule(
+                key,
+                ev.payload.kind === "user_input" ? "userInput" : "approval",
+                ev.threadId,
+                undefined,
+                ev.payload.id,
+              );
+        }
+        return Effect.void;
+      }),
     );
   });
 

@@ -1,15 +1,4 @@
-import {
-  type ProviderInstanceId,
-  type ServerProvider,
-  HttpQuotaResponse,
-  UsageLimitSourceError,
-  type UsageLimitSourceConsumeResetCreditInput,
-  type ServerSettings,
-  UsageLimitSourceConfig,
-  settingsSecretLiteral,
-  type UsageLimitSourceId,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+import * as C from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as DateTime from "effect/DateTime";
@@ -34,69 +23,59 @@ import {
   UsageLimitSources,
 } from "../UsageLimitSources.ts";
 
-const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
-const decodeHttpQuotaResponse = Effect.fn("UsageLimitSourcesCustom.decodeHttpQuotaResponse")(
-  function* (response: HttpClientResponse.HttpClientResponse) {
-    let bytes = 0;
-    const text = yield* response.stream.pipe(
-      Stream.mapEffect((chunk) =>
-        (bytes += chunk.byteLength) > 1024 * 1024
-          ? Effect.fail(
-              new HttpClientError.DecodeError({
-                request: response.request,
-                response,
-                description: "HTTP quota response exceeds 1 MiB.",
-              }),
-            )
-          : Effect.succeed(chunk),
-      ),
-      Stream.decodeText(),
-      Stream.runFold(
-        () => "",
-        (acc, chunk) => acc + chunk,
-      ),
-    );
-    return yield* decodeHttpQuotaJson(text);
-  },
-);
+const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(C.HttpQuotaResponse));
+const decodeHttpQuotaResponse = Effect.fnUntraced(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  let bytes = 0;
+  const text = yield* response.stream.pipe(
+    Stream.mapEffect((chunk) =>
+      (bytes += chunk.byteLength) > 1024 * 1024
+        ? Effect.fail(
+            new HttpClientError.DecodeError({
+              request: response.request,
+              response,
+              description: "HTTP quota response exceeds 1 MiB.",
+            }),
+          )
+        : Effect.succeed(chunk),
+    ),
+    Stream.decodeText(),
+    Stream.runFold(
+      () => "",
+      (acc, c) => acc + c,
+    ),
+  );
+  return yield* decodeHttpQuotaJson(text);
+});
 
-function sourceLabel(id: string, config: UsageLimitSourceConfig): string {
-  if (config.label) return config.label;
-  const fallback = id.trim() || "Usage limit source";
-  try {
-    return new URL(config.url).host || fallback;
-  } catch {
-    return fallback;
-  }
-}
+const sourceLabel = (id: string, cfg: C.UsageLimitSourceConfig) =>
+  cfg.label || URL.parse(cfg.url)?.host || id.trim() || "Usage limit source";
 
 function keepLastGoodReadings(
-  previous: ReadonlyArray<UsageLimitSourceSnapshot>,
-  next: ReadonlyArray<UsageLimitSourceSnapshot>,
-): ReadonlyArray<UsageLimitSourceSnapshot> {
-  return next.map((source) => {
-    const before = previous.find((c) => c.id === source.id && c.endpoint === source.endpoint);
-    if (!before) return source;
+  prev: ReadonlyArray<C.UsageLimitSourceSnapshot>,
+  next: ReadonlyArray<C.UsageLimitSourceSnapshot>,
+): ReadonlyArray<C.UsageLimitSourceSnapshot> {
+  return next.map((src) => {
+    const before = prev.find((c) => c.id === src.id && c.endpoint === src.endpoint);
+    if (!before) return src;
     return {
-      ...source,
-      accounts: source.accounts.map((account) => {
+      ...src,
+      accounts: src.accounts.map((acc) => {
         if (
-          account.usageLimits.unavailable?.reason !== "probeFailed" ||
-          (account.email === undefined && account.workspaceId === undefined)
-        ) {
-          return account;
-        }
+          acc.usageLimits.unavailable?.reason !== "probeFailed" ||
+          (acc.email === undefined && acc.workspaceId === undefined)
+        )
+          return acc;
         const last = before.accounts.find(
           (c) =>
-            c.id === account.id &&
-            c.driver === account.driver &&
+            c.id === acc.id &&
+            c.driver === acc.driver &&
             c.usageLimits.credentialFingerprint === undefined &&
-            c.email === account.email &&
-            c.workspaceId === account.workspaceId,
+            c.email === acc.email &&
+            c.workspaceId === acc.workspaceId,
         );
-        return last && !last.usageLimits.unavailable
-          ? { ...last, models: account.models }
-          : account;
+        return last && !last.usageLimits.unavailable ? { ...last, models: acc.models } : acc;
       }),
     };
   });
@@ -104,26 +83,23 @@ function keepLastGoodReadings(
 
 function samePlainValue<T>(left: T, right: T): boolean {
   if (Object.is(left, right)) return true;
-  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null)
-    return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
+  if (typeof left !== "object" || typeof right !== "object" || !left || !right) return false;
+  if (Array.isArray(left) || Array.isArray(right))
     return (
       Array.isArray(left) &&
       Array.isArray(right) &&
       left.length === right.length &&
       left.every((v, i) => samePlainValue(v, right[i]))
     );
-  }
-  const a = left as Record<string, unknown>;
-  const b = right as Record<string, unknown>;
+  const [a, b] = [left as Record<string, unknown>, right as Record<string, unknown>];
   for (const k of Object.keys(a))
     if (!samePlainValue(a[k], Object.hasOwn(b, k) ? b[k] : undefined)) return false;
   for (const k of Object.keys(b)) if (!Object.hasOwn(a, k) && b[k] !== undefined) return false;
   return true;
 }
 
-const missingManagementKey = (config: UsageLimitSourceConfig) =>
-  typeof config.managementKey === "string"
+const missingKeyMsg = (cfg: C.UsageLimitSourceConfig) =>
+  typeof cfg.managementKey === "string"
     ? "No management key configured."
     : "Could not read the management key from its secret provider.";
 
@@ -132,58 +108,51 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
-  const readManagementKey = Effect.fn("UsageLimitSourcesCustom.readManagementKey")(function* (
-    config: UsageLimitSourceConfig,
-  ) {
-    return settingsSecretLiteral(
-      (yield* resolveSettingsSecrets(secrets, UsageLimitSourceConfig, config)).managementKey,
+  const readKey = (cfg: C.UsageLimitSourceConfig) =>
+    resolveSettingsSecrets(secrets, C.UsageLimitSourceConfig, cfg).pipe(
+      Effect.map((r) => C.settingsSecretLiteral(r.managementKey)),
     );
-  });
-  const readConfigs = new Map<string, UsageLimitSourceConfig>();
-  const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
+  const readConfigs = new Map<string, C.UsageLimitSourceConfig>();
+  const stateRef = yield* Ref.make<ReadonlyArray<C.UsageLimitSourceSnapshot>>([]);
   const changes = yield* Effect.acquireRelease(
-    PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>(),
+    PubSub.unbounded<ReadonlyArray<C.UsageLimitSourceSnapshot>>(),
     PubSub.shutdown,
   );
 
   const readSource = Effect.fn("UsageLimitSourcesCustom.readSource")(function* (
-    id: UsageLimitSourceId,
-    config: UsageLimitSourceConfig,
+    id: C.UsageLimitSourceId,
+    cfg: C.UsageLimitSourceConfig,
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const url = URL.parse(config.url);
+    const url = URL.parse(cfg.url);
     const httpUrl = url && /^https?:$/.test(url.protocol) ? url : undefined;
     const base = {
       id,
-      kind: config.kind,
-      label: sourceLabel(id, config),
-      ...(config.kind === "cliproxy" && httpUrl
+      kind: cfg.kind,
+      label: sourceLabel(id, cfg),
+      ...(cfg.kind === "cliproxy" && httpUrl
         ? {
             origin: httpUrl.origin,
             endpoint: `${httpUrl.origin}${httpUrl.pathname.replace(/(\/management\.html)?\/*$/i, "")}`,
           }
         : {}),
-      ...(config.kind === "http" && httpUrl && !httpUrl.search && config.managementKey === ""
+      ...(cfg.kind === "http" && httpUrl && !httpUrl.search && cfg.managementKey === ""
         ? { endpoint: `${httpUrl.origin}${httpUrl.pathname}` }
         : {}),
       checkedAt,
     } as const;
-    const managementKey = yield* readManagementKey(config);
-    if (config.kind === "http") {
-      if (!httpUrl || httpUrl.username || httpUrl.password) {
+    const key = yield* readKey(cfg);
+    if (cfg.kind === "http") {
+      if (!httpUrl || httpUrl.username || httpUrl.password)
         return { ...base, accounts: [], error: "Invalid HTTP quota source URL." };
-      }
-      if (typeof config.managementKey !== "string" && !managementKey) {
+      if (typeof cfg.managementKey !== "string" && !key)
         return { ...base, accounts: [], error: "Could not resolve the quota source token." };
-      }
       const req = HttpClientRequest.get(httpUrl).pipe(
         HttpClientRequest.setHeader("Accept", "application/json"),
       );
-      const result = yield* http
+      const res = yield* http
         .execute(
-          managementKey
-            ? req.pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`))
-            : req,
+          key ? req.pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${key}`)) : req,
         )
         .pipe(
           Effect.flatMap(HttpClientResponse.filterStatusOk),
@@ -192,14 +161,13 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
           Effect.timeout("10 seconds"),
           Effect.result,
         );
-      return result._tag === "Success"
-        ? { ...base, accounts: [], quotaAccounts: result.success.accounts }
+      return res._tag === "Success"
+        ? { ...base, accounts: [], quotaAccounts: res.success.accounts }
         : { ...base, accounts: [], error: "Could not read the HTTP quota source." };
     }
-    if (managementKey.length === 0)
-      return { ...base, accounts: [], error: missingManagementKey(config) };
+    if (!key) return { ...base, accounts: [], error: missingKeyMsg(cfg) };
     const accounts = yield* api
-      .readAccounts({ url: config.url, managementKey })
+      .readAccounts({ url: cfg.url, managementKey: key })
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
@@ -209,24 +177,24 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
     return {
       ...base,
       accounts: accounts.success.accounts,
-      ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
+      ...(unreadProviders.length ? { unreadProviders } : {}),
     };
   });
 
-  const publish = Effect.fn("UsageLimitSourcesCustom.publish")(function* (
-    next: ReadonlyArray<UsageLimitSourceSnapshot>,
-  ) {
-    const changed = yield* Ref.modify(stateRef, (prev) =>
+  const publish = (next: ReadonlyArray<C.UsageLimitSourceSnapshot>) =>
+    Ref.modify(stateRef, (prev) =>
       samePlainValue(prev, next) ? [false, prev] : [true, next],
+    ).pipe(
+      Effect.flatMap((changed) =>
+        changed ? PubSub.publish(changes, next).pipe(Effect.asVoid) : Effect.void,
+      ),
     );
-    if (changed) yield* PubSub.publish(changes, next);
-  });
 
-  const refreshLock = yield* Semaphore.make(1);
+  const lock = yield* Semaphore.make(1);
   const refreshSelected = Effect.fn("UsageLimitSourcesCustom.refreshSelected")(
-    function* (target?: { instanceId: ProviderInstanceId; endpoint?: string | undefined }) {
+    function* (target?: { instanceId: C.ProviderInstanceId; endpoint?: string | undefined }) {
       const settings = yield* settingsService.getSettings.pipe(
-        Effect.orElseSucceed((): ServerSettings | null => null),
+        Effect.orElseSucceed((): C.ServerSettings | null => null),
       );
       const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
         ([, c]) => c.enabled,
@@ -234,79 +202,72 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
       const previous = (yield* Ref.get(stateRef)).filter((s) =>
         samePlainValue(readConfigs.get(s.id), settings?.usageLimitSources[s.id]),
       );
-      const selected = entries.filter(([id, config]) => {
+      const selected = entries.filter(([id, cfg]) => {
         if (!target) return true;
-        if (config.kind === "cliproxy") {
+        if (cfg.kind === "cliproxy")
           return (
-            !!target.endpoint &&
-            URL.parse(config.url)?.origin === URL.parse(target.endpoint)?.origin
+            !!target.endpoint && URL.parse(cfg.url)?.origin === URL.parse(target.endpoint)?.origin
           );
-        }
         const cached = previous.find((s) => s.id === id);
         return (
           !cached?.quotaAccounts ||
           cached.quotaAccounts.some((a) => a.providerInstanceId === target.instanceId)
         );
       });
-      const snapshots = yield* Effect.forEach(
+      const snaps = yield* Effect.forEach(
         selected,
-        ([id, config]) => readSource(id as UsageLimitSourceId, config),
-        {
-          concurrency: "unbounded",
-        },
+        ([id, cfg]) => readSource(id as C.UsageLimitSourceId, cfg),
+        { concurrency: "unbounded" },
       );
-      for (const [id, config] of selected) readConfigs.set(id, config);
-      const updated = keepLastGoodReadings(previous, snapshots);
+      for (const [id, cfg] of selected) readConfigs.set(id, cfg);
+      const updated = keepLastGoodReadings(previous, snaps);
       yield* publish(
         entries.flatMap(
           ([id]) => updated.find((s) => s.id === id) ?? previous.find((s) => s.id === id) ?? [],
         ),
       );
     },
-    refreshLock.withPermits(1),
+    lock.withPermits(1),
     Effect.ignoreCause({ log: true }),
   );
 
-  const refresh = refreshSelected();
   const consumeResetCredit = Effect.fn("UsageLimitSourcesCustom.consumeResetCredit")(function* (
-    input: UsageLimitSourceConsumeResetCreditInput,
+    input: C.UsageLimitSourceConsumeResetCreditInput,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
-      // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
-      Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
+      Effect.mapError(
+        // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
+        () => new C.UsageLimitSourceError({ detail: "Could not read hub settings." }),
+      ),
     );
-    const config = settings.usageLimitSources[input.sourceId];
-    if (!config?.enabled || config.kind !== "cliproxy") {
-      return yield* new UsageLimitSourceError({
+    const cfg = settings.usageLimitSources[input.sourceId];
+    if (!cfg?.enabled || cfg.kind !== "cliproxy")
+      return yield* new C.UsageLimitSourceError({
         detail: "The usage limit source is missing or disabled.",
       });
-    }
-    const managementKey = yield* readManagementKey(config);
-    if (managementKey.length === 0)
-      return yield* new UsageLimitSourceError({ detail: missingManagementKey(config) });
+    const key = yield* readKey(cfg);
+    if (!key) return yield* new C.UsageLimitSourceError({ detail: missingKeyMsg(cfg) });
     const result = yield* api.consume(
-      { url: config.url, managementKey },
+      { url: cfg.url, managementKey: key },
       input.accountId,
       input.creditId,
     );
-    const snapshot = yield* readSource(input.sourceId, config);
-    const previous = yield* Ref.get(stateRef);
-    readConfigs.set(input.sourceId, config);
-    yield* publish([...previous.filter((s) => s.id !== input.sourceId), snapshot]);
+    const snap = yield* readSource(input.sourceId, cfg);
+    readConfigs.set(input.sourceId, cfg);
+    yield* publish([...(yield* Ref.get(stateRef)).filter((s) => s.id !== input.sourceId), snap]);
     return result;
-  }, refreshLock.withPermits(1));
+  }, lock.withPermits(1));
 
   yield* (yield* settingsService.subscribeChanges).pipe(
     Stream.map((s) => s.usageLimitSources),
     Stream.changesWith(samePlainValue),
-    Stream.runForEach((configs) =>
-      refreshLock.withPermits(1)(
+    Stream.runForEach((cfgs) =>
+      lock.withPermits(1)(
         Ref.get(stateRef).pipe(
           Effect.flatMap((prev) =>
             publish(
               prev.filter(
-                (s) =>
-                  configs[s.id]?.enabled && samePlainValue(configs[s.id], readConfigs.get(s.id)),
+                (s) => cfgs[s.id]?.enabled && samePlainValue(cfgs[s.id], readConfigs.get(s.id)),
               ),
             ),
           ),
@@ -319,15 +280,15 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
   return {
     current: Ref.get(stateRef),
     consumeResetCredit,
-    refresh,
+    refresh: refreshSelected(),
     refreshForInstance: refreshSelected,
     get streamChanges() {
       return Stream.unwrap(
         Effect.gen(function* () {
-          const subscription = yield* PubSub.subscribe(changes);
+          const sub = yield* PubSub.subscribe(changes);
           return Stream.concat(
             Stream.make(yield* Ref.get(stateRef)),
-            Stream.fromSubscription(subscription),
+            Stream.fromSubscription(sub),
           ).pipe(Stream.changesWith(samePlainValue));
         }),
       );
@@ -353,11 +314,11 @@ export const refreshInstanceQuota = Effect.fn("UsageLimitSourcesCustom.refreshIn
     refreshSources?: UsageLimitSources["Service"]["refreshForInstance"],
   ) {
     if (!instance.enabled) return;
-    const current = yield* instance.snapshot.getSnapshot;
+    const cur = yield* instance.snapshot.getSnapshot;
     yield* Effect.all(
       [
         instance.snapshot.refreshUsage?.() ?? Effect.void,
-        refreshSources?.({ instanceId: instance.instanceId, endpoint: current.auth.endpoint }) ??
+        refreshSources?.({ instanceId: instance.instanceId, endpoint: cur.auth.endpoint }) ??
           Effect.void,
       ],
       { concurrency: "unbounded", discard: true },
@@ -366,21 +327,21 @@ export const refreshInstanceQuota = Effect.fn("UsageLimitSourcesCustom.refreshIn
 );
 
 export const retainedUsageLimitsOnMerge = (
-  previousProvider: ServerProvider,
-  nextProvider: ServerProvider,
+  prev: C.ServerProvider,
+  next: C.ServerProvider,
   savedAccount: unknown,
-): { readonly usageLimits: NonNullable<ServerProvider["usageLimits"]> } | Record<string, never> =>
-  nextProvider.usageLimits === undefined &&
-  previousProvider.usageLimits &&
-  nextProvider.enabled &&
+): { readonly usageLimits: NonNullable<C.ServerProvider["usageLimits"]> } | Record<string, never> =>
+  next.usageLimits === undefined &&
+  prev.usageLimits &&
+  next.enabled &&
   (savedAccount ||
-    (nextProvider.auth.status === "authenticated" &&
-      (nextProvider.auth.email || nextProvider.auth.workspaceId) &&
-      nextProvider.auth.email?.toLowerCase() === previousProvider.auth.email?.toLowerCase() &&
-      nextProvider.auth.workspaceId === previousProvider.auth.workspaceId &&
-      nextProvider.auth.type === previousProvider.auth.type &&
-      nextProvider.auth.endpoint === previousProvider.auth.endpoint))
-    ? { usageLimits: previousProvider.usageLimits }
+    (next.auth.status === "authenticated" &&
+      (next.auth.email || next.auth.workspaceId) &&
+      next.auth.email?.toLowerCase() === prev.auth.email?.toLowerCase() &&
+      next.auth.workspaceId === prev.auth.workspaceId &&
+      next.auth.type === prev.auth.type &&
+      next.auth.endpoint === prev.auth.endpoint))
+    ? { usageLimits: prev.usageLimits }
     : {};
 
 export const layerCustomResetFallback = Layer.effect(
@@ -391,14 +352,12 @@ export const layerCustomResetFallback = Layer.effect(
       ...(sources.refreshForInstance ? { refreshForInstance: sources.refreshForInstance } : {}),
       resetAt: Effect.fn("UsageLimitResetFallbackCustom.resetAt")(
         function* (driver, endpoint, model, refreshInstanceId) {
-          if (refreshInstanceId && sources.refreshForInstance) {
+          if (refreshInstanceId && sources.refreshForInstance)
             yield* sources
               .refreshForInstance({ instanceId: refreshInstanceId, endpoint })
               .pipe(Effect.timeout("5 seconds"), Effect.ignore);
-          }
-          const atEndpoint = (yield* sources.current).filter((s) => s.origin === endpoint);
           return hubPoolResetAt(
-            atEndpoint,
+            (yield* sources.current).filter((s) => s.origin === endpoint),
             driver,
             model,
             DateTime.toEpochMillis(yield* DateTime.now),

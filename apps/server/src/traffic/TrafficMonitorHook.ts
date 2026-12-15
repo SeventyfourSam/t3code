@@ -14,23 +14,18 @@ export interface TrafficMonitorHookTarget {
 }
 
 let activeHook: TrafficMonitorHookTarget | null = null;
-
-export function registerTrafficMonitorHook(target: TrafficMonitorHookTarget | null): void {
+export const registerTrafficMonitorHook = (target: TrafficMonitorHookTarget | null) => {
   activeHook = target;
-}
-
-export function reportTrafficColdStart(input: ReportTrafficColdStartInput): void {
+};
+export const reportTrafficColdStart = (input: ReportTrafficColdStartInput) => {
   try {
     activeHook?.recordColdStart(input);
-  } catch {
-    // Monitoring hooks must never break provider operations.
-  }
-}
-
-export function isTrafficThreadCircuitTripped(threadId: string): boolean {
+  } catch {}
+};
+export const isTrafficThreadCircuitTripped = (threadId: string) => {
   try {
     return activeHook?.isThreadCircuitTripped(threadId) ?? false;
   } catch {
     return false;
   }
-}
+};

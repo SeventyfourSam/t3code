@@ -1,10 +1,4 @@
-import {
-  defaultInstanceIdForDriver,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
-import { ProviderDriverError } from "../Errors.ts";
+import * as C from "@t3tools/contracts";
 import {
   parseCliVersionResult,
   spawnAndCollect,
@@ -21,23 +15,24 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { reportTrafficColdStart } from "../../traffic/TrafficMonitorHook.ts";
+import { ProviderDriverError } from "../Errors.ts";
 import { deleteAntigravityHistory } from "../acp/custom/antigravityAcpCustom.ts";
 import { antigravityAccountEmail, readAntigravityQuota } from "../antigravityQuota.ts";
 
-export type AntigravityQuotaProbeResult = ServerProviderUsageLimits & {
+export type AntigravityQuotaProbeResult = C.ServerProviderUsageLimits & {
   readonly cliEmail?: string | undefined;
 };
 
-export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(input: {
-  readonly driver: ProviderDriverKind;
-  readonly instanceId: ProviderInstanceId;
+export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(i: {
+  readonly driver: C.ProviderDriverKind;
+  readonly instanceId: C.ProviderInstanceId;
   readonly platform: NodeJS.Platform;
   readonly profileDirectory: string;
   readonly userHome: string;
   readonly binaryPath: string;
   readonly processEnvironment: NodeJS.ProcessEnv;
   readonly resolveBinary: (
-    binaryPath: string,
+    p: string,
     env: NodeJS.ProcessEnv,
   ) => Effect.Effect<{ readonly executablePath: string; readonly version: string | null }, E1>;
   readonly prepareSpawn: (
@@ -51,70 +46,50 @@ export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(input: {
   readonly startDisposableRuntime: Effect.Effect<void, E3, Scope.Scope>;
   readonly withAuthProcess: (
     close: Effect.Effect<void>,
-    effect: Effect.Effect<void, E3, Scope.Scope>,
+    eff: Effect.Effect<void, E3, Scope.Scope>,
   ) => Effect.Effect<void, E4, Scope.Scope>;
   readonly fallbackProbe: Effect.Effect<AntigravityQuotaProbeResult>;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
 }): Effect.Effect<AntigravityQuotaProbeResult> {
-  const { fileSystem, path, spawner, processEnvironment } = input;
-  let lastQuotaBinary: { path: string; modified: number; version: string } | undefined;
+  const { fileSystem: fs, path, spawner, processEnvironment: env } = i;
+  let lastBin: { path: string; modified: number; version: string } | undefined;
 
   const quotaVersion = Effect.gen(function* () {
-    const executable = yield* input.resolveBinary(input.binaryPath, processEnvironment);
-    if (executable.version) return executable.version;
-    const binary = executable.executablePath;
-    const info = yield* fileSystem.stat(binary);
-    const modified = Option.getOrUndefined(info.mtime)?.getTime();
-    if (lastQuotaBinary?.path === binary && lastQuotaBinary.modified === modified) {
-      return lastQuotaBinary.version;
-    }
-    const command = yield* resolveSpawnCommand(binary, ["--version"], {
-      env: processEnvironment,
-    });
-    const result = yield* spawnAndCollect(
-      binary,
-      ChildProcess.make(command.command, command.args, {
-        shell: command.shell,
-        env: processEnvironment,
-        extendEnv: false,
-      }),
+    const exec = yield* i.resolveBinary(i.binaryPath, env);
+    if (exec.version) return exec.version;
+    const bin = exec.executablePath;
+    const modified = Option.getOrUndefined((yield* fs.stat(bin)).mtime)?.getTime();
+    if (lastBin?.path === bin && lastBin.modified === modified) return lastBin.version;
+    const cmd = yield* resolveSpawnCommand(bin, ["--version"], { env });
+    const res = yield* spawnAndCollect(
+      bin,
+      ChildProcess.make(cmd.command, cmd.args, { shell: cmd.shell, env, extendEnv: false }),
       { maxStdoutBytes: 4096 },
     ).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.timeout("10 seconds"),
     );
-    const version = parseCliVersionResult(result);
-    if (version && modified !== undefined) {
-      lastQuotaBinary = { path: binary, modified, version };
-    }
+    const version = parseCliVersionResult(res);
+    if (version && modified !== undefined) lastBin = { path: bin, modified, version };
     return version;
   }).pipe(Effect.orElseSucceed(() => null));
 
-  const quotaCredentialPath = path.join(
-    input.profileDirectory,
-    "antigravity-acp",
-    "antigravity-oauth-token",
-  );
-
+  const credPath = path.join(i.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
   // ACP and print mode share the macOS keychain, but use separate file logins.
-  // A named instance must never borrow the default account's limits.
   const readKeyringQuota =
-    input.platform === "darwin" && input.instanceId === defaultInstanceIdForDriver(input.driver)
+    i.platform === "darwin" && i.instanceId === C.defaultInstanceIdForDriver(i.driver)
       ? Effect.gen(function* () {
-          const cliLogin = path.join(
-            input.userHome,
-            ".gemini",
-            "antigravity-cli",
-            "antigravity-oauth-token",
-          );
-          if (yield* fileSystem.exists(cliLogin)) return undefined;
-          const cwd = yield* fileSystem.makeTempDirectoryScoped({
-            prefix: "t3-antigravity-quota-",
-          });
-          const { spawn } = yield* input.prepareSpawn(cwd, processEnvironment);
-          const result = yield* spawnAndCollect(
+          if (
+            yield* fs.exists(
+              path.join(i.userHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+            )
+          )
+            return undefined;
+          const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-quota-" });
+          const { spawn } = yield* i.prepareSpawn(cwd, env);
+          const res = yield* spawnAndCollect(
             spawn.command,
             ChildProcess.make(spawn.command, ["-p", "/usage", "--output-format", "json"], {
               cwd,
@@ -123,7 +98,7 @@ export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(input: {
             }),
             { maxStdoutBytes: 65536 },
           );
-          return result.code === 0 ? result.stdout : undefined;
+          return res.code === 0 ? res.stdout : undefined;
         }).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.scoped,
@@ -132,45 +107,44 @@ export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(input: {
         )
       : undefined;
 
-  const renewSession = Effect.gen(function* () {
-    const processScope = yield* Scope.make();
-    yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
-    yield* input
-      .withAuthProcess(Scope.close(processScope, Exit.void), input.startDisposableRuntime)
-      .pipe(Effect.provideService(Scope.Scope, processScope));
-  }).pipe(Effect.scoped, Effect.timeout("40 seconds"), Effect.ignore);
-
-  const renew = Effect.sync(() => {
+  const renew = Effect.sync(() =>
     reportTrafficColdStart({
       provider: "antigravity",
       reason: "quota_renew",
       threadId: null,
       detail: "quota access_token refresh",
-    });
-  }).pipe(Effect.andThen(renewSession));
+    }),
+  ).pipe(
+    Effect.andThen(
+      Effect.gen(function* () {
+        const s = yield* Scope.make();
+        yield* Effect.addFinalizer((exit) => Scope.close(s, exit));
+        yield* i
+          .withAuthProcess(Scope.close(s, Exit.void), i.startDisposableRuntime)
+          .pipe(Effect.provideService(Scope.Scope, s));
+      }).pipe(Effect.scoped, Effect.timeout("40 seconds"), Effect.ignore),
+    ),
+  );
 
   return Effect.gen(function* () {
     const direct = yield* readAntigravityQuota(
-      quotaCredentialPath,
+      credPath,
       renew,
       quotaVersion,
       readKeyringQuota,
-    ).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provide(FetchHttpClient.layer),
-    );
-    if (direct.windows.length > 0) {
-      const cliEmail = yield* antigravityAccountEmail(quotaCredentialPath).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provide(FetchHttpClient.layer));
+    if (direct.windows.length) {
+      const cliEmail = yield* antigravityAccountEmail(credPath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
       );
       return { ...direct, cliEmail };
     }
-    return yield* input.fallbackProbe;
+    return yield* i.fallbackProbe;
   });
 }
 
 export const deleteAntigravityNativeHistory =
-  (driver: ProviderDriverKind, instanceId: ProviderInstanceId, profileDirectory: string) =>
+  (driver: C.ProviderDriverKind, instanceId: C.ProviderInstanceId, profileDirectory: string) =>
   ({ cwd, nativeId }: { readonly cwd: string; readonly nativeId: string }) =>
     Effect.tryPromise({
       try: () => deleteAntigravityHistory(profileDirectory, cwd, nativeId),

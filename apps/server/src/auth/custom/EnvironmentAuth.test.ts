@@ -14,25 +14,24 @@ import * as EnvironmentAuth from "../EnvironmentAuth.ts";
 import * as ServerSecretStore from "../ServerSecretStore.ts";
 import * as SessionStore from "../SessionStore.ts";
 
-const layerEnvironmentAuth = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) =>
-  EnvironmentAuth.layer.pipe(
-    Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ServerEnvironment.layerIdentity),
-    Layer.provide(
-      Layer.effect(
-        ServerConfig.ServerConfig,
-        Effect.map(ServerConfig.ServerConfig, (config) => ({
-          ...config,
-          ...overrides,
-          port: 13_773,
-        })),
-      ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-custom-" }))),
-    ),
-  );
-
-const requestMetadata = {
+const layerAuth = EnvironmentAuth.layer.pipe(
+  Layer.provide(ManagedPolicy.layerTest()),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(
+    Layer.effect(
+      ServerConfig.ServerConfig,
+      Effect.map(ServerConfig.ServerConfig, (c) => ({
+        ...c,
+        mode: "web" as const,
+        host: "192.168.1.50",
+        port: 13_773,
+      })),
+    ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-custom-" }))),
+  ),
+);
+const meta = {
   deviceType: "desktop" as const,
   os: "macOS",
   browser: "Chrome",
@@ -44,63 +43,57 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
   (it) => {
     it.effect("keeps pairing-link DPoP and bearer sessions valid until explicitly revoked", () =>
       Effect.gen(function* () {
-        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
         const sessions = yield* SessionStore.SessionStore;
-        const admin = yield* serverAuth.issueSession({ label: "Owner" });
-        const key = makeDpopKey();
-        const other = makeDpopKey();
-        const pair = (proofKeyThumbprint?: string) =>
-          serverAuth
+        const admin = yield* auth.issueSession({ label: "Owner" });
+        const [key, other] = [makeDpopKey(), makeDpopKey()];
+        const pair = (thumb?: string) =>
+          auth
             .issuePairingCredential({ scopes: ["orchestration:read"] })
             .pipe(
-              Effect.flatMap((pairing) =>
-                serverAuth.exchangeBootstrapCredentialForAccessToken(
-                  pairing.credential,
+              Effect.flatMap((p) =>
+                auth.exchangeBootstrapCredentialForAccessToken(
+                  p.credential,
                   undefined,
-                  requestMetadata,
-                  proofKeyThumbprint ? { proofKeyThumbprint } : undefined,
+                  meta,
+                  thumb ? { proofKeyThumbprint: thumb } : undefined,
                 ),
               ),
             );
-        const sessionExpiry = (sessionId: string) =>
-          serverAuth
+        const expiryOf = (sid: string) =>
+          auth
             .listClientSessions(admin.sessionId)
             .pipe(
-              Effect.map(
-                (list) => list.find((s) => s.sessionId === sessionId)?.expiresAt.epochMilliseconds,
-              ),
+              Effect.map((l) => l.find((s) => s.sessionId === sid)?.expiresAt.epochMilliseconds),
             );
+        const refused = (token: string, thumb: string) =>
+          auth.renewAccessToken(token, thumb, Effect.die("Invalid credentials")).pipe(Effect.flip);
 
-        const pairedDeadline = Date.parse("9999-12-31T23:59:59.999Z");
+        const deadline = Date.parse("9999-12-31T23:59:59.999Z");
         const paired = yield* pair(key.thumbprint);
-        expect(paired.expires_in).toBe(60 * 60);
+        expect(paired.expires_in).toBe(3600);
         const { sessionId } = yield* sessions.verify(paired.access_token);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedDeadline);
+        expect(yield* expiryOf(sessionId)).toBe(deadline);
 
         yield* TestClock.adjust("20 days");
         const replay = new EnvironmentAuth.ServerAuthInvalidCredentialError({
           dpopFailureReason: "replay",
         });
         expect(
-          yield* serverAuth
+          yield* auth
             .renewAccessToken(paired.access_token, key.thumbprint, Effect.fail(replay))
             .pipe(Effect.flip),
         ).toBe(replay);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedDeadline);
+        expect(yield* expiryOf(sessionId)).toBe(deadline);
 
-        const renewed = yield* serverAuth.renewAccessToken(
+        const renewed = yield* auth.renewAccessToken(
           paired.access_token,
           key.thumbprint,
           Effect.void,
         );
         expect(renewed.scope).toBe("orchestration:read");
         expect((yield* sessions.verify(renewed.access_token)).sessionId).toBe(sessionId);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedDeadline);
-
-        const refused = (token: string, thumbprint: string) =>
-          serverAuth
-            .renewAccessToken(token, thumbprint, Effect.die("Invalid credentials"))
-            .pipe(Effect.flip);
+        expect(yield* expiryOf(sessionId)).toBe(deadline);
         expect((yield* refused(renewed.access_token, other.thumbprint))._tag).toBe(
           "ServerAuthInvalidCredentialError",
         );
@@ -109,8 +102,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect((yield* refused(bearer.access_token, key.thumbprint))._tag).toBe(
           "ServerAuthInvalidCredentialError",
         );
-
-        expect(yield* serverAuth.revokeClientSession(admin.sessionId, sessionId)).toBe(true);
+        expect(yield* auth.revokeClientSession(admin.sessionId, sessionId)).toBe(true);
         expect(yield* refused(renewed.access_token, key.thumbprint)).toMatchObject({
           _tag: "ServerAuthInvalidCredentialError",
           credentialFailureReason: "session_revoked",
@@ -118,14 +110,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         const idle = yield* pair(key.thumbprint);
         yield* TestClock.adjust("400 days");
-        const resumed = yield* serverAuth.renewAccessToken(
-          idle.access_token,
-          key.thumbprint,
-          Effect.void,
-        );
-        expect(resumed.expires_in).toBe(60 * 60);
+        expect(
+          (yield* auth.renewAccessToken(idle.access_token, key.thumbprint, Effect.void)).expires_in,
+        ).toBe(3600);
         expect((yield* sessions.verify(bearer.access_token)).subject).toBe("one-time-token");
-      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+      }).pipe(Effect.provide(layerAuth)),
     );
   },
 );
