@@ -1,22 +1,11 @@
-import type {
-  EnvironmentId,
-  ThreadId,
-  TurnItemId,
-  UserInputAttachmentAnswerPayload,
-  UserInputAttachments,
-} from "@t3tools/contracts";
+import type { EnvironmentId, UserInputAttachments } from "@t3tools/contracts";
 import { Image } from "expo-image";
-import { useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import {
-  getQuestionAnswerHistory,
-  type userInputRequestQuestions,
-} from "@t3tools/client-runtime/work-log/user-input";
+import type { getQuestionAnswerHistory } from "@t3tools/client-runtime/work-log/user-input";
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
-import { useTranslatedQuestionAnswer } from "./ThreadTranslation";
 
 function AnswerFile(props: {
   environmentId: EnvironmentId;
@@ -49,21 +38,11 @@ function AnswerFile(props: {
 
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
-  threadId?: ThreadId;
-  itemId?: TurnItemId;
-  answer: UserInputAttachmentAnswerPayload;
-  questions?: ReturnType<typeof userInputRequestQuestions>;
+  entries: ReturnType<typeof getQuestionAnswerHistory>["entries"];
 }) {
-  const messages = useMessages();
-  const translated = useTranslatedQuestionAnswer(
-    props.threadId ? { environmentId: props.environmentId, threadId: props.threadId } : null,
-    props.itemId,
-    props.answer,
-  );
-  const { entries } = getQuestionAnswerHistory(translated.answer, props.questions, messages);
   return (
     <View className="ms-8 gap-2 pt-1.5">
-      {entries.map(({ id, question, text, attachments }) => (
+      {props.entries.map(({ id, question, text, attachments }) => (
         <View key={id} className="gap-1">
           {question ? <Text className="text-sm text-foreground-muted">{question}</Text> : null}
           {text ? <Text className="ms-3 text-sm text-foreground">{text}</Text> : null}
@@ -76,7 +55,6 @@ export function QuestionAnswerHistory(props: {
           ))}
         </View>
       ))}
-      {translated.action}
     </View>
   );
 }

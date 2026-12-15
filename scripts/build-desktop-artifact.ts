@@ -43,6 +43,7 @@ import {
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import { buildWindowsDaemonTrayCommand } from "./custom/windows-daemon-tray.ts";
 import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -4051,26 +4052,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
   yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
   if (options.platform === "win") {
-    const compiler =
-      (yield* HostProcess.Platform) === "win32"
-        ? path.join(
-            (yield* HostProcess.Environment).SystemRoot ?? "C:\\Windows",
-            "Microsoft.NET/Framework64/v4.0.30319/csc.exe",
-          )
-        : "mcs";
-    yield* runCommand(
-      ChildProcess.make(compiler, [
-        "-nologo",
-        "-target:winexe",
-        "-optimize+",
-        "-codepage:65001",
-        "-r:System.Windows.Forms.dll",
-        "-r:System.Drawing.dll",
-        "-out:" + path.join(stageResourcesDir, "t3-daemon-tray.exe"),
-        path.join(repoRoot, "native/windows-daemon-tray/Tray.cs"),
-      ]),
-      { label: "Build Windows daemon tray", verbose: options.verbose },
-    );
+    yield* runCommand(yield* buildWindowsDaemonTrayCommand(repoRoot, stageResourcesDir), {
+      label: "Build Windows daemon tray",
+      verbose: options.verbose,
+    });
   }
   if (options.platform === "linux") {
     const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");

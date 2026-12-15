@@ -1,5 +1,5 @@
 import * as NodeOS from "node:os";
-import { daemonSecret, usesSharedDaemon } from "../custom/daemon.ts";
+import { daemonChildEnv, daemonSecret, usesSharedDaemon } from "../custom/daemon.ts";
 
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
@@ -579,14 +579,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       env: {
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
-        ...(usesSharedDaemon(environment)
-          ? {
-              T3CODE_DAEMON_TRAY: environment.path.join(
-                environment.resourcesPath,
-                "t3-daemon-tray.exe",
-              ),
-            }
-          : {}),
+        ...daemonChildEnv(environment),
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,

@@ -29,7 +29,7 @@ import {
   threadListLayoutTime,
   type ThreadListItem,
 } from "./threadList";
-import { computeThreadMoveAvailability, type ThreadMoveAvailability } from "./threadOrder";
+import { computeThreadMoveAvailability } from "./threadOrder";
 
 /**
  * Screens' select handlers read the content-only key set; a fresh one per list rebuild gave
@@ -180,7 +180,6 @@ export function useThreadList(input: {
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly settledLimit: number;
-  readonly directorySidebar?: boolean;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
@@ -207,13 +206,8 @@ export function useThreadList(input: {
   );
   const inbox = useMemo(
     () =>
-      input.directorySidebar
-        ? null
-        : observeInbox(
-            workingShelfEnabled && projectFolders === null ? threads : null,
-            inboxVersion,
-          ),
-    [threads, workingShelfEnabled, projectFolders, inboxVersion, input.directorySidebar],
+      observeInbox(workingShelfEnabled && projectFolders === null ? threads : null, inboxVersion),
+    [threads, workingShelfEnabled, projectFolders, inboxVersion],
   );
   // Section order does not depend on reorder permissions, so host readiness updates skip re-sorting.
   const orderedReorderSections = useMemo(
@@ -259,7 +253,6 @@ export function useThreadList(input: {
       : reorderableSectionMask(orderedReorderSections.active, input.activeReorderEnvironmentIds);
   // Compute move availability per section; per-row planning is quadratic.
   const moveAvailability = useMemo(() => {
-    if (input.directorySidebar) return new Map<string, ThreadMoveAvailability>();
     const sectionAvailability = (
       section: "pinned" | "active",
       ordered: ReadonlyArray<LayoutInput["threads"][number]>,
@@ -282,7 +275,6 @@ export function useThreadList(input: {
     ]);
   }, [
     threads,
-    input.directorySidebar,
     input.pendingOrder,
     orderedReorderSections,
     pinnedReorderMask,
@@ -305,8 +297,7 @@ export function useThreadList(input: {
     scopes,
     expanded: input.settledShelfExpanded,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount:
-      !input.directorySidebar && input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+    visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
   const layout = useMemo(
@@ -332,12 +323,13 @@ export function useThreadList(input: {
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
-        ...(inbox && { inboxReturnAt: inbox.returnedAt, isWorking: inbox.isWorking }),
+        inboxReturnAt: inbox.returnedAt,
+        isWorking: inbox.isWorking,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
         toggledGroupKeys: input.toggledGroupKeys,
-        ...(input.directorySidebar ? {} : { isListedSettled: isListed }),
+        isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
             (thread) =>
@@ -367,13 +359,13 @@ export function useThreadList(input: {
       workingShelfEnabled,
       input.workingShelfExpanded,
       projectFolders,
-      inbox,
+      inbox.returnedAt,
+      inbox.isWorking,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.selectedThreadKey,
       input.toggledGroupKeys,
       isListed,
-      input.directorySidebar,
       unloadedCount,
       scopes,
     ],

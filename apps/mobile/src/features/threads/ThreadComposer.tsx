@@ -42,7 +42,7 @@ import {
   type RefObject,
 } from "react";
 import { Keyboard, Platform, View } from "react-native";
-import { ComposerMetrics } from "./ComposerMetrics";
+import { ComposerMetrics } from "./custom/ComposerMetrics";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";

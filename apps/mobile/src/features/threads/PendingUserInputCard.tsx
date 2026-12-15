@@ -42,7 +42,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
-import { useTranslatedUserInputQuestions } from "./ThreadTranslation";
+import { useTranslatedUserInputQuestions } from "./custom/ThreadTranslation";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -134,11 +134,7 @@ function QuestionText(props: {
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const { colorScheme } = useControlTheme();
-  const translated = useTranslatedUserInputQuestions(
-    { environmentId: props.environmentId, threadId: props.threadId },
-    props.pendingUserInput.itemId,
-    props.pendingUserInput.questions,
-  );
+  const translated = useTranslatedUserInputQuestions(props);
   const questions = translated.questions;
   const count = questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";

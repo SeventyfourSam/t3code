@@ -1,8 +1,7 @@
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
-import { daemonStartOnly, existingDaemon, usesSharedDaemon } from "../custom/daemon.ts";
+import { finishDaemonStartOnly, probeSharedDaemon } from "../custom/daemon.ts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -241,10 +240,7 @@ const startLocalBackend = Effect.gen(function* () {
     return yield* new DesktopDevelopmentBackendPortRequiredError();
   }
 
-  const daemon =
-    usesSharedDaemon(environment) && !(settings.wslOnly && settings.wslBackendEnabled)
-      ? yield* Effect.promise(() => existingDaemon(environment.baseDir))
-      : undefined;
+  const daemon = yield* probeSharedDaemon(environment, settings);
   if (!daemon) yield* DesktopBackendPool.recoverLocalBackend;
   // A backend started while another server holds this home's lock can only exit with code 78.
   if (
@@ -308,11 +304,7 @@ const startLocalBackend = Effect.gen(function* () {
     yield* desktopWindow.showConnectingSplash;
   }
   yield* primaryBackend.start;
-  if (usesSharedDaemon(environment) && daemonStartOnly()) {
-    yield* primaryBackend.waitForReady(Duration.minutes(3));
-    yield* (yield* ElectronApp.ElectronApp).quit;
-    return false;
-  }
+  if (yield* finishDaemonStartOnly(environment, primaryBackend)) return false;
   yield* logBootstrapInfo("bootstrap backend start requested");
   yield* Effect.forkScoped(restartOnFeatureFlagChange(primaryBackend));
   // The renderer asks for this token first; minting it at readiness saves a round trip.

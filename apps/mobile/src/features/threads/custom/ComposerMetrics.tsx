@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   composerMetricLabels,
   composerMetricOrder,
@@ -20,19 +21,18 @@ import {
   type ScopedThreadRef,
   type ServerConfig,
 } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
 import { useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
-import { serverEnvironment } from "../../state/server";
-import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { AppText } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { useNowMinuteMs } from "../../lib/clock";
-import { useQuietThreadStructure } from "../../state/use-thread-detail";
+import { SymbolView } from "../../../components/ui/AppSymbol";
+import { AppText } from "../../../components/ui/AppText";
+import { useNowMinuteMs } from "../../../lib/clock";
+import { serverEnvironment } from "../../../state/server";
+import { enqueueThreadOutboxMessage } from "../../../state/thread-outbox";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import { useQuietThreadStructure } from "../../../state/use-thread-detail";
 
-const icons = {
+const ICONS = {
   context: "chart.pie",
   cache: "cylinder",
   speed: "speedometer",
@@ -40,30 +40,19 @@ const icons = {
   weekly: "calendar",
 } as const;
 
-function mobileTextClass(tone: ComposerMetricTone): string {
-  switch (tone) {
-    case "warning":
-      return "text-2xs tabular-nums text-warning-foreground";
-    case "danger":
-      return "text-2xs tabular-nums font-t3-medium text-danger-foreground";
-    case "suggest":
-      return "text-2xs tabular-nums font-t3-bold text-danger-foreground";
-    default:
-      return "text-2xs tabular-nums text-foreground-muted";
-  }
-}
+const TEXT_CLASS: Record<ComposerMetricTone, string> = {
+  normal: "text-2xs tabular-nums text-foreground-muted",
+  warning: "text-2xs tabular-nums text-warning-foreground",
+  danger: "text-2xs tabular-nums font-t3-medium text-danger-foreground",
+  suggest: "text-2xs tabular-nums font-t3-bold text-danger-foreground",
+};
 
-function mobileTintClass(tone: ComposerMetricTone): string {
-  switch (tone) {
-    case "warning":
-      return "accent-warning-foreground";
-    case "danger":
-    case "suggest":
-      return "accent-danger-foreground";
-    default:
-      return "accent-icon-subtle";
-  }
-}
+const TINT_CLASS: Record<ComposerMetricTone, string> = {
+  normal: "accent-icon-subtle",
+  warning: "accent-warning-foreground",
+  danger: "accent-danger-foreground",
+  suggest: "accent-danger-foreground",
+};
 
 export function ComposerMetrics(props: {
   compactWidth: number | undefined;
@@ -84,15 +73,15 @@ export function ComposerMetrics(props: {
   );
   const refresh = useAtomCommand(serverEnvironment.refreshProviders, "Refresh usage limits");
   const [pending, setPending] = useState(false);
+
   const onRefresh = async () => {
     if (pending || !canRefresh) return;
     setPending(true);
     await refresh({ environmentId: props.environmentId, input: { instanceId, usageOnly: true } })
       .catch(() => undefined)
-      .finally(() => {
-        setPending(false);
-      });
+      .finally(() => setPending(false));
   };
+
   const metrics = {
     ...composerTurnMetrics(structure?.projection, instanceId, model),
     ...composerQuotaMetrics(
@@ -103,17 +92,16 @@ export function ComposerMetrics(props: {
       now,
     ),
   };
-
-  const provider = props.config?.providers.find((entry) => entry.instanceId === instanceId);
   const supportsCompact = Boolean(
-    provider?.slashCommands.some((command) => command.name === "compact"),
+    props.config?.providers
+      .find((entry) => entry.instanceId === instanceId)
+      ?.slashCommands.some((command) => command.name === "compact"),
   );
   const canCompact =
     Boolean(props.threadRef) &&
     props.canOperateThread !== false &&
     !props.isRunning &&
     supportsCompact;
-
   const contextRange = formatComposerContextRange(
     metrics.contextUsedTokens,
     metrics.contextLimitTokens,
@@ -144,7 +132,6 @@ export function ComposerMetrics(props: {
         text: gt`Compact`,
         style: "destructive",
         onPress: () => {
-          const nowIso = new Date().toISOString();
           const rand = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
           void enqueueThreadOutboxMessage({
             environmentId: threadRef.environmentId,
@@ -156,7 +143,7 @@ export function ComposerMetrics(props: {
             modelSelection: props.selection,
             runtimeMode: structure?.projection?.thread.runtimeMode ?? "full-access",
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-            createdAt: nowIso,
+            createdAt: new Date().toISOString(),
           });
         },
       },
@@ -183,10 +170,10 @@ export function ComposerMetrics(props: {
     >
       {composerMetricOrder.map((metric) => {
         const tone = resolveComposerMetricTone(metric, metrics);
-        const value =
-          metric === "context"
-            ? formatComposerMetric("context", metrics.contextUsedTokens)
-            : formatComposerMetric(metric, metrics[metric]);
+        const value = formatComposerMetric(
+          metric,
+          metric === "context" ? metrics.contextUsedTokens : metrics[metric],
+        );
         const isQuotaRefresh = canRefresh && (metric === "fiveHour" || metric === "weekly");
         const isContextButton = metric === "context" && supportsCompact && Boolean(props.threadRef);
         const actionable = isQuotaRefresh || isContextButton;
@@ -200,9 +187,8 @@ export function ComposerMetrics(props: {
               : metric === "weekly"
                 ? formatQuotaResetTime(metrics.weeklyResetsAt)
                 : null;
-        const metricLabel = m(composerMetricLabels[metric]);
+        const label = m(composerMetricLabels[metric]);
         const Item = actionable ? Pressable : View;
-        const suggestPill = metric === "context" && tone === "suggest";
         return (
           <Item
             key={metric}
@@ -218,17 +204,15 @@ export function ComposerMetrics(props: {
                 }
               : {})}
             accessible
-            accessibilityLabel={
-              (detail !== null ? `${metricLabel} · ${detail}` : metricLabel) + " " + value
-            }
+            accessibilityLabel={`${detail !== null ? `${label} · ${detail}` : label} ${value}`}
             className={
-              suggestPill
+              metric === "context" && tone === "suggest"
                 ? "flex-row items-center gap-1 rounded-full bg-danger px-1.5 py-0.5"
                 : "flex-row items-center gap-1"
             }
           >
-            <SymbolView name={icons[metric]} size={12} tintColorClassName={mobileTintClass(tone)} />
-            <AppText className={mobileTextClass(tone)}>{value}</AppText>
+            <SymbolView name={ICONS[metric]} size={12} tintColorClassName={TINT_CLASS[tone]} />
+            <AppText className={TEXT_CLASS[tone]}>{value}</AppText>
           </Item>
         );
       })}

@@ -8,7 +8,10 @@ import {
   WorkLogIconSlot,
   WorkLogPressable,
 } from "./work-log-layout";
-import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
+import {
+  TranslatedQuestionAnswerHistory as QuestionAnswerHistory,
+  TranslatedTurnItem,
+} from "./custom/ThreadTranslation";
 import { McpSignInSheet, type McpSignInTarget } from "./McpSignInSheet";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import {
@@ -109,7 +112,6 @@ import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText"
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { ThreadMarkdownImage } from "./ThreadMarkdownImage";
-import { TranslatedThreadText } from "./ThreadTranslation";
 import Animated, {
   FadeIn,
   FadeOut,
@@ -551,29 +553,23 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
 
   const plan = props.activities[0]?.projectedItem.item;
   if (plan?.type === "proposed_plan") {
-    return (
-      <TranslatedThreadText
-        key={plan.id}
+    const render = (markdown: string) => (
+      <ProposedPlanCard
         environmentId={props.environmentId}
-        threadId={plan.threadId}
-        itemId={plan.id}
-        original={plan.markdown}
-        streaming={plan.streaming}
-      >
-        {(text, _showingTranslation, action) => (
-          <>
-            <ProposedPlanCard
-              environmentId={props.environmentId}
-              workspaceRoot={props.workspaceRoot}
-              markdown={text}
-              renderMarkdown={(markdown) =>
-                props.renderReasoning(markdown, { sourceId: MessageId.make(plan.id) })
-              }
-            />
-            {action}
-          </>
-        )}
-      </TranslatedThreadText>
+        workspaceRoot={props.workspaceRoot}
+        markdown={markdown}
+        renderMarkdown={(text) =>
+          props.renderReasoning(text, { sourceId: MessageId.make(plan.id) })
+        }
+      />
+    );
+    return (
+      <TranslatedTurnItem
+        environmentId={props.environmentId}
+        item={plan}
+        text={plan.markdown}
+        render={render}
+      />
     );
   }
 
@@ -639,23 +635,13 @@ function ThreadReasoningGroupEntry(props: {
     props.row.projectedItem.item.type === "reasoning" ? props.row.projectedItem.item : null;
   return (
     <View>
-      {text && reasoningItem ? (
-        <TranslatedThreadText
+      {text ? (
+        <TranslatedTurnItem
           environmentId={props.environmentId}
-          threadId={reasoningItem.threadId}
-          itemId={reasoningItem.id}
-          original={text}
-          streaming={reasoningItem.streaming}
-        >
-          {(translatedText, _showingTranslation, action) => (
-            <>
-              {props.renderReasoning(translatedText, { copyThought: status === null })}
-              {action}
-            </>
-          )}
-        </TranslatedThreadText>
-      ) : text ? (
-        props.renderReasoning(text, { copyThought: status === null })
+          item={reasoningItem}
+          text={text}
+          render={(value) => props.renderReasoning(value, { copyThought: status === null })}
+        />
       ) : null}
       {status ? (
         <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
@@ -1532,8 +1518,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           {answer ? (
             <QuestionAnswerHistory
               environmentId={props.environmentId}
-              threadId={shownItem.threadId}
-              itemId={shownItem.id}
+              item={shownItem}
               answer={answer}
               questions={userInputRequestQuestions(row.projectedItem.item)}
             />
@@ -1568,24 +1553,15 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             className="max-h-60"
             contentContainerStyle={{ paddingRight: 8 }}
           >
-            {reasoning && reasoningText !== null ? (
+            {reasoningText !== null ? (
               <>
                 {reasoningText ? (
-                  <TranslatedThreadText
-                    key={reasoning.id}
+                  <TranslatedTurnItem
                     environmentId={props.environmentId}
-                    threadId={reasoning.threadId}
-                    itemId={reasoning.id}
-                    original={reasoningText}
-                    streaming={reasoning.streaming}
-                  >
-                    {(text, _showingTranslation, action) => (
-                      <>
-                        {props.renderReasoning(text)}
-                        {action}
-                      </>
-                    )}
-                  </TranslatedThreadText>
+                    item={reasoning}
+                    text={reasoningText}
+                    render={props.renderReasoning}
+                  />
                 ) : null}
                 {reasoningStatus ? (
                   <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">

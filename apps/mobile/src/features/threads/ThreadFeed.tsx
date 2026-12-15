@@ -29,7 +29,7 @@ import {
   ThreadMediaVisibleContext,
 } from "./ThreadMarkdownVideo";
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
-import { TranslatedThreadText } from "./ThreadTranslation";
+import { renderTranslatedMessage } from "./custom/ThreadTranslation";
 import {
   enrichedContextLinkCustomization,
   enrichedThreadLinkCustomization,
@@ -2917,23 +2917,16 @@ function renderFeedEntry(
           ) : null}
         </Animated.View>
       );
-      return (
-        <TranslatedThreadText
-          key={message.id}
-          environmentId={props.environmentId}
-          threadId={props.threadId}
-          messageId={message.id}
-          original={renderedText}
-          streaming={
-            !bubbleBodyVisible ||
-            !renderedText.trim() ||
-            entry.pendingMessage !== undefined ||
-            presentation.attribution !== null
-          }
-          sent
-        >
-          {renderUserMessage}
-        </TranslatedThreadText>
+      return renderTranslatedMessage(
+        props,
+        message.id,
+        renderedText,
+        !bubbleBodyVisible ||
+          !renderedText.trim() ||
+          entry.pendingMessage !== undefined ||
+          presentation.attribution !== null,
+        renderUserMessage,
+        true,
       );
     }
 
@@ -2964,9 +2957,7 @@ function renderFeedEntry(
               environmentId={props.environmentId}
               {...(showingTranslation
                 ? {}
-                : {
-                    citationSource: { threadId: props.threadId, messageId: message.id },
-                  })}
+                : { citationSource: { threadId: props.threadId, messageId: message.id } })}
               onCiteAssistantText={props.onCiteAssistantText}
               markdownStyles={styles}
               linkHandlers={props.markdownLinkHandlers}
@@ -3027,17 +3018,12 @@ function renderFeedEntry(
         )}
       </Animated.View>
     );
-    return (
-      <TranslatedThreadText
-        key={message.id}
-        environmentId={props.environmentId}
-        threadId={props.threadId}
-        messageId={message.id}
-        original={renderedText}
-        streaming={Boolean(message.streaming) || !renderedText.trim()}
-      >
-        {renderAssistantMessage}
-      </TranslatedThreadText>
+    return renderTranslatedMessage(
+      props,
+      message.id,
+      renderedText,
+      Boolean(message.streaming) || !renderedText.trim(),
+      renderAssistantMessage,
     );
   }
 

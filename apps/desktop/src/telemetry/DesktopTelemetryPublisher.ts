@@ -312,15 +312,12 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
         Ref.get(diagnosticsDemandSources).pipe(Effect.map((sources) => sources.size > 0)),
         Ref.get(hostPowerIntervals),
       ]);
-      const trigger = Queue.take(sampleTriggers).pipe(Effect.as(false));
-      const allowSuspendRecovery = yield* demand
-        ? trigger.pipe(
-            Effect.timeoutOrElse({
-              duration: sampleInterval(currentPower, demand, intervals),
-              orElse: () => Effect.succeed(true),
-            }),
-          )
-        : trigger;
+      const allowSuspendRecovery = yield* Effect.raceFirst(
+        Queue.take(sampleTriggers).pipe(Effect.as(false)),
+        demand
+          ? Effect.sleep(sampleInterval(currentPower, demand, intervals)).pipe(Effect.as(true))
+          : Effect.never,
+      );
       yield* sampleOnce(allowSuspendRecovery);
     }
   }).pipe(Effect.forkScoped);

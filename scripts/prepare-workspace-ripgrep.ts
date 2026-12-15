@@ -6,7 +6,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { Command } from "effect/cli";
 
 const prepare = Effect.fn("prepareWorkspaceRipgrep")(function* () {
   if ((yield* HostProcess.Platform) !== "win32") return;
@@ -49,8 +48,5 @@ exec "$(dirname "$0")/../$binary" "$@"
 });
 
 if (import.meta.main) {
-  Command.run(
-    Command.make("prepare-workspace-ripgrep", {}, () => prepare()),
-    { version: "0.0.0" },
-  ).pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
+  prepare().pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
 }

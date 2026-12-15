@@ -1226,42 +1226,43 @@ export function createThreadOutboxDelivery(): {
       };
     }
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
-    const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
+    const startTurnParams = {
       environmentId: queuedMessage.environmentId,
-      input: {
-        ...buildProjectThreadStartTurnInput(
-          {
-            projectId: creation.projectId,
-            projectCwd,
-            threadId: queuedMessage.threadId,
-            commandId: queuedMessage.commandId,
-            messageId: queuedMessage.messageId,
-            createdAt: queuedMessage.createdAt,
-            titleText: queuedMessage.text,
-            ...serializeComposerMessageForServer(
-              trimMessageText(queuedMessage.text),
-              uploadedComposerContext(
-                queuedMessage.context,
-                queuedMessage.attachments,
-                prepared.attachments,
-              ),
+      input: buildProjectThreadStartTurnInput(
+        {
+          projectId: creation.projectId,
+          projectCwd,
+          threadId: queuedMessage.threadId,
+          commandId: queuedMessage.commandId,
+          messageId: queuedMessage.messageId,
+          createdAt: queuedMessage.createdAt,
+          titleText: queuedMessage.text,
+          ...serializeComposerMessageForServer(
+            trimMessageText(queuedMessage.text),
+            uploadedComposerContext(
+              queuedMessage.context,
+              queuedMessage.attachments,
+              prepared.attachments,
             ),
-            uploadedAttachments: prepared.attachments,
-            modelSelection: sendSettings.modelSelection,
-            runtimeMode: sendSettings.runtimeMode,
-            interactionMode: sendSettings.interactionMode,
-            workspaceMode: workspace.workspaceMode,
-            branch: workspace.branch,
-            worktreePath: workspace.worktreePath,
-            startFromOrigin: workspace.startFromOrigin ?? false,
-            ...(workspace.repositories === undefined
-              ? {}
-              : { worktreeRepositories: workspace.repositories }),
-          },
-          m,
-        ),
-        manualComposer: true,
-      },
+          ),
+          uploadedAttachments: prepared.attachments,
+          modelSelection: sendSettings.modelSelection,
+          runtimeMode: sendSettings.runtimeMode,
+          interactionMode: sendSettings.interactionMode,
+          workspaceMode: workspace.workspaceMode,
+          branch: workspace.branch,
+          worktreePath: workspace.worktreePath,
+          startFromOrigin: workspace.startFromOrigin ?? false,
+          ...(workspace.repositories === undefined
+            ? {}
+            : { worktreeRepositories: workspace.repositories }),
+        },
+        m,
+      ),
+    };
+    const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
+      ...startTurnParams,
+      input: { ...startTurnParams.input, manualComposer: true },
     });
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn", m);

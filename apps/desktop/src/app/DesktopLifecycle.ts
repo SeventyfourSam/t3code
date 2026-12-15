@@ -22,6 +22,7 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import { stopSharedDaemonForEnvironment } from "../custom/daemon.ts";
 
 export class DesktopLifecycleRelaunchError extends Schema.TaggedError<DesktopLifecycleRelaunchError>()(
   "DesktopLifecycleRelaunchError",
@@ -233,11 +234,7 @@ export const make = DesktopLifecycle.of({
       yield* Ref.set(state.quitting, true);
       const shutdown = requestDesktopShutdownAndWait();
       yield* channelSwitch ? shutdown.pipe(Effect.timeout(SHUTDOWN_STALL_THRESHOLD)) : shutdown;
-      if (usesSharedDaemon(environment)) {
-        yield* Effect.promise(async () =>
-          stopSharedDaemon(await daemonSecret(environment.baseDir)),
-        );
-      }
+      yield* stopSharedDaemonForEnvironment(environment);
       if (environment.isDevelopment && !channelSwitch) {
         yield* electronApp.exit(75);
         return;
@@ -371,4 +368,3 @@ export const make = DesktopLifecycle.of({
 });
 
 export const layer = Layer.succeed(DesktopLifecycle, make);
-import { daemonSecret, stopSharedDaemon, usesSharedDaemon } from "../custom/daemon.ts";
