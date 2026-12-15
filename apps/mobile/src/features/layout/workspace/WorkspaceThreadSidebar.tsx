@@ -12,7 +12,7 @@ import { NativeWorkspaceTabActivityContext } from "../../../native/v5-workspace-
 import { usePendingTaskListActions } from "../../home/usePendingTaskListActions";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../adaptive-workspace-context";
 import { openSettings } from "../../settings/settings-navigation";
-import { ThreadNavigationSidebar } from "../../threads/custom/CustomThreadNavigationSidebar";
+import { ThreadNavigationSidebar } from "../../threads/ThreadNavigationSidebar";
 import { useOpenThreadPullRequests } from "../../threads/use-open-thread-pull-requests";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 

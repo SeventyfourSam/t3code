@@ -1236,11 +1236,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   compactWidth={
                     compactEditor.isExpanded ? undefined : Math.min(180, compactRowWidth * 0.23)
                   }
-                  environmentId={props.environmentId}
-                  threadRef={props.metricsThreadRef}
+                  composer={props}
                   selection={currentModelSelection}
-                  config={props.serverConfig}
-                  canOperateThread={props.canOperateThread}
                   isRunning={showStopAction}
                 />
                 {modelControl}

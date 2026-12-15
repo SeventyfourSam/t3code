@@ -55,11 +55,7 @@ import {
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
-import {
-  useThreadListProjectFolders,
-  useThreadList,
-  useThreadListSnoozePresets,
-} from "./useThreadList";
+import { useThreadListProjectFolders, useThreadListSnoozePresets } from "./useThreadList";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
@@ -116,10 +112,12 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useThreadSearchHistory } from "../home/useThreadSearchHistory";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useThreadListSelection } from "./ThreadListSelectionBar";
+import * as CustomSidebar from "./custom/CustomThreadNavigationSidebar";
 
 type SidebarListItem =
   | ThreadListRowItem
   | ThreadListShelfSpacerItem
+  | CustomSidebar.Item
   | {
       readonly type: "list-show-more";
       readonly key: string;
@@ -373,7 +371,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
     olderSettledFailed,
-  } = useThreadList({
+    renderItem: renderCustomItem,
+  } = CustomSidebar.useSidebar({
+    ctx: { threads, projects, environments, projectByKey },
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -533,9 +533,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     rowLayout,
     threadSwipes,
     listedThreadGroups,
+    searching,
   };
   useThreadJumpShortcuts(threadListItems, handleSelectThread, props.onOpenPendingTask);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
+    if (CustomSidebar.isItem(previous) || CustomSidebar.isItem(item))
+      return CustomSidebar.equal(previous, item);
     if (previous.type === "list-shelf-spacer" && item.type === "list-shelf-spacer") {
       return true;
     }
@@ -547,7 +550,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
     return false;
   };
-  const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
+  const renderRow = ({ item }: { readonly item: Exclude<SidebarListItem, CustomSidebar.Item> }) => {
     switch (item.type) {
       case "list-shelf-spacer":
         return <ThreadListShelfSpacer store={shelfAnchor.store} />;
@@ -754,6 +757,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         );
     }
   };
+  const renderListItem = ({ item }: { readonly item: SidebarListItem }) =>
+    renderCustomItem(item, renderRow);
   const header = (
     <WorkspaceListHeader
       accessibilityLabel={gt`${{ appName: "T3 Code" }}, Threads`}

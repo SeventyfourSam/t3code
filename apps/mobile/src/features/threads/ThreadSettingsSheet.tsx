@@ -586,7 +586,7 @@ function ThreadSettingsSessionProvider(
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
   const value = {
-    ...(props.threadId ? { threadId: props.threadId } : {}),
+    threadId: props.threadId,
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
@@ -918,10 +918,7 @@ function ThreadSettingsOptionsItem(props: {
             </Animated.View>
           );
         })}
-        <ThreadTranslationSettingRow
-          environmentId={session.environmentId}
-          threadId={session.threadId}
-        />
+        <ThreadTranslationSettingRow {...session} />
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
             isLast

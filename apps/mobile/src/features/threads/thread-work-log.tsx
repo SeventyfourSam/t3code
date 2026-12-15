@@ -10,7 +10,7 @@ import {
 } from "./work-log-layout";
 import {
   TranslatedQuestionAnswerHistory as QuestionAnswerHistory,
-  TranslatedTurnItem,
+  renderTranslatedTurnItem,
 } from "./custom/ThreadTranslation";
 import { McpSignInSheet, type McpSignInTarget } from "./McpSignInSheet";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
@@ -563,14 +563,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
         }
       />
     );
-    return (
-      <TranslatedTurnItem
-        environmentId={props.environmentId}
-        item={plan}
-        text={plan.markdown}
-        render={render}
-      />
-    );
+    return renderTranslatedTurnItem(props.environmentId, plan, plan.markdown, render);
   }
 
   if (
@@ -631,18 +624,13 @@ function ThreadReasoningGroupEntry(props: {
         : fetchedDetail.data
           ? gt`Output is no longer available.`
           : gt`Loading output…`;
-  const reasoningItem =
-    props.row.projectedItem.item.type === "reasoning" ? props.row.projectedItem.item : null;
   return (
     <View>
-      {text ? (
-        <TranslatedTurnItem
-          environmentId={props.environmentId}
-          item={reasoningItem}
-          text={text}
-          render={(value) => props.renderReasoning(value, { copyThought: status === null })}
-        />
-      ) : null}
+      {text
+        ? renderTranslatedTurnItem(props.environmentId, props.row.projectedItem.item, text, (v) =>
+            props.renderReasoning(v, { copyThought: status === null }),
+          )
+        : null}
       {status ? (
         <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
           {status}
@@ -1555,14 +1543,14 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           >
             {reasoningText !== null ? (
               <>
-                {reasoningText ? (
-                  <TranslatedTurnItem
-                    environmentId={props.environmentId}
-                    item={reasoning}
-                    text={reasoningText}
-                    render={props.renderReasoning}
-                  />
-                ) : null}
+                {reasoningText
+                  ? renderTranslatedTurnItem(
+                      props.environmentId,
+                      reasoning,
+                      reasoningText,
+                      props.renderReasoning,
+                    )
+                  : null}
                 {reasoningStatus ? (
                   <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
                     {reasoningStatus}

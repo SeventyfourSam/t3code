@@ -2072,12 +2072,12 @@ function ThreadDetailBody(
                   </ComposerPanels>
                 </View>
 
-                {!isProviderSubagent ? (
+                {!isProviderSubagent && (
                   <ThreadTranslationControls
                     environmentId={props.environmentId}
                     threadId={props.selectedThread.id}
                   />
-                ) : null}
+                )}
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
                   {isProviderSubagent ? (

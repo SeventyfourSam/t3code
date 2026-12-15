@@ -6,15 +6,11 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 static class Tray {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string RunValue = "T3 Code daemon";
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunValue = "T3 Code daemon";
+    static string Q(string p) { return "\"" + p.TrimEnd('\\') + "\""; }
 
-    static string Quote(string path) { return "\"" + path.TrimEnd('\\') + "\""; }
-
-    static void OpenDesktop(string exe, string home, bool background) {
-        var info = new ProcessStartInfo(exe, background ? "--daemon-start" : "") {
-            UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)
-        };
+    static void OpenDesktop(string exe, string home, bool bg) {
+        var info = new ProcessStartInfo(exe, bg ? "--daemon-start" : "") { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) };
         info.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
         info.EnvironmentVariables.Remove("T3CODE_CUSTOM_SHARED_DAEMON");
         info.EnvironmentVariables["T3CODE_HOME"] = home;
@@ -35,18 +31,14 @@ static class Tray {
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey)) {
             var handle = window.Handle;
             var zh = System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh");
-            menu.Items.Add(zh ? "打开 T3 Code" : "Open T3 Code", null, (s, e) => OpenDesktop(exe, home, false));
-            string login = Quote(Application.ExecutablePath) + " --login " + Quote(exe) + " " + Quote(home);
+            string login = Q(Application.ExecutablePath) + " --login " + Q(exe) + " " + Q(home);
             var start = new ToolStripMenuItem(zh ? "登录 Windows 时启动服务端" : "Start server at Windows sign-in");
             menu.Opening += (s, e) => start.Checked = String.Equals(run.GetValue(RunValue) as string, login, StringComparison.OrdinalIgnoreCase);
-            start.Click += (s, e) => {
-                if (start.Checked) run.DeleteValue(RunValue, false);
-                else run.SetValue(RunValue, login, RegistryValueKind.String);
-            };
-            menu.Items.Add(start);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(zh ? "停止服务端" : "Stop server", null, (s, e) => {
-                Console.WriteLine("stop"); Console.Out.Flush();
+            start.Click += (s, e) => { if (start.Checked) run.DeleteValue(RunValue, false); else run.SetValue(RunValue, login, RegistryValueKind.String); };
+            menu.Items.AddRange(new ToolStripItem[] {
+                new ToolStripMenuItem(zh ? "打开 T3 Code" : "Open T3 Code", null, (s, e) => OpenDesktop(exe, home, false)),
+                start, new ToolStripSeparator(),
+                new ToolStripMenuItem(zh ? "停止服务端" : "Stop server", null, (s, e) => { Console.WriteLine("stop"); Console.Out.Flush(); }),
             });
             tray.DoubleClick += (s, e) => OpenDesktop(exe, home, false);
             tray.Visible = true;

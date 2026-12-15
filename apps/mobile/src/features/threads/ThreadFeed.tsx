@@ -29,7 +29,7 @@ import {
   ThreadMediaVisibleContext,
 } from "./ThreadMarkdownVideo";
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
-import { renderTranslatedMessage } from "./custom/ThreadTranslation";
+import { renderTranslatedMessage, type TranslatedRenderer } from "./custom/ThreadTranslation";
 import {
   enrichedContextLinkCustomization,
   enrichedThreadLinkCustomization,
@@ -2629,11 +2629,7 @@ function renderFeedEntry(
         (foldRowId !== null ||
           renderedText.trim().length > 0 ||
           visibleAttachments.length + pendingBubbleAttachments.length > 0);
-      const renderUserMessage = (
-        text: string,
-        _showingTranslation: boolean,
-        translationAction: ReactNode,
-      ) => (
+      const renderUserMessage: TranslatedRenderer = (text, _, translationAction) => (
         <Animated.View
           // A prompt sits close to its own response; the answer's margin separates turns.
           className={cn("items-end", props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2")}
@@ -2919,13 +2915,10 @@ function renderFeedEntry(
       );
       return renderTranslatedMessage(
         props,
-        message.id,
+        message,
         renderedText,
-        !bubbleBodyVisible ||
-          !renderedText.trim() ||
-          entry.pendingMessage !== undefined ||
-          presentation.attribution !== null,
         renderUserMessage,
+        !bubbleBodyVisible || Boolean(entry.pendingMessage || presentation.attribution),
         true,
       );
     }
@@ -2936,10 +2929,10 @@ function renderFeedEntry(
 
     const readAloudId = `${props.environmentId}:${props.threadId}:${message.id}`;
     const enterAnimated = isFreshTimestamp(message.createdAt);
-    const renderAssistantMessage = (
-      text: string,
-      showingTranslation: boolean,
-      translationAction: ReactNode,
+    const renderAssistantMessage: TranslatedRenderer = (
+      text,
+      showingTranslation,
+      translationAction,
     ) => (
       <Animated.View
         className={cn(
@@ -2955,9 +2948,9 @@ function renderFeedEntry(
             <AssistantMarkdownContent
               markdown={text}
               environmentId={props.environmentId}
-              {...(showingTranslation
-                ? {}
-                : { citationSource: { threadId: props.threadId, messageId: message.id } })}
+              citationSource={
+                showingTranslation ? undefined : { threadId: props.threadId, messageId: message.id }
+              }
               onCiteAssistantText={props.onCiteAssistantText}
               markdownStyles={styles}
               linkHandlers={props.markdownLinkHandlers}
@@ -3018,13 +3011,7 @@ function renderFeedEntry(
         )}
       </Animated.View>
     );
-    return renderTranslatedMessage(
-      props,
-      message.id,
-      renderedText,
-      Boolean(message.streaming) || !renderedText.trim(),
-      renderAssistantMessage,
-    );
+    return renderTranslatedMessage(props, message, renderedText, renderAssistantMessage);
   }
 
   if (entry.activities[0]?.projectedItem.item.type === "subagent") {

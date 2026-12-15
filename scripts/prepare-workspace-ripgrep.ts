@@ -9,44 +9,28 @@ import * as Path from "effect/Path";
 
 const prepare = Effect.fn("prepareWorkspaceRipgrep")(function* () {
   if ((yield* HostProcess.Platform) !== "win32") return;
-  const arch = yield* HostProcess.Architecture;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
+  const [arch, fs, path] = yield* Effect.all([
+    HostProcess.Architecture,
+    FileSystem.FileSystem,
+    Path.Path,
+  ]);
   const modules = yield* path.fromFileUrl(new URL("../node_modules/", import.meta.url));
   const native = `@cursor/sdk-win32-${arch}/bin/rg.exe`;
   if (!(yield* fs.exists(path.join(modules, native)))) return;
-
-  // Windows and WSL share node_modules. Both Cursor platform packages publish the same bin name.
   const bin = path.join(modules, ".bin");
-  yield* fs.writeFileString(
-    path.join(bin, "rg.cmd"),
-    `@"%~dp0..\\${native.replaceAll("/", "\\")}" %*\r\n`,
-  );
-  yield* fs.writeFileString(
-    path.join(bin, "rg.ps1"),
-    `$rg = "$PSScriptRoot/../${native}"
-if ($MyInvocation.ExpectingInput) { $input | & $rg @args } else { & $rg @args }
-exit $LASTEXITCODE
-`,
-  );
-  yield* fs.writeFileString(
-    path.join(bin, "rg"),
-    `#!/bin/sh
-case "$(uname -s)" in
-  Linux)
-    case "$(uname -m)" in
-      x86_64) arch=x64 ;;
-      aarch64|arm64) arch=arm64 ;;
-      *) echo "Unsupported ripgrep architecture" >&2; exit 1 ;;
-    esac
-    binary="@cursor/sdk-linux-$arch/bin/rg" ;;
-  *) binary="${native}" ;;
-esac
-exec "$(dirname "$0")/../$binary" "$@"
-`,
-  );
+  // Windows and WSL share node_modules; rewrite shims so each platform invokes its own binary.
+  const shims: ReadonlyArray<readonly [string, string]> = [
+    ["rg.cmd", `@"%~dp0..\\${native.replaceAll("/", "\\")}" %*\r\n`],
+    [
+      "rg.ps1",
+      `$rg = "$PSScriptRoot/../${native}"\nif ($MyInvocation.ExpectingInput) { $input | & $rg @args } else { & $rg @args }\nexit $LASTEXITCODE\n`,
+    ],
+    [
+      "rg",
+      `#!/bin/sh\ncase "$(uname -s)" in\n  Linux)\n    case "$(uname -m)" in\n      x86_64) arch=x64 ;;\n      aarch64|arm64) arch=arm64 ;;\n      *) echo "Unsupported ripgrep architecture" >&2; exit 1 ;;\n    esac\n    binary="@cursor/sdk-linux-$arch/bin/rg" ;;\n  *) binary="${native}" ;;\nesac\nexec "$(dirname "$0")/../$binary" "$@"\n`,
+    ],
+  ];
+  for (const [name, content] of shims) yield* fs.writeFileString(path.join(bin, name), content);
 });
 
-if (import.meta.main) {
-  prepare().pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
-}
+if (import.meta.main) prepare().pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);

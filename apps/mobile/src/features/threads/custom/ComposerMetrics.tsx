@@ -1,26 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  composerMetricLabels,
-  composerMetricOrder,
-  composerQuotaMetrics,
-  composerTurnMetrics,
-  formatComposerByteSize,
-  formatComposerContextRange,
-  formatComposerMetric,
-  formatQuotaResetTime,
-  resolveComposerMetricTone,
-  type ComposerMetricTone,
-} from "@t3tools/client-runtime/state/composer-metrics";
-import {
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  IDLE_COMPACTION_TEXT,
-  MessageId,
-  type EnvironmentId,
-  type ModelSelection,
-  type ScopedThreadRef,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import * as CM from "@t3tools/client-runtime/state/composer-metrics";
+import * as C from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
@@ -39,115 +19,117 @@ const ICONS = {
   fiveHour: "clock",
   weekly: "calendar",
 } as const;
+const TONES = {
+  normal: ["text-foreground-muted", "accent-icon-subtle"],
+  warning: ["text-warning-foreground", "accent-warning-foreground"],
+  danger: ["font-t3-medium text-danger-foreground", "accent-danger-foreground"],
+  suggest: ["font-t3-bold text-danger-foreground", "accent-danger-foreground"],
+} as const;
 
-const TEXT_CLASS: Record<ComposerMetricTone, string> = {
-  normal: "text-2xs tabular-nums text-foreground-muted",
-  warning: "text-2xs tabular-nums text-warning-foreground",
-  danger: "text-2xs tabular-nums font-t3-medium text-danger-foreground",
-  suggest: "text-2xs tabular-nums font-t3-bold text-danger-foreground",
-};
-
-const TINT_CLASS: Record<ComposerMetricTone, string> = {
-  normal: "accent-icon-subtle",
-  warning: "accent-warning-foreground",
-  danger: "accent-danger-foreground",
-  suggest: "accent-danger-foreground",
-};
-
-export function ComposerMetrics(props: {
-  compactWidth: number | undefined;
-  environmentId: EnvironmentId;
-  threadRef: ScopedThreadRef | null;
-  selection: ModelSelection;
-  config: ServerConfig | null;
-  canOperateThread?: boolean;
+export function ComposerMetrics(p: {
+  compactWidth?: number;
+  selection: C.ModelSelection;
   isRunning?: boolean;
+  composer: {
+    readonly environmentId: C.EnvironmentId;
+    readonly metricsThreadRef: C.ScopedThreadRef | null;
+    readonly serverConfig: C.ServerConfig | null;
+    readonly canOperateThread?: boolean;
+  };
 }) {
+  const { environmentId, metricsThreadRef: ref, serverConfig: cfg, canOperateThread } = p.composer;
   const m = useMessages();
   const gt = useGT();
   const now = useNowMinuteMs();
-  const structure = useQuietThreadStructure(props.threadRef);
-  const { instanceId, model } = props.selection;
-  const canRefresh = useAtomValue(
-    serverEnvironment.refreshProviders.permissionAtom(props.environmentId),
-  );
+  const structure = useQuietThreadStructure(ref);
+  const { instanceId, model } = p.selection;
+  const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
   const refresh = useAtomCommand(serverEnvironment.refreshProviders, "Refresh usage limits");
   const [pending, setPending] = useState(false);
 
-  const onRefresh = async () => {
+  const onRefresh = () => {
     if (pending || !canRefresh) return;
     setPending(true);
-    await refresh({ environmentId: props.environmentId, input: { instanceId, usageOnly: true } })
+    void refresh({ environmentId, input: { instanceId, usageOnly: true } })
       .catch(() => undefined)
       .finally(() => setPending(false));
   };
 
   const metrics = {
-    ...composerTurnMetrics(structure?.projection, instanceId, model),
-    ...composerQuotaMetrics(
+    ...CM.composerTurnMetrics(structure?.projection, instanceId, model),
+    ...CM.composerQuotaMetrics(
       instanceId,
       model,
-      props.config?.providers ?? [],
-      props.config?.usageLimitSources ?? [],
+      cfg?.providers ?? [],
+      cfg?.usageLimitSources ?? [],
       now,
     ),
   };
-  const supportsCompact = Boolean(
-    props.config?.providers
-      .find((entry) => entry.instanceId === instanceId)
-      ?.slashCommands.some((command) => command.name === "compact"),
-  );
-  const canCompact =
-    Boolean(props.threadRef) &&
-    props.canOperateThread !== false &&
-    !props.isRunning &&
-    supportsCompact;
-  const contextRange = formatComposerContextRange(
+  const hasCompact =
+    Boolean(ref) &&
+    Boolean(
+      cfg?.providers
+        .find((e) => e.instanceId === instanceId)
+        ?.slashCommands.some((c) => c.name === "compact"),
+    );
+  const canCompact = hasCompact && canOperateThread !== false && !p.isRunning;
+  const range = CM.formatComposerContextRange(
     metrics.contextUsedTokens,
     metrics.contextLimitTokens,
   );
-  const imageSizeLabel = formatComposerByteSize(metrics.activeImageBytes);
-  const activeImagesSummary =
-    metrics.activeImageCount != null && metrics.activeImageCount > 0
-      ? imageSizeLabel !== null
-        ? gt`Active images: ${{ count: metrics.activeImageCount }} (~${{ size: imageSizeLabel }}/turn)`
+  const imgSize = CM.formatComposerByteSize(metrics.activeImageBytes);
+  const activeImages =
+    metrics.activeImageCount && metrics.activeImageCount > 0
+      ? imgSize !== null
+        ? gt`Active images: ${{ count: metrics.activeImageCount }} (~${{ size: imgSize }}/turn)`
         : gt`Active images: ${{ count: metrics.activeImageCount }}`
       : null;
 
   const onPressCompact = () => {
-    const threadRef = props.threadRef;
-    if (!canCompact || !threadRef) return;
-    const detailLines = [
-      contextRange !== null
-        ? gt`Current context usage is ${{ range: contextRange }}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`
-        : gt`Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`,
-      ...(activeImagesSummary !== null ? [activeImagesSummary] : []),
-      ...(metrics.compactionAdvice !== null
-        ? [gt`Evaluation note: ${{ reason: metrics.compactionAdvice.reason }}`]
-        : []),
-    ];
-    Alert.alert(gt`Compact conversation context?`, detailLines.join("\n\n"), [
-      { text: gt`Cancel`, style: "cancel" },
-      {
-        text: gt`Compact`,
-        style: "destructive",
-        onPress: () => {
-          const rand = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-          void enqueueThreadOutboxMessage({
-            environmentId: threadRef.environmentId,
-            threadId: threadRef.threadId,
-            messageId: MessageId.make(`mobile-compact:${rand}`),
-            commandId: CommandId.make(`mobile-compact:${rand}`),
-            text: IDLE_COMPACTION_TEXT,
-            attachments: [],
-            modelSelection: props.selection,
-            runtimeMode: structure?.projection?.thread.runtimeMode ?? "full-access",
-            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-            createdAt: new Date().toISOString(),
-          });
+    if (!canCompact || !ref) return;
+    Alert.alert(
+      gt`Compact conversation context?`,
+      [
+        range !== null
+          ? gt`Current context usage is ${{ range }}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`
+          : gt`Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`,
+        activeImages,
+        metrics.compactionAdvice
+          ? gt`Evaluation note: ${{ reason: metrics.compactionAdvice.reason }}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      [
+        { text: gt`Cancel`, style: "cancel" },
+        {
+          text: gt`Compact`,
+          style: "destructive",
+          onPress: () => {
+            const id = `mobile-compact:${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            void enqueueThreadOutboxMessage({
+              ...ref,
+              messageId: C.MessageId.make(id),
+              commandId: C.CommandId.make(id),
+              text: C.IDLE_COMPACTION_TEXT,
+              attachments: [],
+              modelSelection: p.selection,
+              runtimeMode: structure?.projection?.thread.runtimeMode ?? "full-access",
+              interactionMode: C.DEFAULT_PROVIDER_INTERACTION_MODE,
+              createdAt: new Date().toISOString(),
+            });
+          },
         },
-      },
-    ]);
+      ],
+    );
+  };
+
+  const detailByMetric = {
+    context: [range, activeImages, metrics.compactionAdvice?.reason].filter(Boolean).join(" · "),
+    cache: null,
+    speed: null,
+    fiveHour: CM.formatQuotaResetTime(metrics.fiveHourResetsAt),
+    weekly: CM.formatQuotaResetTime(metrics.weeklyResetsAt),
   };
 
   return (
@@ -156,63 +138,43 @@ export function ComposerMetrics(props: {
       showsHorizontalScrollIndicator={false}
       className="min-w-0"
       style={
-        props.compactWidth === undefined
+        p.compactWidth === undefined
           ? { flex: 1 }
-          : { width: props.compactWidth, flexGrow: 0, flexShrink: 1 }
+          : { width: p.compactWidth, flexGrow: 0, flexShrink: 1 }
       }
-      contentContainerStyle={{
-        flexGrow: 1,
-        justifyContent: "center",
-        alignItems: "center",
-        gap: 10,
-        paddingHorizontal: 4,
-      }}
+      contentContainerClassName="flex-grow items-center justify-center gap-2.5 px-1"
     >
-      {composerMetricOrder.map((metric) => {
-        const tone = resolveComposerMetricTone(metric, metrics);
-        const value = formatComposerMetric(
+      {CM.composerMetricOrder.map((metric) => {
+        const tone = CM.resolveComposerMetricTone(metric, metrics);
+        const [textClass, tintClass] = TONES[tone];
+        const value = CM.formatComposerMetric(
           metric,
           metric === "context" ? metrics.contextUsedTokens : metrics[metric],
         );
-        const isQuotaRefresh = canRefresh && (metric === "fiveHour" || metric === "weekly");
-        const isContextButton = metric === "context" && supportsCompact && Boolean(props.threadRef);
-        const actionable = isQuotaRefresh || isContextButton;
-        const detail =
-          metric === "context"
-            ? [contextRange, activeImagesSummary, metrics.compactionAdvice?.reason ?? null]
-                .filter((part): part is string => part !== null)
-                .join(" · ") || null
-            : metric === "fiveHour"
-              ? formatQuotaResetTime(metrics.fiveHourResetsAt)
-              : metric === "weekly"
-                ? formatQuotaResetTime(metrics.weeklyResetsAt)
-                : null;
-        const label = m(composerMetricLabels[metric]);
+        const isQuota = canRefresh && (metric === "fiveHour" || metric === "weekly");
+        const isCompact = metric === "context" && hasCompact;
+        const actionable = isQuota || isCompact;
+        const detail = detailByMetric[metric];
+        const label = m(CM.composerMetricLabels[metric]);
         const Item = actionable ? Pressable : View;
         return (
           <Item
             key={metric}
             {...(actionable
               ? {
-                  onPress: isContextButton ? onPressCompact : onRefresh,
+                  onPress: isCompact ? onPressCompact : onRefresh,
                   accessibilityRole: "button" as const,
-                  disabled: isContextButton ? !canCompact : pending,
-                  accessibilityState: isQuotaRefresh
-                    ? { busy: pending }
-                    : { disabled: !canCompact },
+                  disabled: isCompact ? !canCompact : pending,
+                  accessibilityState: isQuota ? { busy: pending } : { disabled: !canCompact },
                   hitSlop: 5,
                 }
               : {})}
             accessible
-            accessibilityLabel={`${detail !== null ? `${label} · ${detail}` : label} ${value}`}
-            className={
-              metric === "context" && tone === "suggest"
-                ? "flex-row items-center gap-1 rounded-full bg-danger px-1.5 py-0.5"
-                : "flex-row items-center gap-1"
-            }
+            accessibilityLabel={`${detail ? `${label} · ${detail}` : label} ${value}`}
+            className={`flex-row items-center gap-1${metric === "context" && tone === "suggest" ? " rounded-full bg-danger px-1.5 py-0.5" : ""}`}
           >
-            <SymbolView name={ICONS[metric]} size={12} tintColorClassName={TINT_CLASS[tone]} />
-            <AppText className={TEXT_CLASS[tone]}>{value}</AppText>
+            <SymbolView name={ICONS[metric]} size={12} tintColorClassName={tintClass} />
+            <AppText className={`text-2xs tabular-nums ${textClass}`}>{value}</AppText>
           </Item>
         );
       })}

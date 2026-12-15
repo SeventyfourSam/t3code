@@ -10,10 +10,7 @@ export const buildWindowsDaemonTrayCommand = Effect.fn("buildWindowsDaemonTrayCo
   const path = yield* Path.Path;
   const compiler =
     (yield* HostProcess.Platform) === "win32"
-      ? path.join(
-          (yield* HostProcess.Environment).SystemRoot ?? "C:\\Windows",
-          "Microsoft.NET/Framework64/v4.0.30319/csc.exe",
-        )
+      ? `${(yield* HostProcess.Environment).SystemRoot ?? "C:\\Windows"}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`
       : "mcs";
   return ChildProcess.make(compiler, [
     "-nologo",
@@ -22,7 +19,7 @@ export const buildWindowsDaemonTrayCommand = Effect.fn("buildWindowsDaemonTrayCo
     "-codepage:65001",
     "-r:System.Windows.Forms.dll",
     "-r:System.Drawing.dll",
-    "-out:" + path.join(stageResourcesDir, "t3-daemon-tray.exe"),
+    `-out:${path.join(stageResourcesDir, "t3-daemon-tray.exe")}`,
     path.join(repoRoot, "native/windows-daemon-tray/Tray.cs"),
   ]);
 });
