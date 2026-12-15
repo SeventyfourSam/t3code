@@ -1,3 +1,8 @@
+/**
+ * Pure helpers for multi-core session rollover timeline markers and cross-core rollback eligibility.
+ * Consumed by `ChatView.logic.ts` (rollback target filtering) and `MessagesTimeline.logic.ts`
+ * (synthesizing handoff/rollover compaction rows).
+ */
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import type {
   OrchestrationV2ProviderThread,
@@ -11,6 +16,8 @@ import type { MessagesTimelineRow } from "../MessagesTimeline.logic";
 export const hasStrongRollbackTarget = (pt: OrchestrationV2ProviderThread): boolean =>
   pt.providerSessionId !== null || pt.nativeThreadRef?.strength === "strong";
 
+// Allows rolling back into any unpruned, non-closed root core of the same driver/instance that
+// carries a strong native handle; `allowInitialRevert` is disabled once the earliest core is pruned.
 export function deriveRollbackableProviderCores(
   projection: ThreadStructure,
   active: OrchestrationV2ProviderThread,
@@ -49,6 +56,8 @@ export function collectRolloverRuns(
   return runs;
 }
 
+// Emits `"summary_request"` only while pending (transient handoff) and `"anchor"` permanently as a
+// session-rollover divider on the user message that seeded the new core.
 export function buildRolloverTimelineRow(
   rolloverRuns: ReadonlyMap<RunId, OrchestrationV2RolloverKind>,
   entry: Extract<TimelineEntry, { kind: "message" }>,

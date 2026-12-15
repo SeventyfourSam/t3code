@@ -1,3 +1,8 @@
+/**
+ * Custom Pi provider helpers for verified native JSONL transcript deletion, read-only history checks,
+ * and branch-to-message alignment. Hooked into `packages/provider-pi/src/server/driver.ts` and
+ * `packages/provider-pi/src/server/adapter.ts`.
+ */
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import * as Effect from "effect/Effect";
@@ -19,6 +24,8 @@ const decodeHeader = Schema.decodeEffect(
   ),
 );
 
+// Defense-in-depth before unlinking: requires an absolute `.jsonl` path inside configured transcript
+// roots, rejects symlinks (`realPath !== target`), and verifies the header UUID and `cwd` match.
 export function piDeleteHistory(
   driver: ProviderDriverKind,
   instanceId: ProviderInstanceId,
@@ -88,6 +95,8 @@ export const verifyPiReadHistoryOnly = Effect.fn("PiAdapter.verifyReadHistoryOnl
     );
 });
 
+// Requires complete ancestry (`reachedStop`), exact user-turn count parity, and <1s timestamp skew
+// against reversed ancestry IDs so branch cursors never bind to the wrong turn after edits.
 export function matchPiBranchUserEntries(
   branch: { readonly entries: ReadonlyMap<string, { readonly timestamp?: number | null }> } | null,
   ancestry: { readonly reachedStop: boolean; readonly userEntryIds: ReadonlyArray<string> } | null,

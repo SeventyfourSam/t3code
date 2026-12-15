@@ -1,4 +1,8 @@
-// This marker passes through server object spreads. A deserialized client command cannot carry it.
+/**
+ * Unforgeable symbol brand carrying verified original guest prompt text across translated dispatches.
+ * Written by `ThreadTranslation.ts` (`buildDeliveredCommand`) and read by `orchestratorCustom.ts`.
+ * JS symbols pass through server object spreads, whereas JSON-deserialized client commands cannot carry them.
+ */
 const translatedGuestSource = Symbol("translatedGuestSource");
 
 export const verifiedGuestSource = (source: string) => ({ [translatedGuestSource]: source });

@@ -1,3 +1,8 @@
+/**
+ * Builds the native Windows daemon tray companion (`native/windows-daemon-tray/Tray.cs` ->
+ * `t3-daemon-tray.exe`) for packaged desktop artifacts. Invoked by `scripts/build-desktop-artifact.ts`
+ * using in-box .NET Framework `csc.exe` on Windows or Mono `mcs` when cross-building.
+ */
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";

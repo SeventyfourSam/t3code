@@ -1,3 +1,8 @@
+/**
+ * Synchronous `node:sqlite` store for minute-level traffic buckets, cold-start audit events, and latest alert state.
+ * Owned by `TrafficMonitorService.ts`; persists in `<stateDir>/traffic.sqlite3` (WAL, `synchronous=NORMAL`).
+ * Supplies KPI rollups, aligned timeline buckets, top domains/processes, and thread idle-violation counts.
+ */
 import * as NodeSqlite from "node:sqlite";
 import type * as C from "@t3tools/contracts";
 
@@ -72,6 +77,7 @@ CREATE INDEX IF NOT EXISTS idx_traffic_alerts_created ON traffic_alerts(created_
 
   close = () => this.db.close();
 
+  // Batch-upserts inside one transaction; `MAX` keeps `is_t3`/`is_metered` sticky if classification changes mid-minute.
   recordTrafficDeltas(entries: ReadonlyArray<TrafficDeltaEntry>) {
     if (!entries.length) return;
     const stmt = this.db.prepare(
@@ -138,6 +144,7 @@ CREATE INDEX IF NOT EXISTS idx_traffic_alerts_created ON traffic_alerts(created_
         args,
       ).lastInsertRowid,
     );
+    // Keep only the latest alert row so `traffic_alerts` acts as a single-slot current banner rather than an archive.
     this.run("DELETE FROM traffic_alerts WHERE id != ?", [id]);
     return { id, ...i, advice: [...i.advice], acknowledgedAt: null };
   }
@@ -174,6 +181,7 @@ CREATE INDEX IF NOT EXISTS idx_traffic_alerts_created ON traffic_alerts(created_
     ),
   });
 
+  // Pre-seed every aligned interval with zeroes before merging SQL aggregates so charts have no missing buckets.
   queryTimeline(sinceMs: number, untilMs: number, bucketMs: number): C.TrafficTimelineBucket[] {
     const start = Math.floor(sinceMs / bucketMs) * bucketMs;
     const end = Math.floor(untilMs / bucketMs) * bucketMs;

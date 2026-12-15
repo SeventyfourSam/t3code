@@ -1,3 +1,7 @@
+/**
+ * Localized work-log summary formatter for the custom `peek_image` MCP tool. Invoked by upstream
+ * `packages/client-runtime/src/t3ToolSummary.ts` when summarizing collapsed tool-call rows.
+ */
 import { msg, part, plural, type M } from "gt-i18n";
 
 export function summarizePeekImage(
@@ -8,6 +12,7 @@ export function summarizePeekImage(
   done: boolean,
   resolve: M,
 ): string {
+  // Prefer server-reported `output.imageCount`, falling back to `input.paths.length` or 1 while pending.
   const count = selected.reduce((total, { input, output }) => {
     const reported = output?.imageCount;
     const paths = input?.paths;

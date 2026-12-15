@@ -1,3 +1,8 @@
+/**
+ * Effect AI MCP tool schema for `peek_image` (read-only local image inspection via the aux vision model pool).
+ * Registered into `mcp/McpHttpServer.ts` through `mcp/custom/McpHttpServerCustom.ts` and handled in `handlers.ts`.
+ * Hidden from outside MCP clients via `McpInvocationContext.hiddenFromOutsideClients` and marked always-load for Claude Code.
+ */
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";

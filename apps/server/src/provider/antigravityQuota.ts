@@ -1,3 +1,8 @@
+/**
+ * Fetches and normalizes Antigravity 5h/weekly quota windows from `daily-cloudcode-pa` (or macOS keyring CLI fallback).
+ * Called by `provider/custom/antigravityQuotaDriver.ts` (`readAntigravityQuota`, `antigravityAccountEmail`).
+ * Reads `<profileDir>/antigravity-acp/antigravity-oauth-token` and triggers caller-supplied renewal once on expiry or HTTP 401.
+ */
 import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import {
   makeUnavailableUsageLimits,
@@ -59,6 +64,7 @@ const decodeCliUsage = Schema.decodeUnknownEffect(
   ),
 );
 
+// Keeps only recognized `(gemini|3p)-(5h|weekly)` buckets with valid `[0, 1]` remaining fractions.
 export function antigravityQuotaWindows(summary: typeof Summary.Type) {
   const windows: ServerProviderUsageWindow[] = [];
   for (const g of summary.groups) {
@@ -127,6 +133,7 @@ export const readAntigravityQuota = Effect.fn("Antigravity.readQuota")(function*
     // Google omits Gemini allowances when the CLI version in the user agent is unrecognized.
     const v = yield* readVersion;
     if (!v) return [];
+    // Skip the first request when the stored token is already expired; renew once on expiry or HTTP 401 before failing closed.
     let res =
       Date.parse(token.expiry) > Date.parse(checkedAt)
         ? yield* query(token.access_token, v)

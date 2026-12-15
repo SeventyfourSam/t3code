@@ -1,4 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Incremental tail scan of Claude JSONL files uses fs open/read/stat.
+
+/**
+ * Custom context-guardian background worker started by `custom/serverCustom.ts` (`layerCustomWorkers`).
+ * Listens to `OrchestratorV2.streamDomainEvents` for completed runs, tracks active images and token usage,
+ * publishes telemetry via `updateProviderThreadContextTelemetry`, and runs staged aux-model evaluations
+ * to dispatch `/compact` or surface compaction advice without touching upstream orchestration loops.
+ */
 import * as NodeFS from "node:fs";
 import type * as C from "@t3tools/contracts";
 import {
@@ -52,6 +59,7 @@ type GuardianRecords = Pick<
   | "contextTransfers"
 >;
 
+// Per-native-session byte cursors allow incremental tail scans of Claude JSONL transcripts.
 const claudeCursors = new Map<string, ClaudeCursor>();
 const CHUNK = 4 * 1024 * 1024;
 const BASE64_IMG_RE = /"type"\s*:\s*"base64"|"media_type"\s*:\s*"image\//u;
@@ -153,6 +161,7 @@ export function scanClaudeSessionImages(
     claudeCursors.delete(nativeSessionId);
     return null;
   }
+  // File shrink indicates transcript rewind or truncation; reset cursor and rescan from start.
   if (stat.size < c.byteOffset) [c.byteOffset, c.count, c.bytes, c.timestampsMs] = [0, 0, 0, []];
   const snap = (): ActiveImageStats => ({
     count: c.count,
@@ -334,6 +343,8 @@ async function defaultEvaluate(input: {
   };
 }
 
+// Guard against interrupting live work: skips non-listed, snoozed, settled, or rollover runs,
+// pending runtime requests/merge-backs, and background work (ignoring app-owned subagents).
 function isIdleCompactable(rec: GuardianRecords, nowMs: number) {
   const t = rec.thread;
   if (
@@ -508,6 +519,8 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
         );
         if (!fresh || fresh.run.id !== completedRunId || fresh.isCompactRun) return false;
 
+        // Require high-confidence auto_compact plus stage-specific justification: obsolete images for
+        // immediate/short-idle tiers, or explicit stageCompleted for long-idle; lower certainty becomes UI advice.
         const auto =
           ev.confidence >= cfg.minConfidenceAutoCompact &&
           ev.decision === "auto_compact" &&
@@ -607,6 +620,7 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
 
   return {
     start: Effect.fn("ContextGuardianService.start")(function* () {
+      // Keyed by threadId so a new completed run supersedes and interrupts any sleeping idle timer.
       const timers = yield* FiberMap.make<C.ThreadId>();
       yield* forkParked(
         Stream.runForEach(orchestrator.streamDomainEvents, (e) =>

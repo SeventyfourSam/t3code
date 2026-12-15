@@ -1,3 +1,8 @@
+/**
+ * MCP handler layer executing `peek_image` calls against `PeekImageService.inspect`.
+ * Wired into `mcp/McpHttpServer.ts` via `mcp/custom/McpHttpServerCustom.ts` (`VisionHandlersLayer`).
+ * Enforces caller read access via `McpToolAccess.readsAsCaller` and maps validation vs. pool errors to `OrchestratorMcpFailure`.
+ */
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 

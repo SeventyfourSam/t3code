@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- DPAPI and the detached child use Node buffers, NTFS file links, and bootstrap fd 3.
+
+/**
+ * Packaged Windows shared-daemon lifecycle for Electron, decoupling server lifetime from window
+ * close. Hooked into `DesktopApp.ts`, `DesktopLifecycle.ts`, `DesktopBackendConfiguration.ts`,
+ * `DesktopBackendManager.ts`, and `DesktopBackendPool.ts`; pairs with `shared/custom/daemonChannel.ts`.
+ */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -54,6 +60,9 @@ export const daemonChildEnv = (
     ? { T3CODE_DAEMON_TRAY: env.path.join(env.resourcesPath, "t3-daemon-tray.exe") }
     : {};
 
+// Persists a 32-byte hex pipe secret encrypted via Electron safeStorage (Windows DPAPI).
+// Writes to a unique temp file with `wx` then atomically hard-links to `daemon-key.bin`, reading
+// the winner on `EEXIST` so concurrent Electron launches converge on one shared secret.
 export async function daemonSecret(baseDir: string) {
   const dir = NodePath.join(baseDir, "runtime");
   const file = NodePath.join(dir, "daemon-key.bin");
@@ -124,6 +133,8 @@ export const finishDaemonStartOnly = (
         )
     : Effect.succeed(false);
 
+// Passes bootstrap JSON once over inherited pipe fd 3 before `unref()` so secrets stay out of
+// command-line args/env, caps `daemon.log` at 4 MiB, and polls named-pipe attach up to 180s.
 async function attachOrStart(opts: DaemonOpts, bootstrapJson: string, signal: AbortSignal) {
   const secret = opts.bootstrap.desktopBootstrapSecret!;
   const attached = await tryConnect(secret, "attach");
@@ -160,6 +171,9 @@ async function attachOrStart(opts: DaemonOpts, bootstrapJson: string, signal: Ab
   throw new Error("Timed out connecting to the daemon.");
 }
 
+// Bridges Electron streams onto `<fd> <base64>\n` frames (out: fd 4 telemetry, fd 6 browser;
+// in: fd 5 telemetry/serverReady control, fd 7 browser commands) and clears the 180s startup socket
+// timeout once `serverReady` arrives.
 export const runSharedDaemonProcess = Effect.fn("runSharedDaemonProcess")(function* <E1, E2>(
   opts: DaemonOpts,
   bootstrapJson: string,

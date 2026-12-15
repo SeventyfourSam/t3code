@@ -1,3 +1,9 @@
+/**
+ * Custom Antigravity adapter flavor plugged into `Adapters/AntigravityAdapter.ts`.
+ * Maps validated UUIDv4 native session IDs to their `antigravity-acp` SQLite DB, WAL/SHM companions,
+ * brain directory, and annotations for native deletion/history profiling, and delegates live token-usage
+ * reads to `provider/custom/antigravityStepUsage.ts`.
+ */
 import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts";
 import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -9,6 +15,7 @@ const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 export function makeAntigravityCustomFlavor(profileDirectory: string, path: Path.Path) {
   return {
     historyFilesFor: (nativeId: string) => {
+      // Reject non-UUIDv4 IDs before building paths under profileDirectory to prevent unsafe deletions.
       if (!isSessionId(nativeId)) return;
       const root = path.join(profileDirectory, "antigravity-acp");
       const base = path.join(root, "conversations", nativeId);

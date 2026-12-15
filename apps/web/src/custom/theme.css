@@ -1,3 +1,7 @@
+/*
+ * Fork markdown accent styling imported by `apps/web/src/index.css`. Tints prose links, blockquotes,
+ * and inline code using `--thread-provider-color` set by `chat/custom/ThreadTranslation.tsx`.
+ */
 :root .chat-markdown a:not(.chat-markdown-file-link, :has([data-slot="context-chip-label"])) {
   color: light-dark(
     color-mix(in srgb, var(--thread-provider-color, var(--info-foreground)) 72%, black),

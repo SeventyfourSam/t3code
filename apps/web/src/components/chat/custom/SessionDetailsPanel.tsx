@@ -1,3 +1,8 @@
+/**
+ * Right-panel Session Details inspector displaying live context-segment breakdown, rules/memory
+ * file audit with auxiliary model suggestions, provider cores, hot rollback zone, and SQLite split.
+ * Mounted by `RightPanelSurfaceContent.tsx`; React Compiler compatible.
+ */
 import type {
   EnvironmentId,
   OrchestrationV2ContextSegmentKey,
@@ -78,6 +83,7 @@ const signedTok = (d: number) => (d === 0 ? "0" : d > 0 ? `+${tok(d)}` : tok(d))
 const driverModel = (d?: string | null, m?: string | null, fb = "") =>
   !d ? fb : m ? `${DRIVERS[d] ?? d} · ${m}` : (DRIVERS[d] ?? d);
 
+// Collapses all pruned historical cores into one summary card so long-lived threads stay scannable.
 function summarizePruned(cores: readonly OrchestrationV2ThreadSessionCoreMetrics[]) {
   if (!cores.length) return null;
   let freed = 0,
@@ -236,6 +242,7 @@ export function SessionDetailsPanel({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState<"reanalyze" | "rollover" | null>(null);
 
+  // Passes `null` query keys while hidden to pause background RPC traffic until the tab is opened.
   const qArgs = visible ? { environmentId, input: { threadId } } : null;
   const metricsQ = useEnvironmentQuery(
     qArgs ? orchestrationEnvironment.threadSessionMetrics(qArgs) : null,

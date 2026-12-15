@@ -1,3 +1,9 @@
+/**
+ * Thin custom hook library imported directly by upstream orchestration modules (`CommandPolicy.ts`,
+ * `Orchestrator.ts`, `ProviderSwitchService.ts`, `ProviderTurnStartService.ts`, `CheckpointRollbackService.ts`,
+ * `ProviderSessionManager.ts`, `EffectOutbox.ts`, `ProjectionStore.ts`, `WireProjection.ts`).
+ * Isolates fork-only policies (handoff gating, rollover/deletion schemas, cross-core rollback, idle pinning).
+ */
 import type * as C from "@t3tools/contracts";
 import {
   ProviderDriverKind,
@@ -41,6 +47,7 @@ export const blocksCrossProviderHandoff = (
 ): boolean =>
   capabilities.context.acceptsCrossProviderHandoff === false && source != null && source !== target;
 
+// Inspects transfer records, source provider threads, and message origins so Claude blocks cross-provider context.
 export function hasForeignHandoffSource(
   projection: Pick<Proj, "contextTransfers" | "providerThreads" | "runs">,
   handoffs: ReadonlyArray<C.OrchestrationV2ContextHandoff>,
@@ -102,6 +109,7 @@ export function hasBlockedCrossProviderHandoffs(i: {
   return hasForeignHandoffSource(i.projection, pending, i.targetInstanceId);
 }
 
+// Extended outbox effect schemas merged into `EffectOutbox.ts` and executed via `runtimeLayerCustom.ts`.
 export const CUSTOM_ORCHESTRATION_EFFECT_REQUEST_SCHEMAS = [
   Schema.Struct({
     type: Schema.Literal("provider-thread.rollover"),
@@ -135,6 +143,7 @@ export const CUSTOM_REPLAY_SAFE_EFFECT_TYPES = [
   "provider-history.finalize",
 ] as const;
 
+// Hides internal contextGuardian idleCompaction tag on wire projection so clients treat it as normal compaction.
 export function stripContextGuardianIdleCompaction<
   T extends { readonly idleCompaction?: C.OrchestrationV2IdleCompaction | undefined },
 >(value: T): T {
@@ -153,6 +162,8 @@ export function projectCustomMessageEventForWire(
 const hasHandle = (pt: PT) =>
   pt.providerSessionId !== null || pt.nativeThreadRef?.strength === "strong";
 
+// Cross-core rollback permits loading an inactive core only if its native history is unpruned,
+// it is not closed, it matches the thread's active instance, and it has a session or strong ref.
 export const canLoadRollbackContext = (
   thread: Pick<Proj["thread"], "activeProviderThreadId" | "modelSelection">,
   pt: PT | undefined,
@@ -210,6 +221,7 @@ export const detachSupersededActiveCore = <E1, E2>(i: {
         }
       });
 
+// Rolling back into an earlier core closes all newer root cores so they cannot be resumed or rolled back to.
 export const collectSupersededCoreCloseEvents = Effect.fn(
   "OrchestrationHooks.collectSupersededCoreCloseEvents",
 )(function* <E1, E2>(i: {
@@ -253,6 +265,7 @@ export const probeActiveUpstreamConnection = (
     ? Effect.succeed(false)
     : runtime.hasActiveUpstreamConnection.pipe(Effect.catchCause(() => Effect.succeed(false)));
 
+// Defers idle session unload while an upstream TCP connection is live, capped by maxIdlePinMs (never on archive).
 export const shouldDeferThreadUnloadForUpstream = Effect.fn(
   "OrchestrationHooks.shouldDeferThreadUnloadForUpstream",
 )(function* (i: {
@@ -270,6 +283,7 @@ export const shouldDeferThreadUnloadForUpstream = Effect.fn(
   return yield* probeActiveUpstreamConnection(i.runtime, false);
 });
 
+// Closes live sessions when provider instance config identity changes, using keepIf to avoid racing newer opens.
 export function makeInstanceReplacementGuard<
   TEntry extends {
     readonly openedInstanceIdentity: object | undefined;
@@ -338,6 +352,7 @@ export const isRetryOutcome = (
 ): outcome is "retry" | { readonly retryAfterMs: number } =>
   outcome === "retry" || (typeof outcome === "object" && outcome !== null);
 
+// Tells `ProjectionStore.ts` to read existing DB rows so partial updates preserve rollover/pruning metadata.
 export const providerThreadNeedsExistingRow = (
   p: PT,
   pendingBackgroundTasksNeedStamps: (tasks: NonNullable<PT["pendingBackgroundTasks"]>) => boolean,

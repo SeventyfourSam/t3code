@@ -1,3 +1,8 @@
+/**
+ * Custom 3-level mobile navigation drawer tree (Environment -> Project folder -> Thread/Pending)
+ * replacing upstream flat grouping in `ThreadNavigationSidebar.tsx`. Uses `buildSidebarHierarchy`
+ * and maintains React Compiler compatibility.
+ */
 import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import type {
   EnvironmentProject,
@@ -19,6 +24,8 @@ import * as TL from "../threadList";
 import type { useThreadList } from "../useThreadList";
 
 type Leaf = Extract<TL.ThreadListRowItem, { type: "list-thread" | "list-pending" }>;
+// Reuses upstream's `"list-show-more"` FlashList item type with a `custom` discriminant so
+// `ThreadNavigationSidebar.tsx` can mix custom headers/loaders without altering upstream union types.
 type Base<K extends string> = { type: "list-show-more"; custom: K; key: string };
 export type Item =
   | (Base<"environment" | "folder"> & { label: string; expanded: boolean })
@@ -123,6 +130,8 @@ export function useSidebar(
   const selEnv = selProj && `environment:${selProj.environmentId}`;
   const target = selFolder && selectedThreadKey;
   const [revealed, setRevealed] = useState(target);
+  // Adjusts collapsed ancestor state synchronously during render when selection changes (React's
+  // derived-state pattern) to avoid an extra closed-frame flash and stay React Compiler compatible.
   if (target !== revealed) {
     setRevealed(target);
     if (selFolder && selEnv && (closed.has(selEnv) || closed.has(selFolder))) {

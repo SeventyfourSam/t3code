@@ -1,4 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Sync FS/os/path helpers for local native session storage and bounded transcript reads.
+
+/**
+ * Shared synchronous filesystem and transcript helpers used by `ContextGuardianService.ts`,
+ * `ContextRolloverService.ts`, `ThreadContextDetailsQuery.ts`, `ThreadRetentionService.ts`,
+ * `ThreadSessionMetricsQuery.ts`, and `custom/orchestratorCustom.ts`.
+ * Encapsulates local provider storage paths (Claude, Codex, Antigravity) with safe-ID and size bounds.
+ */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,6 +15,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 
+// Restricts native session IDs before joining filesystem paths to block path traversal.
 export const SAFE_ID_RE = /^[A-Za-z0-9._-]+$/u;
 const codexPathCache = new Map<string, string>();
 export const readDir = (d: string) => {
@@ -50,6 +58,7 @@ export function resolveHomeDirs(i?: {
   };
 }
 
+// Prefer strong nativeThreadRef.nativeId, falling back to the legacy `:native-thread:` suffix in providerThread.id.
 export function resolveNativeId(
   pt: Pick<OrchestrationV2ProviderThread, "id"> & {
     readonly nativeThreadRef?: OrchestrationV2ProviderThread["nativeThreadRef"];
@@ -101,6 +110,7 @@ export function readFileRangeSync(filePath: string, offset: number, length: numb
   }
 }
 
+// When slicing a tail window from oversized transcripts, drop the leading partial line to keep JSONL parseable.
 export function readBoundedTailTextSync(
   filePath: string,
   maxFullBytes: number,
@@ -119,6 +129,7 @@ export function readBoundedTailTextSync(
   }
 }
 
+// Caps directory traversal at 10,000 entries to bound synchronous stat latency on large artifact trees.
 function walkDirSizeSync(rootDir: string) {
   let [bytes, fileCount, visited] = [0, 0, 0];
   for (const queue = [rootDir]; queue.length > 0 && visited < 10_000;) {
@@ -134,6 +145,7 @@ function walkDirSizeSync(rootDir: string) {
   return { bytes, fileCount };
 }
 
+// Walks Codex YYYY/MM/DD session dirs newest-first and caches resolved rollout paths (max 512 entries).
 function findCodexRolloutPathSync(root: string, nativeId: string): string | null {
   const cached = codexPathCache.get(nativeId);
   if (cached && NodeFS.existsSync(cached)) return cached;
@@ -204,6 +216,7 @@ export function resolveNativeCoreTranscriptPathSync(i: NativeLoc): string | null
     return findInSubdirs(NodePath.join(h.claudeHome, "projects"), [`${nativeId}.jsonl`]);
   if (driver === "codex")
     return findCodexRolloutPathSync(NodePath.join(h.codexHome, "sessions"), nativeId);
+  // Prefer transcript_full.jsonl over compact transcript.jsonl when both exist in Antigravity brain logs.
   if (driver === "antigravity" && stateDir) {
     const logs = NodePath.join("antigravity-acp", "brain", nativeId, ".system_generated", "logs");
     return findInSubdirs(NodePath.join(stateDir, "providers", "antigravity"), [

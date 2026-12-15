@@ -1,3 +1,7 @@
+/**
+ * Idempotent native-session deletion helpers for OpenCode v1 and v2 adapters. Hooked into
+ * `packages/provider-opencode/src/server/adapter.ts` and `v2/adapter.ts` for core pruning.
+ */
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
@@ -9,6 +13,7 @@ const err = (driver: ProviderDriverKind) => (cause: unknown) =>
     cause,
   });
 
+// Treats HTTP 404 or matched not-found errors as already-pruned success; fails if body !== true.
 export const deleteOpenCodeV1NativeHistory = <E>(
   driver: ProviderDriverKind,
   del: Effect.Effect<{ readonly response: { readonly status: number }; readonly data: unknown }, E>,
@@ -24,6 +29,7 @@ export const deleteOpenCodeV1NativeHistory = <E>(
     Effect.mapError(err(driver)),
   );
 
+// Treats `SessionNotFoundError` as already-pruned success so retries remain idempotent.
 export const deleteOpenCodeV2NativeHistory = <E extends { readonly _tag: string }>(
   driver: ProviderDriverKind,
   remove: Effect.Effect<unknown, E>,

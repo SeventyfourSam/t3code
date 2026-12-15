@@ -1,3 +1,8 @@
+/**
+ * Driver glue wiring direct Antigravity quota probing, OAuth token renewal, and native history deletion into `AntigravityDriver.ts`.
+ * Hooked by `provider/Drivers/AntigravityDriver.ts`; delegates quota fetches to `antigravityQuota.ts` and deletion to `antigravityAcpCustom.ts`.
+ * Caches CLI `--version` per `(executablePath, mtime)` and reports disposable renewal cold starts to `TrafficMonitorHook.ts`.
+ */
 import * as C from "@t3tools/contracts";
 import {
   parseCliVersionResult,
@@ -56,6 +61,7 @@ export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(i: {
   const { fileSystem: fs, path, spawner, processEnvironment: env } = i;
   let lastBin: { path: string; modified: number; version: string } | undefined;
 
+  // Cache `--version` by `(binaryPath, mtime)` so periodic quota polls skip spawning the CLI when unchanged.
   const quotaVersion = Effect.gen(function* () {
     const exec = yield* i.resolveBinary(i.binaryPath, env);
     if (exec.version) return exec.version;
@@ -107,6 +113,7 @@ export function makeCustomAntigravityQuotaProbe<E1, E2, E3, E4>(i: {
         )
       : undefined;
 
+  // Log whitelisted `quota_renew` cold start so traffic monitor permits idle token refresh via a 40s disposable runtime.
   const renew = Effect.sync(() =>
     reportTrafficColdStart({
       provider: "antigravity",

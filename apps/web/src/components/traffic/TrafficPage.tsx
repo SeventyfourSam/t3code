@@ -1,3 +1,8 @@
+/**
+ * Modal dashboard for the custom Mihomo traffic monitor, metered-proxy budgets, T3 cold-start
+ * attribution, idle circuit-breaker resets, and on-demand LLM diagnosis (`routes/_chat.traffic.tsx`).
+ * Reads `serverEnvironment.trafficSnapshot` and gates mutations via `AuthOrchestrationOperateScope`.
+ */
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthDiagnosticsReadScope,
@@ -281,6 +286,8 @@ export function TrafficPage() {
   const [rankingTab, setRankingTab] = useState<"domains" | "processes">("domains");
   const [busy, setBusy] = useState<"diagnose" | "ack" | "reset" | null>(null);
 
+  // Falls back from user-picked environment to primary or first connected environment, gating reads
+  // on `AuthDiagnosticsReadScope` and mutations on `AuthOrchestrationOperateScope`.
   const envEntries = [...presentations.entries()];
   const envId =
     (selectedEnvId && presentations.has(selectedEnvId) ? selectedEnvId : null) ??

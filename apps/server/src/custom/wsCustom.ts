@@ -1,3 +1,8 @@
+/**
+ * WebSocket RPC extension hooks wrapping thread subscriptions, message dispatch, native deletion, quota refresh, and custom handlers.
+ * Imported exclusively by `ws.ts` (`WsCustom.*`); bridges translation, native sync, traffic monitoring, rollover, and ACP deletion.
+ * Uses `CurrentSessionCanOperate` `Context.Reference` to gate side-effecting sync and indexing to operator-scoped sessions.
+ */
 import * as C from "@t3tools/contracts";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as Context from "effect/Context";
@@ -100,6 +105,7 @@ export const subscribeThreadWithCustomHooks = Effect.fn("wsCustom.subscribeThrea
       !(yield* tr.value.isClaudeThread(input.threadId))
     )
       return yield* subscribeBase(input);
+    // Remote/mobile clients without `separateTranslations` get inline translated streams; drop `afterSequence` so updates re-snapshot cleanly.
     const { afterSequence: _after, ...fromSnapshot } = input;
     return subscribeRemoteView(
       tr.value.remoteUpdates(input.threadId),
@@ -116,6 +122,7 @@ export const dispatchClientMessageWithCustomHooks = Effect.fn(
   incoming: C.OrchestrationV2Command,
   { managesProviders }: { readonly managesProviders: boolean },
 ) {
+  // Cancel pending outbound translations on stop/dismiss, route translatable sends through `ThreadTranslation`, and strip `manualComposer`.
   const trOpt = yield* Effect.serviceOption(Translation.ThreadTranslation);
   if (Option.isSome(trOpt)) {
     const tr = trOpt.value;
@@ -194,6 +201,7 @@ export const deleteAcpRegistrySessionCustom = Effect.fn("wsCustom.deleteAcpRegis
     const coordinator = yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
     const acpSessions = yield* AcpRegistrySessions.AcpRegistrySessions;
     const tm = yield* ThreadManagementService.ThreadManagementService;
+    // Stage `thread.delete` inside `withSessionMutation` for imported ACP threads, then await outbox finalization outside the lock to avoid deadlock.
     const staged = yield* coordinator.withSessionMutation(
       Effect.gen(function* () {
         const project = yield* acpSessions.project(input.projectId);

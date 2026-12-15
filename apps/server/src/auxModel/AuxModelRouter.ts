@@ -1,4 +1,11 @@
 // oxlint-disable effecttsgo/global-timers effecttsgo/global-date -- Plain async HTTP failover helper shared across non-Effect translation and Effect callers.
+
+/**
+ * Plain-async Anthropic-protocol HTTP router with round-robin model failover, 429 backoff, and multi-timer SSE stall detection.
+ * Shared by `translation/translate.ts`, `PeekImageService.ts`, `TrafficMonitorService.ts`, `BarkNotificationService.ts`, and `orchestration-v2/*`.
+ * Reads `<stateDir>/context-policy.json` (`auxModel`) with per-call overrides and sends Claude Code CLI headers + session UUID.
+ */
+
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Generates Claude Code session UUID headers outside Effect.
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
@@ -59,6 +66,7 @@ function parseRetryAfterMs(v: string | null) {
   return Number.isFinite(ms) && ms > 0 ? Math.min(MAX_BACKOFF_MS, ms) : null;
 }
 
+// Round-robin only the top 3 primary models by default (keeping deeper fallbacks in reserve), or the full list when `full` is set.
 function pickOrderedModels(key: string, models: ReadonlyArray<string>, full = false) {
   if (models.length <= 1) return models;
   const w = full ? models.length : Math.min(3, models.length);
@@ -83,6 +91,7 @@ const sleepAbortable = (ms: number, signal?: AbortSignal) =>
         signal?.addEventListener("abort", onAbort, { once: true });
       });
 
+// Races each `reader.read()` against total, first-text, and per-chunk idle timers because stalled proxies leave reads pending forever.
 export async function readStreamChunksWithTimeouts(
   body: ReadableStream<Uint8Array>,
   options: {
@@ -171,6 +180,7 @@ export async function readStreamChunksWithTimeouts(
   }
 }
 
+// Caps buffered + output text at 4 MB; in `strict` mode (translation), malformed JSON throws and reading stops on `message_stop`.
 export async function readAnthropicSse(
   body: ReadableStream<Uint8Array>,
   options: {
@@ -292,6 +302,7 @@ export async function runAuxWithFailover<T>(
 
     for (const model of ordered) {
       const remMs = deadline - Date.now();
+      // Lift the outer pool deadline on `single`, `rotateUntilSuccess`, or 429 passes so rate-limited retries rotate instead of expiring early.
       const unbounded = single || rotateAll || saw429 || rlPasses > 0;
       if (!unbounded && remMs <= 0)
         throw auxErr(`Aux model pool timed out after ${attempts} attempt(s): ${lastError}`);
@@ -323,6 +334,7 @@ export async function runAuxWithFailover<T>(
           },
           body: JSON.stringify({
             model,
+            // Thinking-enabled models need at least 4096 max_tokens so reasoning tokens do not starve the final answer.
             max_tokens: thinking.has(model) ? Math.max(reqMax, 4096) : reqMax,
             ...(input.stream ? { stream: true } : {}),
             ...(input.system ? { system: [{ type: "text", text: input.system }] } : {}),

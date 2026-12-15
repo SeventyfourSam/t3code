@@ -1,3 +1,9 @@
+/**
+ * Effect service polling Mihomo traffic, auditing T3 idle cold starts, tripping per-thread circuit breakers, and pushing Bark/aux alerts.
+ * Provided via `serverCustom.ts` and exposed in `wsCustom.ts`; observes `OrchestratorV2` domain events and registers `TrafficMonitorHook.ts`.
+ * Persists metrics in `<stateDir>/traffic.sqlite3` and hot-reloads endpoints/budgets from `context-policy.json` (`traffic`).
+ */
+
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolves traffic.sqlite3 path inside server stateDir.
 import * as NodePath from "node:path";
 import type * as C from "@t3tools/contracts";
@@ -54,6 +60,7 @@ const DIAGNOSIS_SYSTEM_PROMPT = `你是 T3 Code 本地流量监控与省流诊�
 5. 提醒：不要建议把 *.googleapis.com 移出计费出口（用户明确保留）。
 6. barkSummary 控制在 45 个汉字以内，精炼直观。`;
 
+// Gate daily budget alerts on recent-hour activity so stale 24h totals do not keep re-alerting after traffic subsides.
 export const shouldTriggerDailyBudgetReview = (i: {
   readonly dailyMeteredBytes: number;
   readonly dailyBudgetBytes: number;
@@ -271,6 +278,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
       }),
     );
 
+    // When aux diagnosis is unavailable, only circuit-breaker and idle-violation alerts still escalate to Bark.
     const parsed = aux.text
       ? parseAuxDiagnosisJson(aux.text, { title, summary: reason, severity })
       : {
@@ -355,6 +363,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
     }
   });
 
+  // Evaluates rules in priority order with early returns and per-key cooldowns so at most one aux review fires per 30s tick.
   const evaluateRules = Effect.fn("TrafficMonitorService.evaluateRules")(function* () {
     const p = readPolicy();
     if (!p.enabled) return;
@@ -429,6 +438,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* () {
       );
   });
 
+  // Invoked synchronously via `TrafficMonitorHook`; trips an in-memory per-thread breaker after repeated unwhitelisted idle cold starts.
   const recordColdStart = (i: ReportTrafficColdStartInput): void => {
     const p = readPolicy();
     if (!p.enabled) return;

@@ -1,6 +1,6 @@
 # T3 Code
 
-Multi-surface GUI (web, desktop, mobile) over a Node WebSocket server (`t3`) wrapping coding-agent CLIs. Code map, internal doc index, dev servers, PRs, evals & docs workflows: [contributor-workflows.md](docs/internals/contributor-workflows.md) ([project-overview.md](docs/internals/project-overview.md)).
+Multi-surface GUI (web, desktop, mobile) over a Node WebSocket server (`t3`) wrapping coding-agent CLIs. Code map, internal doc index, dev servers, PRs, evals & docs workflows: [contributor-workflows.md](docs/internals/contributor-workflows.md) ([project-overview.md](docs/internals/project-overview.md)). Custom fork architecture, feature map, invariants & upstream-sync guide: [custom-fork.md](docs/internals/custom-fork.md).
 
 ## Safety
 

@@ -1,9 +1,16 @@
 // oxlint-disable effecttsgo/node-builtin-import -- byte offsets, file identity and writes use the same open descriptor.
+
+/**
+ * Local filesystem helpers for Claude Code JSONL transcripts: timestamp scanning, safe deletion, and in-place rewind.
+ * Called by `orchestration-v2/Adapters/ClaudeAdapter.ts`, `claudeNativeHistory.ts`, and `claudeHistoryWorker.ts`.
+ * Enforces UUID session IDs, single-hardlink regular files, and canonical paths under `<CLAUDE_CONFIG_DIR>/projects`.
+ */
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
 
+// Rejects symlinks, multi-hardlink files, canonical-path mismatches, or duplicate session IDs across project dirs.
 async function matchingPaths(home: string, sid: string, subdir = false) {
   if (!SESSION_ID.test(sid)) throw new Error("Invalid Claude session ID.");
   const projects = await NodeFSP.realpath(NodePath.join(home, "projects"));
@@ -107,6 +114,7 @@ export async function rewindClaudeTranscript(home: string, sid: string, boundary
     }
     if (bufs.length) record(offset);
     if (matches !== 1) throw new Error("Claude rewind boundary could not be identified uniquely.");
+    // Verify inode, mtime, and byte size are unchanged before truncating and fsyncing to detect concurrent writers.
     const after = await NodeFSP.stat(file, { bigint: true });
     if (
       before.ino !== after.ino ||

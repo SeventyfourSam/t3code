@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+/**
+ * Root `prepare` hook (`package.json`) that repairs `node_modules/.bin/rg*` shims on Windows using
+ * the vendored `@cursor/sdk-*` ripgrep binaries so both Windows shells and WSL share one workspace
+ * install without clobbering each other's native executable.
+ */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";

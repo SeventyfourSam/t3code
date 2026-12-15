@@ -1,3 +1,7 @@
+/**
+ * Custom ACP adapter helpers for deleting stored native sessions, polling live token usage, and
+ * annotating read-only history snapshots. Imported by `packages/provider-acp/src/server/adapter.ts`.
+ */
 import type * as C from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -6,6 +10,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type { AcpAdapterFlavor } from "../adapter.ts";
 
+// Spawns a short-lived scoped ACP runtime solely to invoke `deleteSession` during core pruning.
 export const makeDeleteAcpStoredSession = (
   flavor: Pick<AcpAdapterFlavor, "makeRuntime">,
   driver: C.ProviderDriverKind,
@@ -43,6 +48,8 @@ const TOKEN_KEYS =
     " ",
   ) as ReadonlyArray<keyof C.OrchestrationV2ProviderTurnTokenUsage>;
 
+// Uses a 2s clock-skew grace window before `startedAt`, deduplicates unchanged token snapshots via
+// `TOKEN_KEYS`, and suppresses emissions once `ctx.finalized` is set to avoid post-turn races.
 export const makeRefreshAcpLiveTokenUsage = <
   Ctx extends {
     readonly nativeThreadId: string;
@@ -73,6 +80,8 @@ export const makeRefreshAcpLiveTokenUsage = <
     }
   });
 
+// Only exposes `retainedHistoryIds`/`nativeCursorByMessage` when every loaded message mapped
+// cleanly in read-history-only mode, preventing partial cursor maps from corrupting rollback bounds.
 export const acpSnapshotHistoryFields = (
   readHistoryOnly: true | undefined,
   transcriptPath: string | undefined,

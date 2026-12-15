@@ -1,3 +1,9 @@
+/**
+ * Custom thread-retention planner and pruner wired in `custom/runtimeLayerCustom.ts`, called by
+ * `ContextRolloverService.ts` after runs, `ThreadSessionMetricsQuery.ts` for live metrics, and
+ * `translation/ThreadTranslation.ts` via `streamPrunedItems` to keep translation caches aligned.
+ * Deletes retired native provider histories, stale checkpoint refs, and cold SQLite work items.
+ */
 import type * as C from "@t3tools/contracts";
 import { isCompactionCommandMessage } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -48,6 +54,7 @@ const PRUNABLE_WORK = [
 export const prunableWorkItemTypes = (keepPlanItems: boolean): ReadonlyArray<string> =>
   keepPlanItems ? PRUNABLE_WORK : [...PRUNABLE_WORK, "proposed_plan"];
 
+// Antigravity is force-excluded from conversation rollback even if adapter capability flags report support.
 export const resolveActiveProviderSupportsRollback = (
   adapters: ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"],
   activeCore: Pick<PT, "driver" | "providerInstanceId"> | undefined,
@@ -84,6 +91,8 @@ export function countCoreCompactions(input: {
   ).length;
 }
 
+// Counts only formal user turns (excluding rollovers, scheduled tasks, compactions, and stale checkpoints)
+// to anchor the rollback hot zone boundary in descending ordinal order.
 export function listFormalRollbackableUserRuns(input: {
   readonly runs: ReadonlyArray<Run>;
   readonly messages: ReadonlyArray<C.OrchestrationV2ConversationMessage>;
@@ -184,6 +193,8 @@ export function planThreadRetention(input: {
   }
 
   const activeCore = rootCores.find((pt) => pt.id === activeId);
+  // Never prune retired native histories until the active core completes a non-summary run; also protect
+  // shared nativeIds across cores so duplicate refs cannot delete an active or hot-retained session.
   const activeConfirmed =
     activeCore !== undefined &&
     runs.some(
@@ -228,6 +239,8 @@ export function planThreadRetention(input: {
           ? Math.max(max, r.ordinal)
           : max;
       }, 0);
+    // Rollback-capable threads prune work items strictly below hotZoneMinOrdinal and up to the latest
+    // compaction/rollover boundary; non-rollback threads prune superseded cores and pre-compaction turns.
     if (canRb && hotZoneMinOrdinal !== null) {
       const bound = runs.reduce(
         (max, r) =>
@@ -323,6 +336,7 @@ export const layer = Layer.effect(
           (cause) => new ThreadRetentionError({ operation, threadId, cause }),
         );
 
+    // Chunk SQLite deletes (50 rows/tx) with Effect.yieldNow to avoid starving concurrent orchestration queries.
     const deleteBatches = Effect.fn("ThreadRetentionService.runPruneBatches")(function* <E>(
       selectIds: () => Effect.Effect<ReadonlyArray<string>, E>,
       removeIds: (ids: ReadonlyArray<string>) => Effect.Effect<unknown, E>,
@@ -405,6 +419,7 @@ export const layer = Layer.effect(
           (pt) => pt.id === rec.thread.activeProviderThreadId,
         );
         const canRb = yield* resolveActiveProviderSupportsRollback(adapters, activeCore);
+        // Pending context transfers protect all runs from work-item pruning until the handoff completes.
         const pendingTransfers = yield* sql<{ readonly cnt: number }>`
           SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_context_transfers WHERE source_thread_id = ${threadId} AND status = 'pending'
         `.pipe(Effect.orElseSucceed(() => [{ cnt: 0 }]));

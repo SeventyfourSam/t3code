@@ -13,6 +13,7 @@ Moved out of `AGENTS.md` to avoid injecting low-frequency maps and workflow pros
 
 ## Internal docs by area (read before editing that area)
 
+- Custom fork features, `custom/` isolation rules, invariants & upstream sync: [custom-fork.md](custom-fork.md)
 - Architecture & glossary: [00_glossary.md](00_glossary.md), [01_architecture.md](01_architecture.md)
 - Server Effect services & errors: [02_effect-services.md](02_effect-services.md) (and `.repos/effect/LLMS.md`)
 - Providers & ACP: [03_providers.md](03_providers.md)

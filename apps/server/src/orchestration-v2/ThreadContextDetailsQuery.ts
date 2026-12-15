@@ -1,4 +1,11 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/node-builtin-import -- Sync FS/crypto/path for bounded transcript analysis and mtime-fingerprinted context-file audit cache.
+
+/**
+ * Custom read-model query registered in `custom/runtimeLayerCustom.ts` and exposed via `custom/wsCustom.ts`.
+ * Computes active context-window token breakdown from native transcripts (or projection fallback),
+ * scans global/project instruction and memory markdown files, and manages async aux-model context audits
+ * persisted to `context-files-audit-cache.json` under `config.stateDir`.
+ */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -145,6 +152,8 @@ export function analyzeThreadContextBreakdown(input: {
           seq += 1;
           const [unc, cache] = [asNum(obj.input_tokens), asNum(obj.cache_read_tokens)];
           const total = unc !== null || cache !== null ? nn((unc ?? 0) + (cache ?? 0)) : null;
+          // Antigravity transcripts lack an explicit compaction marker; a >35% input-token drop after 15k
+          // signals an implicit context reset, keeping prevIn so step deltas still reflect the drop.
           if (total !== null && prevIn !== null && prevIn > 15_000 && total < prevIn * 0.65) {
             reset(false);
             pending = [];
@@ -251,6 +260,8 @@ export function analyzeThreadContextBreakdown(input: {
   const maxRaw = latestUsage?.maxTokens ?? latestUsage?.effectiveLimitTokens;
   const cache = lastCache ?? latestUsage?.cachedInputTokens ?? null;
   const deltas = s.steps.slice(1).filter((x) => x.deltaTokens >= -5_000);
+  // Reconcile heuristic bucket tokens against reported usedTokens: cap base_overhead using the first
+  // observed prompt delta (firstIn - firstUser), or proportionally scale buckets if estimates overshoot.
   const buckets = [
     { key: "tool_outputs" as const, ...s.toolOutputs },
     { key: "tool_calls" as const, ...s.toolCalls },
@@ -364,6 +375,7 @@ function classifyHealth(
   return "ok" as const;
 }
 
+// Claude encodes workspace paths into slugged dirs; fall back to case-insensitive/trailing-dash match on Windows.
 function resolveMemoryDir(claudeHome: string, projectRoot: string): string | null {
   const dir = join(claudeHome, "projects");
   const slug = encodeClaudeProjectSlug(projectRoot);
@@ -421,6 +433,7 @@ export function scanContextFiles(input: {
           estimatedTokens: nn(
             bytes > readLen && readLen > 0 ? sampled * (bytes / readLen) : sampled,
           ),
+          // Rules with YAML frontmatter `paths:` are loaded on demand by Claude rather than always injected.
           alwaysInjected:
             kind === "rules" && Boolean(fm && /^\s*paths\s*:/mu.test(fm)) ? false : alwaysInjected,
           isUpstreamRepo:
@@ -563,6 +576,8 @@ export function resolveOrTriggerContextFilesAudit(input: {
   const key = !absRoot ? "__global__" : NodePath.sep === "\\" ? absRoot.toLowerCase() : absRoot;
   const cached = readAuditCache(stateDir)[key] ?? null;
   if (!forceAudit && cached?.fingerprint === fingerprint) return out("ready", cached);
+  // Non-blocking audit cache: returns cached/running state immediately, deduplicates concurrent runs
+  // per workspace+fingerprint, backs off 60s on failure, and atomically writes up to 64 cache entries.
   const flightKey = `${key}:${fingerprint}`;
   if (inFlightAudits.has(flightKey)) return out("running", cached);
   const err = recentErrors.get(key);
@@ -733,6 +748,7 @@ export const layer = Layer.effect(
             Option.getOrNull(
               yield* projects.getById(rec.thread.projectId).pipe(Effect.orElseSucceed(Option.none)),
             )?.workspaceRoot ?? null;
+          // Scan worktree root first for local rule edits, falling back to repo root for Claude project memory.
           const scan = scanContextFiles({
             projectRoot: rec.thread.worktreePath ?? wsRoot,
             fallbackProjectRoot: wsRoot,

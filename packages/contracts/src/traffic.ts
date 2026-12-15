@@ -1,3 +1,8 @@
+/**
+ * Schemas for the custom Mihomo/metered-proxy traffic monitor, cold-start audit, idle circuit
+ * breaker, and diagnostic alert feed. Re-exported from `index.ts`, registered in
+ * `custom/rpcCustom.ts`, and consumed by `apps/server` traffic services and web `TrafficPage.tsx`.
+ */
 import * as Schema from "effect/Schema";
 import * as D from "./custom/schemaDsl.ts";
 

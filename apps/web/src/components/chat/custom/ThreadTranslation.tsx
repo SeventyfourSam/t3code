@@ -1,3 +1,8 @@
+/**
+ * Web hooks and UI controls for Claude thread auto-translation (messages, turn items, user-input
+ * Q&A, HTML renders, pending outbound queue) plus thread provider accent styling. Hooked into
+ * `ChatView.tsx`, `ChatHeader.tsx`, `MessagesTimeline.tsx`, `Timeline*Row.tsx`, and `HtmlRenderFrame.tsx`.
+ */
 import { useAtomValue } from "@effect/atom-react";
 import { providerTextColor } from "@t3tools/client-runtime/custom/provider-text-color";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -36,6 +41,8 @@ const isRetrying = (s?: string) => s === "retrying" || s === "failed";
 const isPendingDelivery = (d: string | null) => d === "pending" || d === "dispatching";
 const EMPTY_PENDING_IDS: ReadonlySet<MessageId> = new Set();
 
+// Opens a thread-level observe stream unconditionally (for toggle/pending state) but gates per-row
+// ID subscriptions on Claude instances with translation configured to avoid idle RPC fan-out.
 function useThreadTranslation(
   target: ThreadTarget | null,
   messageIds: readonly MessageId[] = [],
@@ -70,6 +77,8 @@ function useTranslationControl(target: ThreadTarget) {
   return { state, canOperate, run };
 }
 
+// Matches exact translated strings, `"<translated>\n\nAttached ..."` suffixes, or translated option
+// prefixes so user-visible Q&A history displays the user's original phrasing instead of sent English.
 function restoreTranslatedAnswerValue(
   cur: unknown,
   tr: TranslatedUserInputAnswerValue | undefined,
@@ -379,6 +388,8 @@ export function usePendingTranslationMessageIds(
   return getPendingTranslationMessageIds(useThreadTranslation(target).state?.entries);
 }
 
+// Hides upstream optimistic bubbles while a prompt awaits pre-send translation so
+// `PendingTranslationMessages` renders a single cancelable bubble instead of duplicates.
 export function useChatViewTranslationOptimistic<T extends { readonly id: MessageId }>(
   threadKey: string,
   optimisticMessages: readonly T[],

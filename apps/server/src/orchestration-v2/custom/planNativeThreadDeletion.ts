@@ -1,3 +1,9 @@
+/**
+ * Custom planning hook called from `ThreadDeletion.ts` (`planThreadDeletion`) before local purge effects.
+ * When a thread owns unconfirmed native provider sessions, replaces immediate `thread.deleted` with a
+ * two-phase plan: marks `nativeDeletionPending`, enqueues `provider-history.delete` effects, and ends
+ * with `provider-history.finalize` (which re-enters `planThreadDeletion` with `confirmed` populated).
+ */
 import type * as C from "@t3tools/contracts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as DateTime from "effect/DateTime";
@@ -31,6 +37,8 @@ export const planNativeThreadDeletion = Effect.fn("ThreadDeletionCustom.planNati
           : [],
       ),
     );
+    // Collects nativeIds from both owned providerThreads and historical run attempts, sorting verified
+    // strong-ref targets first so deduplication preserves verification status per (instance, nativeId).
     const targets = [
       ...[...owned.values()].map((provider) => ({
         provider,
@@ -92,8 +100,10 @@ export const planNativeThreadDeletion = Effect.fn("ThreadDeletionCustom.planNati
         },
       });
     }
+    // Returning null lets `ThreadDeletion.ts` proceed directly with immediate local deletion and cleanup.
     if (!deletions.length) return null;
 
+    // Strips `thread.deleted` and defers attachment/content purge until `NativeHistoryDeletion.finalize` succeeds.
     return {
       events: [
         {

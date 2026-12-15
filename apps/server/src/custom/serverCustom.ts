@@ -1,3 +1,8 @@
+/**
+ * Composes fork-specific background workers into `layerCustomWorkers`, merged into the server runtime by `server.ts`.
+ * Starts ContextGuardian, BarkNotification, TrafficMonitor, ContextRollover, and startup quota refresh workers.
+ * Provides `ProjectionStoreV2.layer` locally to guardian/Bark while exposing `TrafficMonitorService` to WS RPC handlers.
+ */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

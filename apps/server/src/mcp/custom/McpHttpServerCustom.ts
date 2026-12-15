@@ -1,3 +1,8 @@
+/**
+ * MCP HTTP server customizations: wires `VisionToolkit` (`peek_image`) and filters `device_`/`preview_` tools by thread capabilities.
+ * Hooked from `mcp/McpHttpServer.ts` for toolkit registration, `tools/list` filtering, and tool-call capability gating.
+ * Re-exports `VisionToolkit`, `VisionHandlersLayer`, and `provideVisionToolkit` backed by `PeekImageService.layer`.
+ */
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -20,6 +25,7 @@ export const isListedForCapabilities = (
   return true;
 };
 
+// Reads `McpInvocationContext` from the active fiber so synchronous tool-list filtering hides unavailable `device_`/`preview_` tools.
 export const isCurrentFiberListedForCapabilities = (toolName: string): boolean => {
   const fiber = Fiber.getCurrent();
   const scope =

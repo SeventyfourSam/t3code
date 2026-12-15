@@ -1,3 +1,8 @@
+/**
+ * Local-only privacy overrides disabling analytics telemetry, tracing, idle lease polling, and native resource collection.
+ * Hooked from `server.ts` (`analytics`, `observability`, `nativeTelemetryDisabled`) and `background/BackgroundPolicy.ts` (`disableIdleLeasePolling`).
+ * Substitutes Effect layers with pretty console logging and static unavailable-telemetry stubs without modifying upstream callers.
+ */
 import * as Effect from "effect/Effect";
 import { constant } from "effect/Function";
 import * as Layer from "effect/Layer";

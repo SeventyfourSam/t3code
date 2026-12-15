@@ -1,3 +1,8 @@
+/**
+ * Pure builder grouping sidebar entries into a 3-level Environment -> physical Project -> Entry
+ * tree sorted by recency. Consumed by web `components/sidebar/custom/CustomSidebar.tsx` and mobile
+ * `features/threads/custom/CustomThreadNavigationSidebar.tsx`.
+ */
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { EnvironmentProject } from "./models.ts";
 import { derivePhysicalProjectKey } from "./projectGrouping.ts";
@@ -13,6 +18,8 @@ export interface SidebarEntry<T> {
 const byActivity = (a: { activity: number; key: string }, b: { activity: number; key: string }) =>
   b.activity - a.activity || a.key.localeCompare(b.key);
 
+// Collapses duplicate project records sharing one physical workspace root into a single folder,
+// prefers an unarchived project as representative, and pins `localEnvironmentId` first.
 export function buildSidebarHierarchy<T>(input: {
   readonly environments: ReadonlyMap<EnvironmentId, string>;
   readonly localEnvironmentId: EnvironmentId | null;

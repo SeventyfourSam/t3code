@@ -1,3 +1,8 @@
+/**
+ * Custom WebSocket RPC method names, client permission scopes, and Effect RpcGroup definitions for
+ * thread translation, session/context inspection, and traffic monitoring. Merged into upstream
+ * `rpc.ts` (`WS_METHODS`, `WsRpcGroup`) and `clientRpcPermissions.ts` (`CLIENT_GUARDED_RPC_SCOPES`).
+ */
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
@@ -21,6 +26,8 @@ const OS = O.CustomOrchestrationV2RpcSchemas;
 const Op = Auth.AuthOrchestrationOperateScope;
 const AuthErr = Auth.EnvironmentAuthorizationError;
 
+// Every mutating custom RPC must declare a scope here so client-runtime gates UI controls via
+// `permissionAtom` while the server still enforces authorization independently.
 export const CUSTOM_CLIENT_GUARDED_RPC_SCOPES = {
   [M.threadTranslationControl]: Op,
   [OM.setThreadPendingRollover]: Op,

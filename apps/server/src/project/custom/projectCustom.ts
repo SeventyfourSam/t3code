@@ -1,3 +1,8 @@
+/**
+ * Project lifecycle helpers for symlink-safe scratch-folder cleanup and awaiting child thread native history deletion.
+ * Hooked from `custom/wsCustom.ts` (`removeEmptyScratchFolder`) and `project/ProjectService.ts` (`awaitChildThreadNativeDeletion`).
+ * Enforces real-path containment under the managed scratch root and blocks until outbox `provider-history.finalize` commits `deletedAt`.
+ */
 import type { ThreadId } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
@@ -10,6 +15,7 @@ import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts
 import { removeEmptyDirectory } from "../../vcs/removeEmptyDirectory.ts";
 import { scratchFolderRoot } from "../ManagedProjectFolders.ts";
 
+// Verifies both lexical and `realPath` parent containment under `scratchRoot` and rejects symlinks via `lstat` before removing.
 export const removeEmptyScratchFolder = Effect.fn("ManagedProjectFolders.removeEmptyScratchFolder")(
   function* ({ baseDir, targetPath }: { readonly baseDir: string; readonly targetPath: string }) {
     const path = yield* Path.Path;
@@ -31,6 +37,7 @@ export const removeEmptyScratchFolder = Effect.fn("ManagedProjectFolders.removeE
   },
 );
 
+// Awaits the outbox `provider-history.finalize` effect and re-reads `deletedAt` to confirm native deletion succeeded.
 export const awaitChildThreadNativeDeletion = Effect.fn(
   "ProjectService.awaitChildThreadNativeDeletion",
 )(function* (

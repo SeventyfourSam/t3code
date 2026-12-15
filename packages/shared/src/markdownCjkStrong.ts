@@ -1,3 +1,8 @@
+/**
+ * Post-parse CJK `**strong**` recovery for both MDAST (`remarkCjkStrong`, used by
+ * `markdownPipeline.ts` and mobile `markdownDocument.ts`) and HAST (`repairCjkStrongInHast`, used
+ * by web `wordsHast.ts`). Repairs bold spans CommonMark rejects around CJK punctuation.
+ */
 import type { Element as HastElement, Root as HastRoot } from "hast";
 import type { PhrasingContent, Root, Text } from "mdast";
 
@@ -30,6 +35,8 @@ const isText = (n: AnyNode | undefined): n is TextNode => n?.type === "text";
 const makeText = (value: string): TextNode => ({ type: "text", value });
 const endChar = (s: string, side: "start" | "end") => (side === "start" ? s[0] : s.at(-1)) ?? null;
 
+// Fast-paths when raw slice length matches decoded text length (no backslash escapes present);
+// otherwise walks raw markdown to detect `\*` so escaped delimiters are never promoted to strong.
 function isEscapedInSource(node: TextNode, offset: number, source?: string): boolean {
   const [s, e] = [node.position?.start.offset, node.position?.end.offset];
   if (!source || s === undefined || e === undefined || e - s === node.value.length) return false;
@@ -96,6 +103,9 @@ function buildStrong(span: AnyNode[], a: Adapter): AnyNode[] {
     : [a.makeStrong(span)];
 }
 
+// Scans exact `**` text runs (ignoring `*` or `***`), enforces non-whitespace interior edges and
+// no line breaks inside a span, and only rewrites pairs adjacent to or containing CJK characters
+// so standard Latin CommonMark flanking behavior stays untouched.
 function rewriteChildren(children: AnyNode[], a: Adapter): AnyNode[] {
   const markers: Marker[] = [];
   for (let ci = 0; ci < children.length; ci += 1) {
@@ -151,6 +161,7 @@ function rewriteChildren(children: AnyNode[], a: Adapter): AnyNode[] {
   return [...out, ...sliceRange(children, curC, curO, children.length, 0)];
 }
 
+// Post-order traversal lets nested containers settle before rewriting parent sibling runs.
 function visitTree(node: AnyNode, a: Adapter): void {
   if (a.skip(node) || !Array.isArray(node.children)) return;
   for (const child of node.children) visitTree(child, a);

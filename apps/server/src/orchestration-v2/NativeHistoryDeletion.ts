@@ -1,3 +1,9 @@
+/**
+ * Custom service wired in `custom/runtimeLayerCustom.ts`, driven by `EffectWorker.ts` (`provider-history.*`
+ * outbox effects) and `ThreadRetentionService.ts` (`removeRetiredNativeSession`).
+ * Deletes provider-side native session history with cross-thread ownership checks and two-phase
+ * thread-delete finalization (`planNativeThreadDeletion.ts` -> `remove` -> `finalize`).
+ */
 import type * as C from "@t3tools/contracts";
 import { CommandId, ProviderSessionId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -86,6 +92,8 @@ export const layer = Layer.effect(
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const outbox = yield* Outbox.EffectOutboxV2;
 
+    // Checks both provider_threads and run_attempts for other live threads sharing a nativeId;
+    // `excludePending` ignores siblings already mid-delete during strict Codex descendant cascades.
     const findOwners = (
       threadId: C.ThreadId,
       instId: C.ProviderInstanceId,
@@ -130,6 +138,8 @@ export const layer = Layer.effect(
           return yield* failMsg("The provider has not confirmed this native session's identity.");
       } else if (thread.deletedAt !== null) return false;
 
+      // Strict thread deletion checks nativeDeletionPending guard and blocks unverified nativeIds;
+      // strict Codex skips the early owner check here because descendant cascading runs after openSession.
       if (
         (!strict || driver !== "codex") &&
         (yield* findOwners(threadId, instId, driver, encodeIds([nativeId]), false)).length > 0
@@ -147,6 +157,7 @@ export const layer = Layer.effect(
         instance.orchestrationAdapter.historyFilesFor(nativeId)?.transcript !== input.historyProfile
       )
         return yield* reject("The provider's history profile changed.");
+      // Dispatch order: direct instance hook -> ACP session manager -> adapter store helper -> openSession RPC.
       if (instance.deleteNativeHistory) {
         yield* instance.deleteNativeHistory({ cwd, nativeId });
         return true;
@@ -225,6 +236,8 @@ export const layer = Layer.effect(
                 const now = yield* DateTime.now;
                 const { nativeDeletionPending: _, ...thread } = proj.thread;
                 const confirmed = new Set<string>();
+                // Two-phase delete barrier under thread lock: if any provider-history.delete effect failed,
+                // clear nativeDeletionPending and post a system_notice; otherwise commit final thread deletion.
                 for (const del of request.deletions) {
                   const row = yield* outbox.get(del.effectId);
                   if (Option.isNone(row) || row.value.status !== "succeeded") {

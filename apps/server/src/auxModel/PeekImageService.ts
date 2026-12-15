@@ -1,3 +1,8 @@
+/**
+ * Effect service backing the `peek_image` MCP tool: validates local images and queries the aux `vision` model pool.
+ * Provided by `mcp/custom/McpHttpServerCustom.ts` and invoked via `mcp/toolkits/vision/handlers.ts`.
+ * Enforces absolute paths, 20 MB cap, and magic-byte sniffing (PNG/JPEG/WebP/GIF) before base64 encoding to `AuxModelRouter.ts`.
+ */
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -44,6 +49,7 @@ export class PeekImageService extends Context.Service<
 const matchAt = (b: Uint8Array, sig: readonly number[], off = 0) =>
   b.length >= off + sig.length && sig.every((v, i) => b[off + i] === v);
 
+// Sniff magic bytes rather than trusting extensions so corrupt or spoofed files fail before hitting the vision API.
 function detectImageMime(b: Uint8Array): string | null {
   if (matchAt(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
   if (matchAt(b, [0xff, 0xd8, 0xff])) return "image/jpeg";
@@ -107,6 +113,7 @@ export const makeLayer = (options?: { readonly completeVision?: typeof completeA
           const startedAt = yield* Clock.currentTimeMillis;
           const content: AuxMessageContentBlock[] = [];
           for (const [i, raw] of input.paths.entries()) {
+            // Prefix multi-image batches with explicit index/filename labels so answers map cleanly back to each file.
             if (input.paths.length > 1)
               content.push({
                 type: "text",

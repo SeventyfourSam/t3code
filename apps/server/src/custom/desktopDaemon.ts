@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The Windows notification area is owned by a WinForms child bound to the daemon's stdin.
+
+/**
+ * Shared-daemon bridge and Windows tray helper lifecycle for desktop mode (`T3CODE_CUSTOM_SHARED_DAEMON=1`).
+ * Hooked from `preview/DesktopBrowserChannel.ts` and `resourceTelemetry/DesktopTelemetryReceiver.ts`.
+ * Wraps `@t3tools/shared/custom/daemon-channel` in a process singleton and resets UI-attached state on client detach.
+ */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import { startDaemonChannel } from "@t3tools/shared/custom/daemon-channel";
@@ -21,6 +27,7 @@ function makeBridge(secret: string, port: number, home: string) {
       await ch.listen();
       const file = process.env.T3CODE_DAEMON_TRAY;
       if (!file) return;
+      // Bind the WinForms tray child to daemon stdin EOF (auto-exits on daemon death) and accept `"stop"` lines to trigger shutdown.
       const tray = NodeChildProcess.spawn(file, ["--tray", process.execPath, home], {
         windowsHide: true,
         stdio: ["pipe", "pipe", "ignore"],
@@ -61,6 +68,7 @@ export const desktopDaemon = (c: ServerConfig["Service"]): DesktopDaemonBridge |
     ? (bridge ??= makeBridge(c.desktopBootstrapSecret, c.port, c.baseDir))
     : undefined;
 
+// On desktop UI detach from the persistent daemon, mark the latest power snapshot stale and stop telemetry health.
 export const watchTelemetryDetach = <
   S extends { readonly power: Record<string, unknown> },
   H extends { readonly status: string },
@@ -88,6 +96,7 @@ export const watchTelemetryDetach = <
     Effect.forkScoped,
   );
 
+// On desktop UI detach, drop all attached browser tab state, shut down inbound queues, and notify subscribers.
 export const watchBrowserDetach = <K>(
   detach: Stream.Stream<unknown>,
   attachedTabs: Map<string, K>,

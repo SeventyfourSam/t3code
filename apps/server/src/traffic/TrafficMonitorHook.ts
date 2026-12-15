@@ -1,3 +1,8 @@
+/**
+ * Process-global callback bridge decoupling low-level drivers and sync workers from `TrafficMonitorService`'s Effect layer.
+ * Registered by `TrafficMonitorService.ts` on startup/teardown; invoked by `NativeBoundThreadSync.ts` and `antigravityQuotaDriver.ts`.
+ * Fails open (swallows hook exceptions and reports circuits untripped) whenever traffic monitoring is inactive.
+ */
 import type { TrafficColdStartReason } from "@t3tools/contracts";
 
 export interface ReportTrafficColdStartInput {

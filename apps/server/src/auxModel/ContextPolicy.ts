@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Hot-reloading policy config uses sync stat/read with mtime caching.
+
+/**
+ * Hot-reloading config loader for `<stateDir>/context-policy.json` (aux models, context/rollover limits, Bark, traffic monitor).
+ * Consumed by `AuxModelRouter.ts`, `ThreadTranslation.ts`, `TrafficMonitorService.ts`, `BarkNotificationService.ts`, and `orchestration-v2/*`.
+ * Deep-merges partial overrides onto `DEFAULT_CONTEXT_POLICY` with `mtimeMs` caching and numeric bounds clamping; falls back silently on errors.
+ */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -159,6 +165,7 @@ const NUM_RULES: Record<string, readonly [min: number, max?: number, isInt?: boo
     ).flatMap(([ks, ...rule]) => ks.split(" ").map((k) => [k, rule] as const)),
   );
 
+// Empty strings only clear fields whose default is ""; non-empty arrays replace defaults; `headers` lowercases and overlays keys.
 function mergePolicyValue(raw: unknown, def: unknown, key = ""): unknown {
   if (typeof def === "boolean") return typeof raw === "boolean" ? raw : def;
   if (typeof def === "string") {
@@ -198,6 +205,7 @@ function mergePolicyValue(raw: unknown, def: unknown, key = ""): unknown {
 const policyCache = new Map<string, readonly [mtimeMs: number, policy: ContextPolicyConfig]>();
 const policyPath = (stateDir: string) => NodePath.join(stateDir, CONTEXT_POLICY_FILENAME);
 
+// Cached by `(filePath, mtimeMs)` so callers can poll policy on every request/tick without re-parsing unchanged JSON.
 export function readContextPolicySync(stateDir: string | undefined): ContextPolicyConfig {
   if (!stateDir) return DEFAULT_CONTEXT_POLICY;
   const file = policyPath(stateDir);

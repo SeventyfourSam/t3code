@@ -1,3 +1,9 @@
+/**
+ * Custom context-rollover state machine wired in `custom/runtimeLayerCustom.ts` and started by
+ * `custom/serverCustom.ts`, with RPC entry from `custom/wsCustom.ts` and outbox dispatch from `EffectWorker.ts`.
+ * Rotates compacted threads onto a fresh provider core via summary_request -> anchor -> held-run release,
+ * and triggers `ThreadRetentionService.reconcileThreadRetention` after normal completed runs.
+ */
 import type * as C from "@t3tools/contracts";
 import {
   CommandId,
@@ -76,6 +82,8 @@ export const extractAntigravityNativeSummaryFromFile = (filePath: string): strin
     return txt.trim() || null;
   });
 
+// Prefer persisted compaction turn_item summaries; fall back to bounded tail scans of Claude JSONL
+// or Antigravity transcripts (stripping trailing Conversation Logs pointers) to skip a summary_request turn.
 export function resolveNativeCompactionSummary(input: {
   readonly providerThread: Pick<PT, "id" | "driver" | "nativeThreadRef">;
   readonly turnItems: ReadonlyArray<C.OrchestrationV2TurnItem>;
@@ -175,6 +183,7 @@ export const layer = Layer.effect(
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const retention = yield* Retention.ThreadRetentionService;
+    // Tracks in-flight rollover pairs per thread so summary_request/anchor completions know the fallback core.
     const pending = new Map<
       C.ThreadId,
       { readonly sourceId: C.ProviderThreadId; readonly heldRunId: C.RunId }
@@ -265,6 +274,8 @@ export const layer = Layer.effect(
         heldRun: Run,
         summary: string,
       ) {
+        // Clear pendingRollover before dispatching the fresh-context anchor, then unhold the queued user run
+        // with resumeNow=false so it starts automatically once the anchor turn finishes on the new core.
         yield* setPending(threadId, sourceId, false);
         if (
           yield* dispatchOrFallback(
@@ -307,6 +318,7 @@ export const layer = Layer.effect(
           : releaseAndResume(threadId, heldRun.id, sourceId);
       }
 
+      // On anchor failure, unhold the queued run and restore the previous core so user work is not stranded.
       if (run.rolloverKind === "anchor") {
         const tracked = pending.get(threadId);
         pending.delete(threadId);
@@ -338,6 +350,7 @@ export const layer = Layer.effect(
       const rec = yield* load(threadId, ["runs", "providerThreads", "turnItems"]);
       if (!rec || rec.thread.deletedAt !== null) return;
       const active = rec.providerThreads.find((pt) => pt.id === rec.thread.activeProviderThreadId);
+      // Codex manages compaction/rollout natively; only non-Codex cores auto-arm pendingRollover by compaction count.
       if (
         isEligibleCore(active) &&
         active.driver !== "codex" &&
@@ -419,6 +432,7 @@ export const layer = Layer.effect(
         },
       ),
       start: Effect.fn("ContextRolloverService.start")(function* () {
+        // Bounded per-thread semaphores serialize terminal-run handling while `seen` dedupes replayed events.
         const locks = new Map<C.ThreadId, Semaphore.Semaphore>();
         const seen = new Map<C.RunId, string>();
         yield* forkParked(

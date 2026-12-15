@@ -1,3 +1,8 @@
+/**
+ * Custom provider-core extension interfaces, Effect context flags, and usage-limit merge helpers.
+ * Mixed into `ProviderAdapter.ts` (history metadata/pruning contracts) and `managedProvider.ts`
+ * (account-switch detection, startup quota claim, and optional subscription quota reads).
+ */
 import type * as C from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -48,6 +53,8 @@ export interface CustomProviderAdapterFields {
   ) => Effect.Effect<void, ProviderAdapterError>;
 }
 
+// Scoped Effect references let the server throttle startup quota probes to one claim per instance
+// and suppress subscription-quota network calls during passive probes (e.g. traffic guardrails).
 export const ClaimStartupQuota = Context.Reference<(instanceId: C.ProviderInstanceId) => boolean>(
   "t3/provider/ClaimStartupQuota",
   { defaultValue: () => () => false },
@@ -69,6 +76,8 @@ export const usageAccountChanged = (
   differs(next.type, prev.type) ||
   differs(next.endpoint, prev.endpoint);
 
+// Clears stale limits immediately on account switch or disable; otherwise preserves newer published
+// limits when a probe skipped quota reads or raced with a concurrent usage update.
 export function resolveManagedUsageLimits(
   switchedAccount: boolean,
   published: C.ServerProvider["usageLimits"],

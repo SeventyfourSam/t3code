@@ -1,3 +1,8 @@
+/**
+ * Custom `UsageLimitSources` and `UsageLimitResetFallback` layers supporting `cliproxy` hubs and generic HTTP JSON quota sources.
+ * Hooked from `server.ts`, `serverCustom.ts` (`layerStartupRefresh`), `wsCustom.ts`, `ProviderEventIngestor.ts`, and `ProviderRegistry.ts`.
+ * Refreshes on demand (no idle polling) with a 1 MiB response cap, last-good probe retention, and secret resolution via `SecretResolver`.
+ */
 import * as C from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -52,6 +57,7 @@ const decodeHttpQuotaResponse = Effect.fnUntraced(function* (
 const sourceLabel = (id: string, cfg: C.UsageLimitSourceConfig) =>
   cfg.label || URL.parse(cfg.url)?.host || id.trim() || "Usage limit source";
 
+// Retain the last healthy quota reading per `(id, driver, email, workspaceId)` on transient `probeFailed` while refreshing `models`.
 function keepLastGoodReadings(
   prev: ReadonlyArray<C.UsageLimitSourceSnapshot>,
   next: ReadonlyArray<C.UsageLimitSourceSnapshot>,
@@ -191,6 +197,7 @@ export const makeCustomUsageLimitSources = Effect.gen(function* () {
     );
 
   const lock = yield* Semaphore.make(1);
+  // Serialized by `lock`; drops cached snapshots whose config changed and narrows targeted refreshes by origin or `providerInstanceId`.
   const refreshSelected = Effect.fn("UsageLimitSourcesCustom.refreshSelected")(
     function* (target?: { instanceId: C.ProviderInstanceId; endpoint?: string | undefined }) {
       const settings = yield* settingsService.getSettings.pipe(
@@ -326,6 +333,7 @@ export const refreshInstanceQuota = Effect.fn("UsageLimitSourcesCustom.refreshIn
   },
 );
 
+// Keep previous `usageLimits` across snapshot merges that omit them only while enabled and bound to the same authenticated identity.
 export const retainedUsageLimitsOnMerge = (
   prev: C.ServerProvider,
   next: C.ServerProvider,
@@ -344,6 +352,7 @@ export const retainedUsageLimitsOnMerge = (
     ? { usageLimits: prev.usageLimits }
     : {};
 
+// Refresh matching usage sources (bounded to 5s) before computing `hubPoolResetAt` so rate-limit recovery uses fresh reset timestamps.
 export const layerCustomResetFallback = Layer.effect(
   UsageLimitResetFallback,
   Effect.gen(function* () {

@@ -1,3 +1,8 @@
+/**
+ * Custom orchestration v2 schemas and helpers for session rollover, context breakdown/audit, and
+ * composer token/image thresholds. Re-exported by `orchestrationV2.ts` and spread into
+ * `providerRuntime.ts` token usage structs and `custom/rpcCustom.ts` WS RPC definitions.
+ */
 import * as Schema from "effect/Schema";
 import { ProviderThreadId, RunId, ThreadId } from "../baseSchemas.ts";
 import type { OrchestrationV2ProviderThread as PT } from "../orchestrationV2.ts";
@@ -42,6 +47,8 @@ export const CustomProviderThreadFields = {
   nativeHistoryPrunedAt: D.opt(D.NDt),
   freedNativeBytes: D.opt(D.NNN),
 };
+// Excludes pruned, closed, archived, subagent-owned, and unmaterialized `not_loaded` provider
+// threads so retired or placeholder cores cannot hijack app-thread activation after rollover.
 export const shouldProviderThreadActivateAppThread = (
   t: Pick<
     PT,
@@ -54,6 +61,8 @@ export const shouldProviderThreadActivateAppThread = (
   t.status !== "archived" &&
   t.status !== "closed" &&
   !(t.status === "not_loaded" && !t.firstRunOrdinal && !t.nativeThreadRef && !t.providerSessionId);
+// Upstream projection refreshes omit custom rollover fields; carry forward existing local values
+// whenever an incoming snapshot leaves those keys `undefined`.
 export function preserveProviderThreadRolloverState(incoming: PT, existing: PT | undefined): PT {
   if (!existing) return incoming;
   let patch: Record<string, unknown> | undefined;
@@ -62,6 +71,7 @@ export function preserveProviderThreadRolloverState(incoming: PT, existing: PT |
   }
   return patch ? { ...incoming, ...patch } : incoming;
 }
+// Drops subagent-owned threads and unreferenced draft shells while always retaining the active core.
 export const isCanonicalRootProviderCore = (
   t: Pick<PT, "id" | "ownerNodeId" | "firstRunOrdinal">,
   activeId: ProviderThreadId | null,

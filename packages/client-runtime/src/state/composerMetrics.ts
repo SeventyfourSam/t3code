@@ -1,3 +1,8 @@
+/**
+ * Pure selectors, threshold evaluation, and formatters for the composer telemetry strip (context,
+ * cache hit rate, token speed, and 5h/7d quotas). Consumed by web
+ * `components/chat/custom/ComposerMetrics.tsx` and mobile `features/threads/custom/ComposerMetrics.tsx`.
+ */
 import { EnvironmentId } from "@t3tools/contracts";
 import type * as C from "@t3tools/contracts";
 import * as UL from "@t3tools/shared/usageLimits";
@@ -53,6 +58,9 @@ const EMPTY_TURN_METRICS = {
 const CARD_ENV = EnvironmentId.make("thread-details");
 const pos = (n?: Num) => (n != null && n > 0 ? n : null);
 
+// Returns empty metrics when the active thread or latest turn was rolled back or belongs to a
+// different instance/model; clamps effective context limit to `min(maxTokens, configuredLimit)`
+// and prefers streamed `outputTokensPerSecond` over end-to-end turn wall-clock throughput.
 export function composerTurnMetrics(
   projection: ThreadStructure | null | undefined,
   instanceId: C.ProviderInstanceId | null,
@@ -164,6 +172,9 @@ function hubPoolWindows(
   );
 }
 
+// Falls back from per-instance limits to shared hub pool windows when own limits carry a notice,
+// overlays HTTP quota sources, and picks the lowest remaining percentage (tie-breaking on latest
+// reset timestamp) so the strip reflects the tightest binding 5h/7d quota.
 export function composerQuotaMetrics(
   instanceId: C.ProviderInstanceId | null,
   model: string | null,
@@ -261,6 +272,8 @@ export const formatComposerByteSize = (b?: Num): string | null =>
       : b >= 1024
         ? `${Math.round(b / 1024)} KB`
         : `${Math.round(b)} B`;
+// Explicit server `compactionAdvice` overrides numeric thresholds with `"suggest"`; for non-context
+// metrics lower values are worse (cache, speed, quota), whereas context warns on high usage/images.
 export function resolveComposerMetricTone(
   metric: ComposerMetric,
   m: Omit<ReturnType<typeof composerTurnMetrics>, "context" | "contextLimitTokens" | "streamed"> & {

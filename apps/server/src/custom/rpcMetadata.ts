@@ -1,3 +1,8 @@
+/**
+ * Authorization scopes and observability aggregate buckets for custom fork WebSocket RPC methods.
+ * Spread into upstream maps by `auth/RpcAuthorization.ts` (`CUSTOM_RPC_REQUIRED_SCOPES`) and `observability/RpcInstrumentation.ts`.
+ * Every RPC handler exposed in `custom/wsCustom.ts` must stay registered here so scope checks and metrics buckets stay in sync.
+ */
 import {
   AuthDiagnosticsReadScope,
   AuthOrchestrationOperateScope,

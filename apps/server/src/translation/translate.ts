@@ -1,3 +1,9 @@
+/**
+ * Pure translation client, Markdown/code masking engine, and SVG/HTML text-span translator.
+ * Called by `ThreadTranslation.ts` (`translate`, `translateSvg`, `translateHtml`, `summarize`) and `TranslationStore.ts` (`sourceHash`).
+ * Delegates Anthropic-SSE streaming, stall timeouts, and model failover to `AuxModelRouter.ts`.
+ */
+
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The SQLite store hashes text within synchronous transactions.
 import * as NodeCrypto from "node:crypto";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -71,6 +77,7 @@ function trimBareLiteral(v: string) {
   return end;
 }
 
+// Replaces code, URLs, paths, flags, Markdown prefixes, composer refs, and `Ultrathink:` with `⟦Tn⟧` sentinels.
 export function maskTranslationSource(text: string) {
   const spans: Array<{ start: number; end: number }> = text.startsWith("Ultrathink:\n")
     ? [{ start: 0, end: 11 }]
@@ -107,6 +114,7 @@ export function needsReadTranslation(text: string) {
   return (prose.match(/[a-z]{2,}/gi)?.length ?? 0) > (prose.match(/\p{Script=Han}/gu)?.length ?? 0);
 }
 
+// Rejects reordered/dropped `⟦Tn⟧` sentinels, untranslated Han-only user prompts, or mutated leading slash commands.
 export function restoreTranslation(
   source: ReturnType<typeof maskTranslationSource>,
   text: unknown,
@@ -233,6 +241,7 @@ function findTagEnd(s: string, start: number) {
   return -1;
 }
 
+// Tag-stack scanner avoids DOM deps: SVG collects only text tags; HTML skips code/script/style and nests SVG rules.
 function extractMarkup(markup: string, mode: "svg" | "html"): ReadonlyArray<SvgTextSpan> {
   const [spans, stack, html] = [[] as SvgTextSpan[], [] as string[], mode === "html"];
   const delims = html ? SPECIAL_DELIMS.slice(0, 2) : SPECIAL_DELIMS;
@@ -388,6 +397,7 @@ async function request(
   const apiKey = cfg.apiKeyEnv !== undefined ? process.env[cfg.apiKeyEnv] : cfg.apiKey;
   if (cfg.apiKeyEnv !== undefined && !apiKey)
     throw reqErr("The translation API key environment variable is unset.");
+  // Only enable multi-model rotation and shared failover state when `context-policy.json` supplied `cfg.models`.
   const hasModels = Boolean(cfg.models?.length);
   const policyOverride: Partial<AuxModelPolicy> = {
     endpoint: cfg.endpoint,
@@ -463,6 +473,7 @@ export async function readTranslationEvents(
   } catch (err) {
     throw isAuxModelError(err) ? reqErr(err.message) : err;
   }
+  // Strict SSE completion (`end_turn`) prevents truncated JSON from passing silently instead of triggering retry/failover.
   if (!res.completed || res.stopReason !== "end_turn" || !res.output.trim())
     throw reqErr("The translation API did not return a complete result.");
   return res.output;

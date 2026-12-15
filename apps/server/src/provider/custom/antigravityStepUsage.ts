@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- SQLite step log reader requires sync lstat/path check before opening read-only DatabaseSync
+
+/**
+ * Reads the latest Antigravity conversation step (`step_type = 15`) protobuf blob from read-only SQLite for token/cache/speed metrics.
+ * Called by `orchestration-v2/Adapters/custom/antigravityCustom.ts` after turn completion.
+ * Opens `<profileDir>/antigravity-acp/conversations/<sessionId>.db` read-only after symlink validation; degrades silently to `undefined`.
+ */
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -9,6 +15,7 @@ const NATIVE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 type ProtoValue = number | bigint | Uint8Array;
 type ProtoFields = Map<number, ProtoValue[]>;
 
+// Minimal protobuf wire decoder retaining varints (wire 0) and length-delimited bytes (wire 2) while skipping fixed32/64 fields.
 function decodeProto(bytes: Uint8Array): ProtoFields {
   let off = 0;
   const out: ProtoFields = new Map();
@@ -60,6 +67,7 @@ const pTimeMs = (f: ProtoFields, k: number) => {
   return s > 0 ? s * 1_000 + Math.floor(pNum(n, 2) / 1_000_000) : undefined;
 };
 
+// Root proto fields: 1=created, 6=firstChunk, 8=completed, 9=usage; usage fields: 2=input, 3=totalOut, 4=cacheWrite, 5=cachedIn, 9=reasoning, 10=textOut.
 function parseStepUsage(
   metadata: Uint8Array,
   ctx: C.ThreadTokenUsageSnapshot | null | undefined,

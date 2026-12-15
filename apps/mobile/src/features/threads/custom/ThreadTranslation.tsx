@@ -1,3 +1,8 @@
+/**
+ * Mobile hooks and React Native views for Claude thread auto-translation (messages, reasoning/plan
+ * items, user-input Q&A, settings switch, and pending-send queue). Hooked into `ThreadFeed.tsx`,
+ * `ThreadDetailScreen.tsx`, `ThreadSettingsSheet.tsx`, `PendingUserInputCard.tsx`, and `thread-work-log.tsx`.
+ */
 import { useAtomValue } from "@effect/atom-react";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
 import * as UI from "@t3tools/client-runtime/work-log/user-input";
@@ -29,6 +34,8 @@ const ICON = { ios: "translate", android: "translate" } as const;
 const mapObj = <V,>(obj: Record<string, V>, fn: (k: string, v: V) => V) =>
   Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fn(k, v)]));
 
+// Always calls `useAtomValue` with `FALSE_ATOM` when `target` is null to preserve hook order;
+// per-entry subscriptions only activate for Claude threads with translation configured.
 function useTranslation(
   target: Target | null,
   messageIds: C.MessageId[] = [],
@@ -90,6 +97,8 @@ const ready = (state: ReturnType<typeof useTranslation>[0], id?: string) => {
   return p && "translated" in p && p.translated ? p : undefined;
 };
 
+// Reverts translated string answers (including `"\n\nAttached ..."` suffixes) or option prefixes
+// back to the user's original input when displaying historical Q&A entries.
 function restoreAnswer(cur: unknown, tr: unknown, orig: unknown): unknown {
   if (typeof cur === "string" && typeof tr === "string" && typeof orig === "string") {
     return cur === tr

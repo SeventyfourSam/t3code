@@ -1,3 +1,8 @@
+/**
+ * Custom Claude native-history and telemetry helpers imported by `Adapters/ClaudeAdapter.ts`.
+ * Provides profile-mismatch guards, streaming output-token rate tracking, worker-backed transcript
+ * snapshot/deletion methods, and rewind-cursor resolution for thread-start and checkpoint rollbacks.
+ */
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type * as C from "@t3tools/contracts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -32,6 +37,8 @@ export const assertClaudeHistoryProfile = (
     ? Effect.fail(protoErr(driver, "The Claude history profile changed."))
     : Effect.void;
 
+// Measures output tok/s between first content_block_delta and message_delta (requiring >=2 chunks so
+// single-packet bursts do not produce bogus rates); WeakMaps tie lifetimes to query/message objects.
 export function createClaudeStreamRateTracker(
   optionalOutputTokens: (v: unknown) => number | undefined,
 ) {
@@ -109,6 +116,7 @@ export function makeClaudeNativeHistoryMethods<E1, E2, E3>(i: {
           const blocks =
             typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
           for (const [index, block] of blocks.entries()) {
+            // Tool call/result pairing is only populated in readHistoryOnly imports, anchored to the prior message.
             if (
               i.readHistoryOnly &&
               block?.type === "tool_use" &&
@@ -199,6 +207,8 @@ export function makeClaudeNativeHistoryMethods<E1, E2, E3>(i: {
   };
 }
 
+// Thread-start rollback on an imported transcript finds the last assistant message strictly before the
+// first managed user prompt (preceding the earliest terminal turn cursor) so prior history stays intact.
 export const resolveClaudeRewindCursorForRollback = Effect.fn(
   "ClaudeNativeHistory.resolveRewindCursorForRollback",
 )(function* <E>(i: {

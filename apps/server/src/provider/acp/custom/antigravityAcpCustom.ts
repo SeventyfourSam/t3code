@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Reads local Antigravity SQLite/pb files inside synchronous helpers.
+
+/**
+ * Antigravity ACP customizations: unranged large-file read truncation and workspace-verified native session deletion.
+ * Hooked from `provider/acp/AntigravityClientFiles.ts` (`maybeTruncateUnrangedRead`) and `antigravityQuotaDriver.ts` (`deleteAntigravityHistory`).
+ * Operates directly on `<profileDir>/antigravity-acp/{conversations,annotations,brain}` with symlink/hardlink and exclusive SQLite lock checks.
+ */
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -13,6 +19,7 @@ import {
 
 const utf8 = new TextEncoder();
 
+// Cap unranged (or `line<=1, limit>=600`) reads over 250 lines / 16 KB to 200 lines / 16 KB so agents switch to targeted `rg` ranges.
 export function maybeTruncateUnrangedRead(
   text: string,
   line: number | undefined,
@@ -76,6 +83,7 @@ export async function deleteAntigravityHistory(profileDir: string, cwd: string, 
   if (!dbPaths) throw new Error("Cannot verify the workspace of the Antigravity session.");
   const paths = [...metaPaths, ...dbPaths];
   const key = (v: string) => NodeFSP.realpath(v).catch(() => NodePath.resolve(v));
+  // Require every workspace path recorded in `.meta` and `.db` to resolve to `cwd` before deleting any session artifact.
   const owned = await key(cwd);
   if (
     !paths.length ||

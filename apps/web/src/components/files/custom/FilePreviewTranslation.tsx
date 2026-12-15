@@ -1,3 +1,8 @@
+/**
+ * On-demand workspace file translation hook and SVG base64 data-URL helper for `FilePreviewPanel.tsx`.
+ * Subscribes to `file:<path>` entries via `orchestrationEnvironment.v2.translation` and invalidates
+ * stale cache entries when file contents change or truncate (React Compiler compatible).
+ */
 import { fileTranslationId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Base64 from "effect/encoding/Base64";
 import { useGT } from "gt-react";
@@ -36,6 +41,8 @@ export function useFilePreviewTranslation(
   const state = queryData?.entries ? queryData : undefined;
   const control = useAtomCommand(orchestrationEnvironment.v2.controlTranslation);
   const entry = key ? state?.entries.find((c) => c.id === key) : undefined;
+  // Stores exact source `contents` per `threadId\0path` toggle so edited or truncated files revert
+  // automatically without showing mismatched translations; `lastInvalidatedRef` deduplicates removals.
   const [preferredByKey, setPreferredByKey] = useState<Readonly<Record<string, string>>>({});
   const prefKey = relativePath !== null ? `${threadId}\0${relativePath}` : null;
   const mismatches = Boolean(

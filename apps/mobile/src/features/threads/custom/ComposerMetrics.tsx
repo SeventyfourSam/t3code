@@ -1,3 +1,8 @@
+/**
+ * Horizontal scrollable mobile composer telemetry bar (context, cache, speed, 5h/7d quotas) with
+ * tap-to-refresh quotas and tap-to-compact confirmation alert. Mounted by `ThreadComposer.tsx`;
+ * consumes `@t3tools/client-runtime/state/composer-metrics` and stays React Compiler compatible.
+ */
 import { useAtomValue } from "@effect/atom-react";
 import * as CM from "@t3tools/client-runtime/state/composer-metrics";
 import * as C from "@t3tools/contracts";
@@ -85,6 +90,8 @@ export function ComposerMetrics(p: {
         : gt`Active images: ${{ count: metrics.activeImageCount }}`
       : null;
 
+  // Enqueues `IDLE_COMPACTION_TEXT` through the mobile thread outbox so offline/reconnecting devices
+  // deliver manual compaction through the same durable queue as normal turns.
   const onPressCompact = () => {
     if (!canCompact || !ref) return;
     Alert.alert(

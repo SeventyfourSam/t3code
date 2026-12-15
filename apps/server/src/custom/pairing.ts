@@ -1,3 +1,8 @@
+/**
+ * Non-expiring pairing session policy turning `one-time-token` pairings into persistent until-revoked auth sessions.
+ * Hooked from `auth/SessionStore.ts` (`sessionDeadline`, `isPersistentPairingClaims`) and `persistence/Migrations.ts` (`preserveExistingPairings`).
+ * Stores sentinel ISO timestamp `9999-12-31T23:59:59.999Z` in `auth_sessions` so existing clients still parse session expiry fields.
+ */
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -19,6 +24,7 @@ export const isPersistentPairingClaims = (claims: {
   claims.sub === plainPairingSubject &&
   (claims.method === "browser-session-cookie" || claims.method === "bearer-access-token");
 
+// Migration backfill: extend active non-revoked pairing sessions without resurrecting already-expired or revoked rows.
 export const preserveExistingPairings = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const now = DateTime.formatIso(yield* DateTime.now);

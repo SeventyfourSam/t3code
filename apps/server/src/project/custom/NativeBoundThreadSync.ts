@@ -1,3 +1,8 @@
+/**
+ * Reconciles bound T3 threads against external native CLI transcripts, mirroring new turns, native rollbacks, and native deletions.
+ * Constructed by `project/AgentSessionImporter.ts`; reports non-Claude history cold starts and honors circuit breakers via `TrafficMonitorHook.ts`.
+ * Coordinates per-thread single-flight reads, ref-counted file watchers, and SQLite WAL/fingerprint suppression to prevent feedback loops.
+ */
 import * as C from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type {
@@ -40,6 +45,7 @@ const NATIVE_HISTORY_READ_TIMEOUT = "2 minutes";
 const PATHLESS_COOLDOWN_MS = 5 * 60_000;
 const ACTIVE_RUN_STATUSES = ["preparing", "starting", "running", "waiting", "queued"] as const;
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
+// Non-import threads on these drivers never cold-start for native history sync; only `v1_import` threads reconcile them.
 const SKIP_NON_IMPORT_DRIVERS = new Set(["antigravity", "acpRegistry", "codex"]);
 
 function nativeMessageEvents(
@@ -219,6 +225,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
       runtimeRequests: [],
       ...extra,
     });
+    // Fast-path deleted transcripts via `fs.exists` (and companions) without spawning a provider session; honor tripped circuit breakers.
     if (file && known?.nativeId === nativeId && known.path === file && known.profile === file) {
       const fs = yield* FileSystem.FileSystem;
       if (!(yield* fs.exists(file))) {
@@ -327,6 +334,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           cur.runs.some((r) => (ACTIVE_RUN_STATUSES as readonly string[]).includes(r.status))
         )
           return;
+        // Abort if T3 has an in-flight rollback outbox job for this provider thread so sync never races local rollbacks.
         const rewinds = yield* sql<{
           status: string;
         }>`SELECT status FROM orchestration_v2_effect_outbox
@@ -338,6 +346,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         const sameProf = known?.nativeId === nativeId && known.profile === snap.historyProfile;
         if (known?.nativeId === nativeId && snap.historyProfile && !sameProf) return;
 
+        // Only auto-delete the thread if the native transcript (and `.zst` archive) vanished while its parent dir still exists and no other origin is attached.
         if (snap.historyMissing) {
           const sameOrig = (nid: string | null | undefined, inst: string) =>
             !nid || (nid === nativeId && inst === pt.providerInstanceId);
@@ -406,6 +415,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           };
         });
 
+        // Mirror external native rollbacks by walking runs backward from `known.head` while their turn cursors are absent from `retainedHistoryIds`.
         if (
           known?.head &&
           sameProf &&
@@ -527,6 +537,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         const existing = new Map<C.MessageId, { messageId?: C.MessageId; itemId: C.TurnItemId }>();
         let truncNotice: Extract<C.OrchestrationV2TurnItem, { type: "system_notice" }> | undefined;
 
+        // Adopt pre-existing `v1_import` messages and reasoning items in place when subsequence alignment is unambiguous.
         if (
           !cur.runs.length &&
           visible.length &&
@@ -688,6 +699,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
 
   type SyncDef = Deferred.Deferred<string | undefined, Effect.Error<ReturnType<typeof reconcile>>>;
   const reads = new Map<C.ThreadId, SyncDef>();
+  // Single-flight per thread via `Deferred` under `uninterruptibleMask` so concurrent callers share one read without stranding waiters.
   const syncBoundThread = Effect.fn("NativeBoundThreadSync.syncBoundThread")(
     (threadId: C.ThreadId) =>
       Effect.uninterruptibleMask((restore) =>
@@ -753,6 +765,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
       const lastFp = new Map<string, string>();
       let inFlight = 0;
 
+      // Ignore zero-byte `-wal`/`-journal` files in fingerprints so SQLite checkpoint truncation does not trigger phantom re-syncs.
       const fpOf = (filePath: string) => {
         const dir = pathsSvc.dirname(filePath);
         return Effect.forEach([...watchNames(pathsSvc.basename(filePath))].toSorted(), (entry) =>
@@ -779,6 +792,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
           ),
         );
       const refreshAll = Effect.forEach([...watched], recordFp, { discard: true });
+      // Hold `inFlight > 0` across sync + fingerprint refresh so watcher events caused by our own read do not loop.
       const runSync = Effect.uninterruptibleMask((restore) =>
         Effect.sync(() => void (inFlight += 1)).pipe(
           Effect.andThen(restore(sync)),
@@ -845,6 +859,7 @@ export const makeNativeBoundThreadSync = Effect.gen(function* () {
         Effect.forkIn(scope),
       );
 
+      // Skip initial cold sync when cached file fingerprint is unchanged or a pathless session was synced within `PATHLESS_COOLDOWN_MS`.
       const cached = syncedCache.get(threadId);
       if (cached && cached.fp && (yield* fpOf(cached.path)) === cached.fp)
         return yield* watch(cached.path);

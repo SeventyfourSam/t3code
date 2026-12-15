@@ -1,3 +1,8 @@
+/**
+ * Stateless translated view projector for remote/mobile clients that do not render local translation overlays.
+ * Hooked from `ThreadTranslation.ts` (`remote`) and `wsCustom.ts` (`subscribeRemoteView`).
+ * Swaps message, turn-item, and user-input strings using ready `ThreadTranslationEntry` snapshots without mutating storage.
+ */
 import * as C from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -8,6 +13,7 @@ type Msg = C.OrchestrationV2ConversationMessage;
 type Page = C.OrchestrationV2ThreadHistoryPage;
 type AnswerVal = C.TranslatedUserInputAnswerValue;
 
+// User answers may have attachment notes or extra items appended after translation; restore matching prefixes only.
 const restoreAnswer = (cur: unknown, tr?: AnswerVal, orig?: AnswerVal): unknown =>
   tr === undefined || orig === undefined
     ? cur
@@ -38,6 +44,7 @@ const readyPayload = (entries: Entries, id: string) => {
   const e = entries.get(id);
   return e?.status === "ready" ? C.parseThreadTranslationPayload(e.payload) : undefined;
 };
+// Swap direction flips by role (user: EN -> original ZH; assistant: EN -> translated ZH) and guards against stale text.
 const swap = (entries: Entries, cur: string, id: string, user = false) => {
   const e = entries.get(id);
   if (!cur || e?.status !== "ready") return cur;
@@ -70,6 +77,7 @@ function mapUserInput(entries: Entries, i: Extract<Item, { type: "user_input_req
         question: tr.question,
         options: q.options.map((o, idx) => {
           const [to, oo] = [tr.options[idx], orig.options[idx]];
+          // Preserve raw English `value` before replacing `label` so option selection submits the original choice.
           return !to || !oo || oo.label !== o.label
             ? o
             : { ...o, value: o.value ?? o.label, label: to.label, description: to.description };
@@ -193,6 +201,7 @@ export function remoteView(
   return { projection, history, frame };
 }
 
+// Restart snapshot-then-live on every translation update so already-emitted items re-project with ready text.
 export const subscribeRemoteView = <E, R>(
   updates: Stream.Stream<unknown>,
   snapshotThenLive: Stream.Stream<C.OrchestrationV2ThreadStreamItem, E, R>,

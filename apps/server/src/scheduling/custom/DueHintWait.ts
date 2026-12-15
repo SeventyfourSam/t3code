@@ -1,3 +1,8 @@
+/**
+ * Event-driven due-time sleep coordinator and parked scheduler loop for custom periodic workers.
+ * Hooked from `scheduling/Scheduler.ts`, `scheduledTasks/ScheduledTaskService.ts`, and `UsageLimitRecoveryWorkerCustom.ts`.
+ * Sleeps until the recorded `dueAtMs` (capped at 10m staleness) and wakes immediately when `invalidate` offers to the sliding queue.
+ */
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -5,6 +10,7 @@ import * as Queue from "effect/Queue";
 
 import { forkParked, withoutParentSpan } from "../../serverActivation.ts";
 
+// Runs under `forkParked` + `withoutParentSpan` so each wake starts a clean span and non-interrupt errors never kill the loop.
 export const forkCustomScheduledWork = <E, R>(
   name: string,
   runDueWork: Effect.Effect<void, E, R>,
@@ -25,6 +31,7 @@ export const forkCustomScheduledWork = <E, R>(
 
 const DUE_HINT_MAX_AGE_MS = 10 * 60 * 1_000;
 
+// Guards `hint` writes with a monotonic `version` so a stale scan racing `invalidate()` cannot suppress an immediate re-check.
 export const make = Effect.gen(function* () {
   const changed = yield* Queue.sliding<void>(1);
   let version = 0;

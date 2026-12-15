@@ -1,3 +1,8 @@
+/**
+ * Compact web composer footer strip showing context usage, cache rate, output speed, and 5h/7d
+ * quotas with manual quota refresh and compaction confirmation dialog. Mounted by `ChatView.tsx`;
+ * consumes pure metrics from `@t3tools/client-runtime/state/composer-metrics` (React Compiler safe).
+ */
 import {
   composerMetricLabels,
   composerMetricOrder,
@@ -117,6 +122,8 @@ export function ComposerMetrics(props: {
   ): { label: ReactNode; key: string } => {
     const pct = metrics.context !== null ? Math.round(metrics.context) : null;
     const advice = metrics.compactionAdvice;
+    // Explicit `contentKey` lets `SharedTooltipTrigger` refresh rich JSX tooltip content when live
+    // token/image counts or compaction advice change while the pointer stays hovered.
     const key = `${ctxRange ?? ""}|${pct ?? ""}|${imgCount}|${imgSize ?? ""}|${advice?.decision ?? ""}|${advice?.reason ?? ""}|${ctxDisabledWhileRunning ? "r" : "i"}|${tone}`;
     if (ctxRange === null && imgCount === 0 && !advice && !ctxDisabledWhileRunning)
       return { label, key };

@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Mihomo Windows named pipe / Unix socket polling uses node:http socketPath and node:path basename.
+
+/**
+ * Mihomo `/connections` poller (HTTP URL or Windows named pipe / Unix socket) and per-connection byte delta tracker.
+ * Polled by `TrafficMonitorService.ts`; emits `TrafficDeltaEntry` rows consumed by `TrafficStore.ts`.
+ * Drops traffic that is neither on a configured metered proxy chain nor owned by a T3/agent process.
+ */
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
@@ -34,6 +40,7 @@ const T3_PROCS = new Set(
   ),
 );
 
+// Force win32 basename after normalizing slashes so Windows and POSIX paths resolve to identical executable names.
 export const normalizeProcessName = (rawProcess?: string, rawPath?: string) => {
   const c = rawProcess?.trim() || rawPath?.trim() || "";
   return c ? NodePath.win32.basename(c.replace(/\//gu, "\\")).trim() || "unknown" : "unknown";
@@ -122,6 +129,7 @@ export class MihomoDeltaTracker {
         typeof c.download === "number" && Number.isFinite(c.download) ? c.download : 0;
       const prev = this.tracked.get(c.id);
       this.tracked.set(c.id, [upload, download]);
+      // Seed baselines on the first poll without emitting deltas so pre-existing socket totals are not counted as a startup spike.
       if (!this.initialized) continue;
       const uploadBytes = Math.max(0, prev ? upload - prev[0] : upload);
       const downloadBytes = Math.max(0, prev ? download - prev[1] : download);

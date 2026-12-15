@@ -1,3 +1,8 @@
+/**
+ * Custom 3-level sidebar tree (Environment -> Project folder -> Thread/Draft) enabled via
+ * `Sidebar`'s `customTree` prop (`AppSidebarLayout.tsx` -> `Sidebar.tsx`). Built on
+ * `buildSidebarHierarchy` and kept React Compiler compatible (no manual memoization hacks).
+ */
 import { useAtomValue } from "@effect/atom-react";
 import {
   scopeProjectRef,
@@ -309,6 +314,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(p: {
   );
 });
 
+// Combines locally paginated rows (`hidden`) with server-unloaded settled history (`unloaded`),
+// only growing the remote shelf page when local hidden rows fall below `PAGE_SIZE`.
 function ProjectHistoryRow(p: {
   environmentId: EnvironmentId;
   projectIds: readonly ProjectId[];
@@ -362,6 +369,9 @@ function ProjectHistoryRow(p: {
   );
 }
 
+// Always runs hooks unconditionally before the `!enabled` early return so `Sidebar.tsx` can toggle
+// `customTree` safely; normalizes `"working"` sections to `"active"` and forces the routed row
+// visible even when its folder is paginated past `PAGE_SIZE`.
 export function useCustomSidebarTree(
   enabled: boolean,
   input: {

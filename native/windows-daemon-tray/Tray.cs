@@ -1,3 +1,8 @@
+// Lightweight Windows notification-area companion (`t3-daemon-tray.exe`) compiled by
+// `scripts/custom/windows-daemon-tray.ts` and spawned by `apps/server/src/custom/desktopDaemon.ts`.
+// Modes: `--tray <desktopExe> <t3Home>` hosts the tray icon/menu; `--login <desktopExe> <t3Home>`
+// launches the packaged desktop binary with `--daemon-start` from HKCU Run at Windows sign-in.
+
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -9,6 +14,7 @@ static class Tray {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunValue = "T3 Code daemon";
     static string Q(string p) { return "\"" + p.TrimEnd('\\') + "\""; }
 
+    // Strip Electron-as-Node and daemon flags inherited from the server child so the UI boots normally.
     static void OpenDesktop(string exe, string home, bool bg) {
         var info = new ProcessStartInfo(exe, bg ? "--daemon-start" : "") { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) };
         info.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
@@ -29,6 +35,9 @@ static class Tray {
         using (var menu = new ContextMenuStrip())
         using (var tray = new NotifyIcon { Icon = icon, Text = "T3 Code · Server", ContextMenuStrip = menu })
         using (var run = Registry.CurrentUser.CreateSubKey(RunKey)) {
+            // Force hidden WinForms handle creation so the background stdin-EOF thread can call
+            // `BeginInvoke` to exit cleanly when the parent daemon closes stdin or dies; stdout `"stop"`
+            // signals the server bridge to shut down.
             var handle = window.Handle;
             var zh = System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh");
             string login = Q(Application.ExecutablePath) + " --login " + Q(exe) + " " + Q(home);

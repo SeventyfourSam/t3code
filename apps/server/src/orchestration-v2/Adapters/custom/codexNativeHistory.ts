@@ -1,3 +1,10 @@
+/**
+ * Custom Codex native-history, descendant-cleanup, and upstream-socket helpers for `Adapters/CodexAdapter.ts`.
+ * Inspects OS TCP sockets (netstat/lsof) to detect active upstream/proxy connections for idle pinning,
+ * reads paginated Codex thread snapshots for import/history inspection, and deletes threads with verified
+ * sub-agent descendant ancestry checks.
+ */
+
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- OS socket inspection uses execFile with windowsHide and a short timeout.
 import * as NodeChildProcess from "node:child_process";
 import type * as C from "@t3tools/contracts";
@@ -58,6 +65,7 @@ export function extractProxyPorts(
   return ports;
 }
 
+// Treat non-loopback remotes as active upstream traffic; loopback counts only on configured proxy ports.
 export function isUpstreamRemote(
   remote: Endpoint,
   filter?: {
@@ -138,6 +146,7 @@ const descendantsPageSchema = Schema.Struct({
 });
 
 type CursorPage<T> = { readonly data: ReadonlyArray<T>; readonly nextCursor?: string | null };
+// Guards paginated Codex RPC loops against server cursor cycles via a visited-cursor set.
 const collectPages = Effect.fn("CodexAdapter.collectPages")(function* <T, E>(
   repeatError: string,
   fetchPage: (cursor: string | null) => Effect.Effect<CursorPage<T>, E>,
@@ -234,6 +243,7 @@ export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeT
         () => Effect.succeed(null),
       ),
     );
+    // In readHistoryOnly mode, Codex "not found" maps to an empty historyMissing snapshot rather than an error.
     if (res === null) {
       return {
         providerThread: inPt,
@@ -398,6 +408,8 @@ export function makeCodexNativeHistoryMethods<E>(i: {
         for (const child of rows)
           parents.set(child.id, child.source.subAgent.thread_spawn.parent_thread_id);
       }
+      // Walks parent_thread_id pointers back to nativeId (detecting cycles or detached subtrees) so
+      // NativeHistoryDeletion never cascades onto unrelated Codex threads.
       for (const child of parents.keys()) {
         const seen = new Set<string>();
         let id: string | undefined = child;

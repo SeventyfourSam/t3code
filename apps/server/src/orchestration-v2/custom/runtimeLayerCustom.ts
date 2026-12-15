@@ -1,3 +1,9 @@
+/**
+ * Custom dependency-injection composition hub imported by `runtimeLayer.ts`, `EffectWorker.ts`, and `http.ts`.
+ * Assembles custom orchestration layers (`NativeHistoryDeletion`, `ThreadRetentionService`,
+ * `ContextRolloverService`, `ThreadSessionMetricsQuery`, `ThreadContextDetailsQuery`), dispatches custom
+ * outbox effects, and attaches optional HTTP projection/history translation and session-import sync hooks.
+ */
 import type * as C from "@t3tools/contracts";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -60,6 +66,7 @@ export function makeCustomRuntimeLayers<E1, R1, E2, R2, E3, R3, E4, R4, E5, R5>(
   const layerRollover = ContextRolloverService.layer.pipe(
     Layer.provide(Layer.mergeAll(deps.layerOrchestratorProvided, layerRetention)),
   );
+  // Split into executor deps, core extras (shared by tests), and production-only query/outbox layers.
   return {
     layerEffectExecutorDeps: Layer.merge(layerNativeHistory, layerRollover),
     layerCoreExtras: Layer.mergeAll(layerRetention, layerRollover, ThreadSessionMetricsQuery.layer),
@@ -99,6 +106,7 @@ export const makeCustomEffectExecutor = Effect.gen(function* () {
 
 type ScopeSession = { readonly scopes: ReadonlySet<string> };
 
+// Resolves ThreadTranslation and AgentSessionImporter optionally so lean test runtimes work without them.
 export const makeHttpCustomHooks = Effect.gen(function* () {
   const translation = Option.getOrUndefined(yield* Effect.serviceOption(ThreadTranslation));
   const importer = Option.getOrUndefined(yield* Effect.serviceOption(AgentSessionImporter));

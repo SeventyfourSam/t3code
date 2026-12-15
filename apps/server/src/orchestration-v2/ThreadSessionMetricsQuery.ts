@@ -1,3 +1,9 @@
+/**
+ * Custom read-model query wired in `custom/runtimeLayerCustom.ts` and served by `custom/wsCustom.ts`.
+ * Aggregates per-thread provider core lifecycle, hot-rollback turn counts, disk usage from
+ * `NativeCoreStorage.ts`, and SQLite payload sizes across messages and prunable work items
+ * using the same `ThreadRetentionService.planThreadRetention` rules as background pruning.
+ */
 import type * as C from "@t3tools/contracts";
 import {
   isCanonicalRootProviderCore,
@@ -143,6 +149,8 @@ export const layer = Layer.effect(
             };
           });
 
+          // Estimate formal user turns remaining until the oldest hot_retained core falls out of the
+          // hotRollbackFormalTurns window and becomes eligible for native history pruning.
           const oldestHot =
             canRb && policy.hotRollbackFormalTurns > 0
               ? coresAsc.find((c) => c.status === "hot_retained")
@@ -184,6 +192,7 @@ export const layer = Layer.effect(
 
           let [nativeBytes, activeCoreCount, retainedCoreCount, prunedCoreCount, freedNativeBytes] =
             [0, 0, 0, 0, 0];
+          // Deduplicate native disk bytes by driver:nativeSessionId when multiple core records alias one session.
           const seenNative = new Set<string>();
           for (const c of coresAsc) {
             if (c.nativeStorageBytes !== null && c.status !== "pruned") {

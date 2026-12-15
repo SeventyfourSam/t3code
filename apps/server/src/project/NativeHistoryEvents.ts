@@ -1,3 +1,8 @@
+/**
+ * Pure domain-event builders aligning imported native CLI transcripts with orchestration v2 runs, nodes, and checkpoints.
+ * Called by `project/custom/NativeBoundThreadSync.ts` during native history reconciliation and `v1_import` adoption.
+ * Uses `IdAllocatorV2` and `CheckpointService` to synthesize deterministic events with no storage or I/O side effects.
+ */
 import * as C from "@t3tools/contracts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
@@ -7,6 +12,7 @@ import {
   makeRootRunScope,
 } from "../orchestration-v2/CheckpointService.ts";
 
+// Requires a unique subsequence alignment: forward and backward greedy passes must pick identical indices, rejecting ambiguous repeats.
 export function matchImportedMessages<T extends { role: string; text: string }>(
   stored: ReadonlyArray<{ role: string; text: string }>,
   native: ReadonlyArray<T>,
@@ -73,6 +79,7 @@ export const nativeRunEvents = Effect.fn("NativeHistoryEvents.nativeRunEvents")(
     : null;
   const events: C.OrchestrationV2DomainEvent[] = [];
 
+  // Emit root node, attempt, provider turn, and missing-status checkpoints only when a native turn cursor exists (ordinal 1 adds a 0-anchor).
   if (rootNodeId && attemptId && providerTurnId && cursor && scope && checkpointId) {
     const common = {
       threadId,

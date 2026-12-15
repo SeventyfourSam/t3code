@@ -1,3 +1,8 @@
+/**
+ * Compact Session summary row in `ThreadDetailsPanel.tsx`, right-panel launcher/menu descriptors
+ * for `RightPanelTabs.tsx`, and shared `formatSessionBytes` helper imported by
+ * `SessionDetailsPanel.tsx`. React Compiler compatible.
+ */
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { isCanonicalRootProviderCore, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { type M, msg, useGT } from "gt-react";
@@ -24,6 +29,8 @@ export function formatSessionBytes(bytes: number | null | undefined): string {
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${BYTE_UNITS[unit]}`;
 }
 
+// Derives instant core/compaction counts from local thread projection while excluding rolled-back
+// runs, then overlays authoritative native/SQLite byte sizes once `threadSessionMetrics` resolves.
 function summarizeSession(projection: ThreadStructure | null | undefined) {
   if (!projection) return null;
   const activeId = projection.thread.activeProviderThreadId;

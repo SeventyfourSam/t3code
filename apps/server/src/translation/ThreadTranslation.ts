@@ -1,3 +1,8 @@
+/**
+ * Effect service for bidirectional Claude Code thread translation (outbound prompts -> EN, inbound reads/plans/HTML/files -> ZH).
+ * Hooked from `server.ts`, `wsCustom.ts` (RPC + remote view), and `orchestration-v2/custom/runtimeLayerCustom.ts`.
+ * Persists job queues and rolling memory in `<stateDir>/translations.sqlite3`; inherits `context-policy.json` aux failover on matching origin.
+ */
 import * as C from "@t3tools/contracts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
@@ -464,6 +469,7 @@ const sameState = (a: C.ThreadTranslationState, b: C.ThreadTranslationState) =>
   a.entries.length === b.entries.length &&
   a.entries.every((e, i) => STATE_FIELDS.every((k) => e[k] === b.entries[i]?.[k]));
 
+// Bypass translation for synthetic internal sends (rollovers, `/compact`, empty continuations), never guest messages.
 const shouldSkipDispatch = (v: TranslatableCommand) =>
   v.type === "message.dispatch" &&
   v.guestMessageId === undefined &&
@@ -538,6 +544,7 @@ const make = Effect.gen(function* () {
   const open = Effect.fnUntraced(function* () {
     const { translation: cfg } = yield* serverSettings;
     let endpoint: Tr.TranslationEndpoint | undefined = cfg;
+    // Only inherit `context-policy.json` aux model failover/key when origins match, preventing credential leakage elsewhere.
     if (cfg && hasContextPolicyFile(config.stateDir)) {
       const aux = readContextPolicySync(config.stateDir).auxModel;
       if (sameOrigin(cfg.endpoint, aux.endpoint))
@@ -714,6 +721,7 @@ const make = Effect.gen(function* () {
   ) {
     const t = job.thread as C.ThreadId;
     let deliveryReq: DeliveryRequest | undefined;
+    // Re-check provider before translating/delivering; cancel and release claimed attachments if the thread left Claude.
     if (job.request !== null) {
       const req = decodeRequest(job.request);
       const sel = yield* requestSelection(req);
@@ -736,6 +744,7 @@ const make = Effect.gen(function* () {
       if (!db.takeForDelivery(job)) return;
       yield* notify(t);
       const res = yield* Effect.exit(deliver(deliveryReq, job.text, job.original, job.payload));
+      // Leave row in `dispatching` on pure interruption so startup recovery retries delivery instead of rejecting it.
       if (Exit.isFailure(res) && Cause.hasInterruptsOnly(res.cause)) return;
       db.settleDelivery(job, Exit.isSuccess(res));
       if (Exit.isSuccess(res)) {
@@ -827,6 +836,7 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // Runs two independent workers (outbound user sends vs. inbound read/memory jobs), sleeping until the next `retry_at` or wake signal.
   const work = (outbound: boolean, q: Queue.Queue<void>) =>
     Effect.forever(
       Effect.gen(function* () {
@@ -1002,6 +1012,7 @@ const make = Effect.gen(function* () {
 
     const { store: db } = yield* open();
     const prior = db.byCommand(cmdId);
+    // Re-read pending guest text from authoritative thread state rather than trusting client-supplied dispatch text.
     if (
       req.kind === "message" &&
       req.value.type === "message.dispatch" &&
@@ -1081,6 +1092,7 @@ const make = Effect.gen(function* () {
     return { deferred } as const;
   });
 
+  // Serialized by `admission` semaphore so concurrent retries/duplicate commands coalesce on one job and Deferred.
   const submit = Effect.fnUntraced(function* (req: DeliveryRequest) {
     const res = yield* admission.withPermits(1)(admit(req));
     if (!res) return;

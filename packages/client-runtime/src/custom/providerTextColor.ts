@@ -1,3 +1,8 @@
+/**
+ * Resolves a provider's CSS hex accent color for thread prose accents, honoring a valid 6-digit
+ * server `accent` override before driver defaults. Used by web `ThreadTranslation.tsx` and mobile
+ * `ThreadDetailScreen.tsx`.
+ */
 const colors: Readonly<Record<string, string>> = {
   claudeAgent: "#d97757",
   codex: "#479c91",

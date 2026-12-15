@@ -1,3 +1,9 @@
+/**
+ * Custom decision helpers and state-mutation methods plugged into `Orchestrator.ts`.
+ * Handles context-rollover triggering, queued cross-provider handoff checks, cross-core rollback
+ * target resolution, guest-translation verification, native-deletion command blocking, and locked
+ * system-event writers for telemetry, rollover state, and held-run release.
+ */
 import type * as C from "@t3tools/contracts";
 import { isCompactionCommandMessage } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -29,6 +35,7 @@ const definedFields = <T extends Record<string, unknown>>(obj: T): Partial<T> =>
 export const rolloverKindField = (kind: C.OrchestrationV2RolloverKind | undefined) =>
   kind === undefined ? {} : { rolloverKind: kind };
 
+// Only normal, non-slash user messages on an unblocked thread with pendingRollover trigger automatic rollover.
 export const shouldTriggerContextRollover = (i: {
   readonly blockedByRunOrSetup: boolean;
   readonly freshContext: boolean;
@@ -89,6 +96,8 @@ export const blocksQueuedCrossProviderHandoff = <E>(i: {
         ),
       );
 
+// Resolves rollback target core from the target turn (or earliest root core for thread-start rollback),
+// rejecting if native history was pruned or lacks a resumable handle on the active instance.
 export function resolveCrossCoreRollbackTarget(i: {
   readonly providerThread: PT;
   readonly projection: Pick<C.OrchestrationV2ThreadProjection, "providerThreads">;
@@ -131,6 +140,7 @@ export function resolveCrossCoreRollbackTarget(i: {
   };
 }
 
+// Verifies guest source text did not mutate during async translation, then splices translated text onto any prefix.
 export function resolveGuestTranslatedText(
   command: Extract<C.OrchestrationV2Command, { readonly type: "message.dispatch" }>,
   guestSend: { readonly text: string; readonly guest: { readonly text: string } } | undefined,
@@ -148,6 +158,7 @@ export function resolveGuestTranslatedText(
   };
 }
 
+// Mutating commands rejected while a thread has nativeDeletionPending awaiting provider history cleanup.
 const NATIVE_DELETION_BLOCKED = new Set([
   "message.dispatch",
   "checkpoint.rollback",
@@ -188,6 +199,7 @@ export function makeOrchestratorCustomMethods<EW, ES>(deps: {
   });
 
   return {
+    // Skips writing synthetic zero-token telemetry when no prior usage/images/advice exist, and dedupes unchanged patches.
     updateProviderThreadContextTelemetry: Effect.fn(
       "OrchestratorV2.updateProviderThreadContextTelemetry",
     )(
@@ -318,6 +330,8 @@ export function makeOrchestratorCustomMethods<EW, ES>(deps: {
         ),
     ),
 
+    // Atomically unholds the queued user run, optionally clears pendingRollover or restores the prior active core
+    // on rollover fallback, and kicks startNextQueuedRun only when resumeNow is explicitly requested.
     releaseHeldRolloverRun: Effect.fn("OrchestratorV2.releaseHeldRolloverRun")(
       (input: {
         readonly threadId: C.ThreadId;

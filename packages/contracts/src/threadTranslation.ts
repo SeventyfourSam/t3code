@@ -1,7 +1,14 @@
+/**
+ * Contracts and deterministic ID helpers for Claude thread/file auto-translation. Re-exported from
+ * `index.ts`, wired into `settings.ts` and `custom/rpcCustom.ts`, and consumed by
+ * `apps/server/src/translation/ThreadTranslation.ts` plus web/mobile translation hooks.
+ */
 import * as Schema from "effect/Schema";
 import { MessageId, ThreadId, TurnItemId } from "./baseSchemas.ts";
 import * as D from "./custom/schemaDsl.ts";
 
+// Namespaced `MessageId` keys share one SQLite translation table across messages, user-input
+// answers, approval feedback, and workspace file previews without ID collisions.
 const makeId =
   (prefix: string) =>
   (v: string): MessageId =>
@@ -52,6 +59,8 @@ export function parseThreadTranslationPayload(
   return undefined;
 }
 
+// Auto-translation is scoped to `claudeAgent`; falls back to matching raw `instanceId` when
+// server instance metadata has not loaded yet.
 export const isClaudeTranslationInstance = (
   instances: Readonly<Record<string, { readonly driver: string }>>,
   instanceId: string,
@@ -81,6 +90,7 @@ export const ThreadTranslationState = D.S({
   entries: D.arr(ThreadTranslationEntry),
 });
 export type ThreadTranslationState = typeof ThreadTranslationState.Type;
+// Caps observed message and item IDs per stream subscription to bound server snapshot fan-out.
 export const ThreadTranslationObserveInput = D.S({
   threadId: ThreadId,
   messageIds: D.arr(MessageId).check(Schema.isMaxLength(100)),

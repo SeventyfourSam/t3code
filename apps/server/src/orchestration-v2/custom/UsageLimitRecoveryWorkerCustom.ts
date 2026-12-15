@@ -1,3 +1,8 @@
+/**
+ * Custom scheduled worker mounted in `runtimeLayer.ts` (`layerProduction`) via `Scheduler.Scheduler`.
+ * Uses `DueHintWait` wake hints invalidated by relevant domain events and server settings changes
+ * to avoid polling SQLite when idle, sweeping due usage-limited threads to auto-arm recovery or resume runs.
+ */
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import { routineSpan } from "@t3tools/shared/observability";
 import * as DateTime from "effect/DateTime";
@@ -43,6 +48,7 @@ export const layer = Layer.effectDiscard(
         const now = yield* DateTime.now;
         const nowMs = DateTime.toEpochMillis(now);
         if (yield* due.isIdle(nowMs)) return;
+        // Snapshot invalidation version before reading projections so concurrent events block stale sleep hints.
         const readVersion = yield* due.version;
         const { autoResumeLimitedThreads: autoResume, snoozeLimitedThreads: snooze } =
           yield* settings.getSettings;
@@ -62,6 +68,7 @@ export const layer = Layer.effectDiscard(
               cause,
             }),
           );
+          // Auto-arming limit recovery routes through OrchestratorV2 to bypass full thread-management validation.
           yield* command.type === "thread.metadata.update" && command.limitRecovery != null
             ? orchestrator
                 .autoArmLimitRecovery({

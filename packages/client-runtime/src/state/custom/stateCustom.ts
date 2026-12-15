@@ -1,3 +1,8 @@
+/**
+ * Client-runtime Effect Atom factories and token-usage field extractor for custom RPCs (session
+ * metrics, context details, thread translation, traffic monitor). Hooked into upstream
+ * `state/contextWindow.ts`, `state/orchestration.ts`, and `state/server.ts`.
+ */
 import * as C from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 
@@ -48,6 +53,8 @@ export const createCustomOrchestrationAtoms = <R, E>(rt: Rt<R, E>) => {
   };
 };
 
+// `idleTtlMs: 0` tears down the translation observe stream immediately on unmount so unmounted
+// rows do not keep redundant server subscriptions open.
 export const createCustomOrchestrationV2Atoms = <R, E>(rt: Rt<R, E>) => ({
   translation: sub(rt, {
     label: "environment-data:orchestration-v2:translation",
@@ -64,6 +71,7 @@ export const createCustomServerAtoms = <R, E>(rt: Rt<R, E>) => {
   const { q, c } = mk(rt, "server");
   return {
     trafficSnapshot: q("traffic-snapshot", W.serverGetTrafficSnapshot, 5_000),
+    // `singleFlight` per environment coalesces concurrent manual diagnosis clicks into one LLM call.
     diagnoseTraffic: cmd(rt, {
       label: "environment-data:server:diagnose-traffic",
       tag: W.serverDiagnoseTraffic,

@@ -1,4 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Electron and the detached server share a local authenticated Windows pipe.
+
+/**
+ * Authenticated Windows named-pipe transport shared between Electron (`apps/desktop/src/custom/daemon.ts`)
+ * and the detached server (`apps/server/src/custom/desktopDaemon.ts`). Multiplexes control and
+ * telemetry/browser stdio streams over one single-client pipe using HMAC-SHA256 mutual auth.
+ */
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeReadline from "node:readline";
@@ -30,6 +36,8 @@ function session(socket: NodeNet.Socket) {
   return { lines, next };
 }
 
+// Mutual challenge-response handshake: client sends 24-byte hex nonce, server proves `daemon` role
+// with fresh challenge, client signs `action` (`attach|probe|stop`), server replies `<pid> <port>`.
 export async function connectDaemon(secret: string, action: DaemonAction) {
   const socket = NodeNet.createConnection(addr(secret));
   try {
@@ -53,6 +61,9 @@ export async function connectDaemon(secret: string, action: DaemonAction) {
 }
 
 export function startDaemonChannel(secret: string, port: number) {
+  // Line-delimited `<fd> <base64>\n` framing bridges detached server pipes over the socket:
+  // client -> server uses fd 4 (telemetry) and fd 6 (browser); server -> client uses fd 5 (control,
+  // replaying cached `serverReady` on re-attach) and fd 7 (browser commands), plus plain `"stop"`.
   const inputs = new Map([4, 6].map((fd) => [fd, new NodeStream.PassThrough()]));
   const events = new EventTarget();
   const sockets = new Set<NodeNet.Socket>();

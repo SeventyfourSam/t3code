@@ -1,3 +1,8 @@
+/**
+ * Effect background worker pushing Bark notifications on run completion/failure and pending approval/user-input requests.
+ * Started by `serverCustom.ts`; `parseBarkTarget` and `sendBarkNotification` are also reused by `TrafficMonitorService.ts`.
+ * Reads `<stateDir>/context-policy.json` (`notifications.bark`) dynamically and optionally summarizes events via `AuxModelRouter.ts`.
+ */
 import * as C from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -59,6 +64,7 @@ const SUMMARY_SYSTEM_PROMPT = `你是精炼的手机通知助手。请把编码 
 2. 语句必须完整，尽量控制在目标字数内，绝不超过上限，直接说清核心结果、需要审批的操作、提问重点或失败原因。
 3. 信息不足时给出最自然简洁的状态描述。`;
 
+// Converts `https://<host>/<deviceKey>` into a `POST /push` target so notification text travels in JSON rather than URL paths.
 export function parseBarkTarget(rawUrl: string): BarkTarget | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
@@ -142,6 +148,7 @@ const buildAuxUserPrompt = (i: BarkSummaryContext) =>
     `请输出一句完整且不超过${i.maxChars}字的简体中文状态摘要（不要包含项目名）：`,
   ].join("\n");
 
+// Suppress Bark alerts for internal rollover, `/compact`, and server-initiated idle-compaction maintenance runs.
 function isHousekeepingRun(
   run: C.OrchestrationV2Run,
   messages: ReadonlyArray<C.OrchestrationV2ConversationMessage>,
@@ -272,6 +279,7 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       requestId?: C.RuntimeRequestId,
     ) {
       if (notifiedKeys.has(key)) return;
+      // Delay briefly so quickly resolved requests get cancelled via `FiberMap.remove` before summarizing or pushing.
       if (settleDelayMs > 0) yield* Effect.sleep(Duration.millis(settleDelayMs));
       if (notifiedKeys.has(key)) return;
       const policy = readPolicy(stateDir).notifications.bark;
@@ -285,6 +293,7 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       );
       const { thread } = rec;
       if (thread.deletedAt !== null || thread.archivedAt !== null) return;
+      // Subagents still notify for interactive approval/user-input prompts, but suppress noisy completed/failed run alerts.
       const isSubagent = !C.isListedThreadLineage(thread.lineage);
       if ((kind === "completed" || kind === "failed") && isSubagent) return;
 

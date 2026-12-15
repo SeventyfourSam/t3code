@@ -1,3 +1,8 @@
+/**
+ * Synchronous `node:sqlite` queue, cache, and rolling memory store for per-thread translations.
+ * Owned by `ThreadTranslation.ts`; persists in `<stateDir>/translations.sqlite3` (WAL mode).
+ * Optimistic `revision` CAS guards coordinate concurrent worker claims, retries, and outbound delivery handoffs.
+ */
 import * as NodeSqlite from "node:sqlite";
 import type { ThreadTranslationEntry } from "@t3tools/contracts";
 import { sourceHash, type TranslationMemory, type TranslationReference } from "./translate.ts";
@@ -28,6 +33,7 @@ export class TranslationStore {
   private readonly db: NodeSqlite.DatabaseSync;
   constructor(path: string) {
     this.db = new NodeSqlite.DatabaseSync(path);
+    // Reset in-flight jobs after crash/restart, backfill added columns, and mark legacy thinking rows ready to skip.
     this.db.exec(`PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS translation_threads (thread TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS translation_jobs (
@@ -123,6 +129,7 @@ UPDATE translation_jobs SET status='ready',retry_at=0,revision=revision+1
         )
       : [];
 
+  // Match both direct IDs and `queued-run.edit` targetIds, and drop stale thread memory whenever history shrinks.
   removeHistory(t: string, ids?: ReadonlyArray<string>): Removed[] {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -175,6 +182,7 @@ UPDATE translation_jobs SET status='ready',retry_at=0,revision=revision+1
       [t, id, at, orig, sourceHash(payload ?? orig), payload, tr ? "queued" : "ready"],
     );
 
+  // Outbound delivery strictly serializes per thread by rowid; read jobs prioritize recent prose and allow `file:` when disabled.
   next = (outbound: boolean) =>
     this.one<TranslationJob>(
       outbound
@@ -216,6 +224,7 @@ UPDATE translation_jobs SET status='ready',retry_at=0,revision=revision+1
       [j.thread, j.at, j.id, Number(includePending)],
     );
 
+  // Synthetic `~memory:<id>` sorts after normal IDs at the same timestamp once 24+ messages accumulate since the last checkpoint.
   checkpoint(t: string) {
     const latest = this.one<TranslationJob>(
       "SELECT * FROM translation_jobs WHERE thread=? AND claude_scope=1 AND role<>'memory' AND status<>'cancelled' AND (delivery IS NULL OR delivery='sent') ORDER BY at DESC,id DESC LIMIT 1",
@@ -230,6 +239,7 @@ UPDATE translation_jobs SET status='ready',retry_at=0,revision=revision+1
     );
   }
 
+  // Sent `queued-run.edit` rows project onto `request.targetId` so clients see translated text under the target message ID.
   entries(t: string, ids: ReadonlyArray<string>): ThreadTranslationEntry[] {
     const rows = this.all<TranslationJob & { view_id: string }>(
       "WITH requested(id) AS (SELECT value FROM json_each(?)) SELECT job.*, CASE WHEN delivery='sent' THEN COALESCE(json_extract(request,'$.targetId'),id) ELSE id END AS view_id FROM translation_jobs job WHERE thread=? AND claude_scope=1 AND role<>'memory' AND (id IN (SELECT id FROM requested) OR (delivery='sent' AND json_extract(request,'$.targetId') IN (SELECT id FROM requested)) OR (? AND delivery IN ('pending','dispatching'))) ORDER BY rowid",
