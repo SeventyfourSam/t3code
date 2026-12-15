@@ -119,7 +119,7 @@ function LabsSettings() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="beta" title={gt`Beta`}>
-        <BoringSidebarMultilineRow />
+        <BoringSidebarRow />
         <ThreadGroupsRow />
         <ThreadGroupTintRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
@@ -134,6 +134,33 @@ function LabsSettings() {
         <AgentFeedbackRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function BoringSidebarRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("boring-sidebar")}
+      devicePreference
+      description={gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
+      control={
+        <Switch
+          checked={settings.boringSidebarEnabled}
+          onCheckedChange={(checked) => updateSettings({ boringSidebarEnabled: Boolean(checked) })}
+          aria-label={gt`Boring sidebar (group by project)`}
+        />
+      }
+    >
+      {settings.boringSidebarEnabled ? (
+        <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
+          <BoringSidebarMultilineRow />
+        </div>
+      ) : null}
+    </SettingsRow>
   );
 }
 
@@ -182,6 +209,7 @@ function ThreadGroupTintRow() {
     />
   );
 }
+
 function BoringSidebarMultilineRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
@@ -191,6 +219,7 @@ function BoringSidebarMultilineRow() {
     <SettingsRow
       {...searchableSetting("boring-sidebar-multiline")}
       devicePreference
+      className="px-0 py-2 sm:px-0"
       description={gt`Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.`}
       control={
         <Switch
