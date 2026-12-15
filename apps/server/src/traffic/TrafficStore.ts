@@ -70,24 +70,20 @@ function asNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function asNullableNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function asNullableString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
+function parseProcessList(raw: string | null | undefined): Array<string> {
+  return (raw ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
 }
 
 function parseAdviceJson(raw: unknown): Array<string> {
   if (typeof raw !== "string") return [];
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((entry): entry is string => typeof entry === "string");
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === "string")
+      : [];
   } catch {
     return [];
   }
@@ -210,17 +206,7 @@ export class TrafficStore {
       );
     const insertedId = Number(result.lastInsertRowid);
     this.db.prepare("DELETE FROM traffic_alerts WHERE id != ?").run(insertedId);
-    return {
-      id: insertedId,
-      at: input.at,
-      provider: input.provider,
-      reason: input.reason,
-      threadId: input.threadId,
-      isIdle: input.isIdle,
-      whitelisted: input.whitelisted,
-      durationMs: input.durationMs,
-      detail: input.detail,
-    };
+    return { id: insertedId, ...input };
   }
 
   recordAlert(input: RecordAlertInput): TrafficAlertRecord {
@@ -247,17 +233,9 @@ export class TrafficStore {
     this.db.prepare("DELETE FROM traffic_alerts WHERE id != ?").run(insertedId);
     return {
       id: insertedId,
-      createdAt: input.createdAt,
-      kind: input.kind,
-      severity: input.severity,
-      title: input.title,
-      summary: input.summary,
-      rootCause: input.rootCause,
+      ...input,
       advice: [...input.advice],
-      shouldNotify: input.shouldNotify,
-      notifiedAt: input.notifiedAt,
       acknowledgedAt: null,
-      model: input.model,
     };
   }
 
@@ -268,17 +246,16 @@ export class TrafficStore {
   }
 
   acknowledgeAlerts(alertId: number | undefined, acknowledgedAt: number): number {
-    if (alertId !== undefined) {
-      const result = this.db
-        .prepare(
-          "UPDATE traffic_alerts SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL",
-        )
-        .run(acknowledgedAt, alertId);
-      return Number(result.changes);
-    }
-    const result = this.db
-      .prepare("UPDATE traffic_alerts SET acknowledged_at = ? WHERE acknowledged_at IS NULL")
-      .run(acknowledgedAt);
+    const result =
+      alertId !== undefined
+        ? this.db
+            .prepare(
+              "UPDATE traffic_alerts SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL",
+            )
+            .run(acknowledgedAt, alertId)
+        : this.db
+            .prepare("UPDATE traffic_alerts SET acknowledged_at = ? WHERE acknowledged_at IS NULL")
+            .run(acknowledgedAt);
     return Number(result.changes);
   }
 
@@ -302,38 +279,42 @@ export class TrafficStore {
     const row = this.db
       .prepare(`
         SELECT
-          COALESCE(SUM(CASE WHEN is_metered = 1 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS metered_bytes,
-          COALESCE(SUM(CASE WHEN is_metered = 1 THEN upload_bytes ELSE 0 END), 0) AS metered_upload_bytes,
-          COALESCE(SUM(CASE WHEN is_metered = 1 THEN download_bytes ELSE 0 END), 0) AS metered_download_bytes,
-          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3_active_bytes,
-          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 1 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3_idle_bytes,
-          COALESCE(SUM(CASE WHEN is_metered = 1 AND is_t3 = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS external_metered_bytes,
-          COALESCE(SUM(upload_bytes + download_bytes), 0) AS total_bytes
+          COALESCE(SUM(CASE WHEN is_metered = 1 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS meteredBytes,
+          COALESCE(SUM(CASE WHEN is_metered = 1 THEN upload_bytes ELSE 0 END), 0) AS meteredUploadBytes,
+          COALESCE(SUM(CASE WHEN is_metered = 1 THEN download_bytes ELSE 0 END), 0) AS meteredDownloadBytes,
+          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3ActiveBytes,
+          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 1 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3IdleBytes,
+          COALESCE(SUM(CASE WHEN is_metered = 1 AND is_t3 = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS externalMeteredBytes,
+          COALESCE(SUM(upload_bytes + download_bytes), 0) AS totalBytes
         FROM traffic_minute_buckets
         WHERE minute_ms >= ? AND minute_ms <= ?
       `)
-      .get(sinceMs, untilMs) as Record<string, unknown> | undefined;
+      .get(sinceMs, untilMs) as
+      | Omit<TrafficWindowKpiSummary, "coldStartCount" | "idleViolationCount">
+      | undefined;
 
     const coldRow = this.db
       .prepare(`
         SELECT
-          COUNT(*) AS cold_start_count,
-          COALESCE(SUM(CASE WHEN is_idle = 1 AND whitelisted = 0 THEN 1 ELSE 0 END), 0) AS idle_violation_count
+          COUNT(*) AS coldStartCount,
+          COALESCE(SUM(CASE WHEN is_idle = 1 AND whitelisted = 0 THEN 1 ELSE 0 END), 0) AS idleViolationCount
         FROM traffic_cold_starts
         WHERE at >= ? AND at <= ?
       `)
-      .get(sinceMs, untilMs) as Record<string, unknown> | undefined;
+      .get(sinceMs, untilMs) as
+      | Pick<TrafficWindowKpiSummary, "coldStartCount" | "idleViolationCount">
+      | undefined;
 
     return {
-      meteredBytes: asNumber(row?.metered_bytes),
-      meteredUploadBytes: asNumber(row?.metered_upload_bytes),
-      meteredDownloadBytes: asNumber(row?.metered_download_bytes),
-      t3ActiveBytes: asNumber(row?.t3_active_bytes),
-      t3IdleBytes: asNumber(row?.t3_idle_bytes),
-      externalMeteredBytes: asNumber(row?.external_metered_bytes),
-      totalBytes: asNumber(row?.total_bytes),
-      coldStartCount: asNumber(coldRow?.cold_start_count),
-      idleViolationCount: asNumber(coldRow?.idle_violation_count),
+      meteredBytes: row?.meteredBytes ?? 0,
+      meteredUploadBytes: row?.meteredUploadBytes ?? 0,
+      meteredDownloadBytes: row?.meteredDownloadBytes ?? 0,
+      t3ActiveBytes: row?.t3ActiveBytes ?? 0,
+      t3IdleBytes: row?.t3IdleBytes ?? 0,
+      externalMeteredBytes: row?.externalMeteredBytes ?? 0,
+      totalBytes: row?.totalBytes ?? 0,
+      coldStartCount: coldRow?.coldStartCount ?? 0,
+      idleViolationCount: coldRow?.idleViolationCount ?? 0,
     };
   }
 
@@ -342,14 +323,7 @@ export class TrafficStore {
     const endAligned = Math.floor(untilMs / bucketMs) * bucketMs;
     const map = new Map<
       number,
-      {
-        t3ActiveBytes: number;
-        externalMeteredBytes: number;
-        t3IdleBytes: number;
-        otherBytes: number;
-        coldStarts: number;
-        idleViolations: number;
-      }
+      { -readonly [K in Exclude<keyof TrafficTimelineBucket, "bucketStartMs">]: number }
     >();
 
     for (let ts = startAligned; ts <= endAligned; ts += bucketMs) {
@@ -366,53 +340,58 @@ export class TrafficStore {
     const rows = this.db
       .prepare(`
         SELECT
-          (minute_ms / ?) * ? AS bucket_start,
-          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3_active_bytes,
-          COALESCE(SUM(CASE WHEN is_metered = 1 AND is_t3 = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS external_metered_bytes,
-          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 1 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3_idle_bytes,
-          COALESCE(SUM(CASE WHEN is_metered = 0 AND is_t3 = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS other_bytes
+          (minute_ms / ?) * ? AS bucketStart,
+          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3ActiveBytes,
+          COALESCE(SUM(CASE WHEN is_metered = 1 AND is_t3 = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS externalMeteredBytes,
+          COALESCE(SUM(CASE WHEN is_t3 = 1 AND is_idle = 1 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS t3IdleBytes,
+          COALESCE(SUM(CASE WHEN is_metered = 0 AND is_t3 = 0 THEN upload_bytes + download_bytes ELSE 0 END), 0) AS otherBytes
         FROM traffic_minute_buckets
         WHERE minute_ms >= ? AND minute_ms <= ?
-        GROUP BY bucket_start
+        GROUP BY bucketStart
       `)
-      .all(bucketMs, bucketMs, startAligned, untilMs) as Array<Record<string, unknown>>;
+      .all(bucketMs, bucketMs, startAligned, untilMs) as Array<{
+      bucketStart: number;
+      t3ActiveBytes: number;
+      externalMeteredBytes: number;
+      t3IdleBytes: number;
+      otherBytes: number;
+    }>;
 
     for (const row of rows) {
-      const key = asNumber(row.bucket_start);
-      const bucket = map.get(key);
-      if (!bucket) continue;
-      bucket.t3ActiveBytes = asNumber(row.t3_active_bytes);
-      bucket.externalMeteredBytes = asNumber(row.external_metered_bytes);
-      bucket.t3IdleBytes = asNumber(row.t3_idle_bytes);
-      bucket.otherBytes = asNumber(row.other_bytes);
+      const bucket = map.get(row.bucketStart);
+      if (bucket) {
+        bucket.t3ActiveBytes = row.t3ActiveBytes;
+        bucket.externalMeteredBytes = row.externalMeteredBytes;
+        bucket.t3IdleBytes = row.t3IdleBytes;
+        bucket.otherBytes = row.otherBytes;
+      }
     }
 
     const coldRows = this.db
       .prepare(`
         SELECT
-          (at / ?) * ? AS bucket_start,
-          COUNT(*) AS cold_starts,
-          COALESCE(SUM(CASE WHEN is_idle = 1 AND whitelisted = 0 THEN 1 ELSE 0 END), 0) AS idle_violations
+          (at / ?) * ? AS bucketStart,
+          COUNT(*) AS coldStarts,
+          COALESCE(SUM(CASE WHEN is_idle = 1 AND whitelisted = 0 THEN 1 ELSE 0 END), 0) AS idleViolations
         FROM traffic_cold_starts
         WHERE at >= ? AND at <= ?
-        GROUP BY bucket_start
+        GROUP BY bucketStart
       `)
-      .all(bucketMs, bucketMs, startAligned, untilMs) as Array<Record<string, unknown>>;
+      .all(bucketMs, bucketMs, startAligned, untilMs) as Array<{
+      bucketStart: number;
+      coldStarts: number;
+      idleViolations: number;
+    }>;
 
     for (const row of coldRows) {
-      const key = asNumber(row.bucket_start);
-      const bucket = map.get(key);
-      if (!bucket) continue;
-      bucket.coldStarts = asNumber(row.cold_starts);
-      bucket.idleViolations = asNumber(row.idle_violations);
+      const bucket = map.get(row.bucketStart);
+      if (bucket) {
+        bucket.coldStarts = row.coldStarts;
+        bucket.idleViolations = row.idleViolations;
+      }
     }
 
-    return [...map.entries()]
-      .toSorted((a, b) => a[0] - b[0])
-      .map(([bucketStartMs, bucket]) => ({
-        bucketStartMs,
-        ...bucket,
-      }));
+    return [...map.entries()].map(([bucketStartMs, bucket]) => ({ bucketStartMs, ...bucket }));
   }
 
   queryTopDomains(sinceMs: number, untilMs: number, limit: number): Array<TrafficDomainRow> {
@@ -421,32 +400,29 @@ export class TrafficStore {
         SELECT
           host,
           proxy,
-          MAX(is_metered) AS is_metered,
-          SUM(upload_bytes) AS upload_bytes,
-          SUM(download_bytes) AS download_bytes,
-          SUM(upload_bytes + download_bytes) AS total_bytes,
+          MAX(is_metered) AS isMetered,
+          SUM(upload_bytes) AS uploadBytes,
+          SUM(download_bytes) AS downloadBytes,
+          SUM(upload_bytes + download_bytes) AS totalBytes,
           SUM(connections) AS connections,
           GROUP_CONCAT(DISTINCT process) AS processes
         FROM traffic_minute_buckets
         WHERE minute_ms >= ? AND minute_ms <= ?
         GROUP BY host, proxy
-        ORDER BY total_bytes DESC, connections DESC
+        ORDER BY totalBytes DESC, connections DESC
         LIMIT ?
       `)
-      .all(sinceMs, untilMs, limit) as Array<Record<string, unknown>>;
+      .all(sinceMs, untilMs, limit) as Array<
+      Omit<TrafficDomainRow, "metered" | "processes"> & {
+        isMetered: number;
+        processes: string | null;
+      }
+    >;
 
-    return rows.map((row) => ({
-      host: asString(row.host),
-      proxy: asString(row.proxy),
-      metered: asNumber(row.is_metered) === 1,
-      uploadBytes: asNumber(row.upload_bytes),
-      downloadBytes: asNumber(row.download_bytes),
-      totalBytes: asNumber(row.total_bytes),
-      connections: asNumber(row.connections),
-      processes: asString(row.processes)
-        .split(",")
-        .map((p) => p.trim())
-        .filter(Boolean),
+    return rows.map(({ isMetered, processes, ...rest }) => ({
+      ...rest,
+      metered: isMetered === 1,
+      processes: parseProcessList(processes),
     }));
   }
 
@@ -455,54 +431,56 @@ export class TrafficStore {
       .prepare(`
         SELECT
           process,
-          MAX(is_t3) AS is_t3,
+          MAX(is_t3) AS isT3,
           proxy,
-          MAX(is_metered) AS is_metered,
-          SUM(upload_bytes) AS upload_bytes,
-          SUM(download_bytes) AS download_bytes,
-          SUM(upload_bytes + download_bytes) AS total_bytes,
+          MAX(is_metered) AS isMetered,
+          SUM(upload_bytes) AS uploadBytes,
+          SUM(download_bytes) AS downloadBytes,
+          SUM(upload_bytes + download_bytes) AS totalBytes,
           SUM(connections) AS connections
         FROM traffic_minute_buckets
         WHERE minute_ms >= ? AND minute_ms <= ?
         GROUP BY process, proxy
-        ORDER BY total_bytes DESC, connections DESC
+        ORDER BY totalBytes DESC, connections DESC
         LIMIT ?
       `)
-      .all(sinceMs, untilMs, limit) as Array<Record<string, unknown>>;
+      .all(sinceMs, untilMs, limit) as Array<
+      Omit<TrafficProcessRow, "isT3" | "metered"> & { isT3: number; isMetered: number }
+    >;
 
-    return rows.map((row) => ({
-      process: asString(row.process),
-      isT3: asNumber(row.is_t3) === 1,
-      proxy: asString(row.proxy),
-      metered: asNumber(row.is_metered) === 1,
-      uploadBytes: asNumber(row.upload_bytes),
-      downloadBytes: asNumber(row.download_bytes),
-      totalBytes: asNumber(row.total_bytes),
-      connections: asNumber(row.connections),
+    return rows.map(({ isT3, isMetered, ...rest }) => ({
+      ...rest,
+      isT3: isT3 === 1,
+      metered: isMetered === 1,
     }));
   }
 
   queryRecentColdStarts(sinceMs: number, limit: number): Array<TrafficColdStartRecord> {
     const rows = this.db
       .prepare(`
-        SELECT id, at, provider, reason, thread_id, is_idle, whitelisted, duration_ms, detail
+        SELECT
+          id, at, provider, reason,
+          thread_id AS threadId,
+          is_idle AS isIdle,
+          whitelisted,
+          duration_ms AS durationMs,
+          detail
         FROM traffic_cold_starts
         WHERE at >= ?
         ORDER BY at DESC, id DESC
         LIMIT ?
       `)
-      .all(sinceMs, limit) as Array<Record<string, unknown>>;
+      .all(sinceMs, limit) as Array<
+      Omit<TrafficColdStartRecord, "isIdle" | "whitelisted"> & {
+        isIdle: number;
+        whitelisted: number;
+      }
+    >;
 
-    return rows.map((row) => ({
-      id: asNumber(row.id),
-      at: asNumber(row.at),
-      provider: asString(row.provider),
-      reason: asString(row.reason) as TrafficColdStartReason,
-      threadId: asNullableString(row.thread_id),
-      isIdle: asNumber(row.is_idle) === 1,
-      whitelisted: asNumber(row.whitelisted) === 1,
-      durationMs: asNullableNumber(row.duration_ms),
-      detail: asNullableString(row.detail),
+    return rows.map(({ isIdle, whitelisted, ...rest }) => ({
+      ...rest,
+      isIdle: isIdle === 1,
+      whitelisted: whitelisted === 1,
     }));
   }
 
@@ -510,27 +488,33 @@ export class TrafficStore {
     const rows = this.db
       .prepare(`
         SELECT
-          id, created_at, kind, severity, title, summary, root_cause,
-          advice_json, should_notify, notified_at, acknowledged_at, model
+          id,
+          created_at AS createdAt,
+          kind,
+          severity,
+          title,
+          summary,
+          root_cause AS rootCause,
+          advice_json AS adviceJson,
+          should_notify AS shouldNotify,
+          notified_at AS notifiedAt,
+          acknowledged_at AS acknowledgedAt,
+          model
         FROM traffic_alerts
         ORDER BY created_at DESC, id DESC
         LIMIT ?
       `)
-      .all(limit) as Array<Record<string, unknown>>;
+      .all(limit) as Array<
+      Omit<TrafficAlertRecord, "advice" | "shouldNotify"> & {
+        adviceJson: string;
+        shouldNotify: number;
+      }
+    >;
 
-    return rows.map((row) => ({
-      id: asNumber(row.id),
-      createdAt: asNumber(row.created_at),
-      kind: asString(row.kind) as TrafficAlertKind,
-      severity: asString(row.severity) as TrafficAlertSeverity,
-      title: asString(row.title),
-      summary: asString(row.summary),
-      rootCause: asNullableString(row.root_cause),
-      advice: parseAdviceJson(row.advice_json),
-      shouldNotify: asNumber(row.should_notify) === 1,
-      notifiedAt: asNullableNumber(row.notified_at),
-      acknowledgedAt: asNullableNumber(row.acknowledged_at),
-      model: asNullableString(row.model),
+    return rows.map(({ adviceJson, shouldNotify, ...rest }) => ({
+      ...rest,
+      advice: parseAdviceJson(adviceJson),
+      shouldNotify: shouldNotify === 1,
     }));
   }
 
@@ -541,7 +525,7 @@ export class TrafficStore {
         FROM traffic_minute_buckets
         WHERE minute_ms >= ? AND is_metered = 1
       `)
-      .get(sinceMs) as Record<string, unknown> | undefined;
+      .get(sinceMs) as { total?: number } | undefined;
     return asNumber(row?.total);
   }
 
@@ -551,24 +535,23 @@ export class TrafficStore {
         SELECT
           host,
           proxy,
-          SUM(upload_bytes + download_bytes) AS total_bytes,
+          SUM(upload_bytes + download_bytes) AS totalBytes,
           GROUP_CONCAT(DISTINCT process) AS processes
         FROM traffic_minute_buckets
         WHERE minute_ms >= ?
         GROUP BY host, proxy
-        ORDER BY total_bytes DESC
+        ORDER BY totalBytes DESC
         LIMIT 1
       `)
-      .get(sinceMs) as Record<string, unknown> | undefined;
+      .get(sinceMs) as
+      | (Omit<TrafficDomainSpike, "processes"> & { processes: string | null })
+      | undefined;
     if (!row) return null;
     return {
-      host: asString(row.host),
-      proxy: asString(row.proxy),
-      totalBytes: asNumber(row.total_bytes),
-      processes: asString(row.processes)
-        .split(",")
-        .map((p) => p.trim())
-        .filter(Boolean),
+      host: row.host,
+      proxy: row.proxy,
+      totalBytes: row.totalBytes,
+      processes: parseProcessList(row.processes),
     };
   }
 

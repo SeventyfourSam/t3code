@@ -36,7 +36,6 @@ import {
   describeMihomoEndpoint,
   fetchMihomoConnections,
   MihomoDeltaTracker,
-  type MihomoFetcher,
 } from "./MihomoTrafficCollector.ts";
 import {
   registerTrafficMonitorHook,
@@ -153,19 +152,6 @@ export function parseAuxDiagnosisJson(
   };
 }
 
-export type TrafficAuxAnalyzer = (prompt: string) => Promise<{
-  readonly text: string;
-  readonly model: string | null;
-}>;
-
-export interface TrafficMonitorServiceOptions {
-  readonly dbPath?: string;
-  readonly fetcher?: MihomoFetcher;
-  readonly auxAnalyzer?: TrafficAuxAnalyzer;
-  readonly barkSender?: typeof sendBarkNotification;
-  readonly disableBackgroundLoops?: boolean;
-}
-
 export interface TrafficMonitorServiceShape {
   readonly getSnapshot: (
     input: TrafficSnapshotInput,
@@ -205,17 +191,21 @@ function resolveTimelineBucketMs(windowHours: number): number {
   return 6 * 60 * 60_000;
 }
 
-const make = Effect.fn("TrafficMonitorService.make")(function* (
-  options?: TrafficMonitorServiceOptions,
-) {
+const mihomoEndpoint = (policy: TrafficMonitorPolicy) => ({
+  socketPath: policy.mihomoSocketPath,
+  url: policy.mihomoUrl,
+  secret: policy.mihomoSecret,
+  meteredProxies: policy.meteredProxies,
+});
+
+const make = Effect.fn("TrafficMonitorService.make")(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const platform = yield* HostProcess.Platform;
   const defaultMihomoSocketPath = platform === "win32" ? "\\\\.\\pipe\\Sparkle\\mihomo" : "";
   const stateDir = serverConfig.stateDir;
-  const dbPath = options?.dbPath ?? NodePath.join(stateDir, TRAFFIC_DB_FILENAME);
   const store = yield* Effect.acquireRelease(
-    Effect.sync(() => new TrafficStore(dbPath)),
+    Effect.sync(() => new TrafficStore(NodePath.join(stateDir, TRAFFIC_DB_FILENAME))),
     (opened) =>
       Effect.sync(() => {
         registerTrafficMonitorHook(null);
@@ -223,9 +213,6 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
       }),
   );
 
-  const fetcher: MihomoFetcher =
-    options?.fetcher ?? ((endpoint) => fetchMihomoConnections(endpoint));
-  const barkSender = options?.barkSender ?? sendBarkNotification;
   const deltaTracker = new MihomoDeltaTracker();
 
   const activeRuns = new Set<string>();
@@ -262,12 +249,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
       windowHours,
       collector: {
         connected: collectorConnected,
-        endpoint: describeMihomoEndpoint({
-          socketPath: policy.mihomoSocketPath,
-          url: policy.mihomoUrl,
-          secret: policy.mihomoSecret,
-          meteredProxies: policy.meteredProxies,
-        }),
+        endpoint: describeMihomoEndpoint(mihomoEndpoint(policy)),
         lastSampleAt: collectorLastSampleIso,
         activeConnections: collectorActiveConnections,
         error: collectorError,
@@ -360,9 +342,6 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
 
     const auxResult = yield* Effect.tryPromise({
       try: async () => {
-        if (options?.auxAnalyzer) {
-          return await options.auxAnalyzer(prompt);
-        }
         const completion = await completeAuxText(stateDir, {
           profile: "decision",
           system: DIAGNOSIS_SYSTEM_PROMPT,
@@ -374,11 +353,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
       catch: (error) => (error instanceof Error ? error.message : String(error)),
     }).pipe(
       Effect.match({
-        onFailure: (message) => ({
-          text: "",
-          model: null as string | null,
-          error: message,
-        }),
+        onFailure: (message) => ({ text: "", model: null as string | null, error: message }),
         onSuccess: (value) => ({ ...value, error: null as string | null }),
       }),
     );
@@ -420,7 +395,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
       if (target) {
         const sent = yield* Effect.tryPromise({
           try: () =>
-            barkSender({
+            sendBarkNotification({
               target,
               payload: {
                 title: `[流量预警] ${parsed.title}`,
@@ -430,14 +405,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
               },
             }),
           catch: (error) => (error instanceof Error ? error.message : String(error)),
-        }).pipe(
-          Effect.match({
-            onFailure: (reason) => {
-              return reason;
-            },
-            onSuccess: () => null,
-          }),
-        );
+        }).pipe(Effect.match({ onFailure: (reason) => reason, onSuccess: () => null }));
         if (sent === null) {
           store.markAlertNotified(alert.id, nowMs);
           return { ...alert, notifiedAt: nowMs };
@@ -463,12 +431,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
     const policy = readPolicy();
     if (!policy.enabled) return;
 
-    const endpoint = {
-      socketPath: policy.mihomoSocketPath,
-      url: policy.mihomoUrl,
-      secret: policy.mihomoSecret,
-      meteredProxies: policy.meteredProxies,
-    };
+    const endpoint = mihomoEndpoint(policy);
     if (!endpoint.socketPath && !endpoint.url) {
       collectorConnected = false;
       collectorError = "Mihomo endpoint not configured";
@@ -477,7 +440,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
 
     const nowMs = yield* Clock.currentTimeMillis;
     const fetched = yield* Effect.tryPromise({
-      try: () => fetcher(endpoint),
+      try: () => fetchMihomoConnections(endpoint),
       catch: (error) => (error instanceof Error ? error.message : String(error)),
     }).pipe(
       Effect.match({
@@ -681,36 +644,33 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
     }
   });
 
-  if (!options?.disableBackgroundLoops) {
-    yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, handleDomainEvent).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("traffic monitor domain event stream stopped", { cause }),
-        ),
+  yield* forkParked(
+    Stream.runForEach(orchestrator.streamDomainEvents, handleDomainEvent).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("traffic monitor domain event stream stopped", { cause }),
       ),
-    );
+    ),
+  );
 
-    const pollIntervalMs = readPolicy().pollIntervalMs;
-    yield* forkParked(
-      pollOnce().pipe(
-        Effect.catchCause((cause) => Effect.logWarning("traffic monitor poll failed", { cause })),
-        Effect.repeat(Schedule.spaced(Duration.millis(pollIntervalMs))),
-      ),
-    );
+  yield* forkParked(
+    pollOnce().pipe(
+      Effect.catchCause((cause) => Effect.logWarning("traffic monitor poll failed", { cause })),
+      Effect.repeat(Schedule.spaced(Duration.millis(readPolicy().pollIntervalMs))),
+    ),
+  );
 
-    yield* forkParked(
-      Effect.sleep(Duration.seconds(30)).pipe(
-        Effect.andThen(
-          evaluateRules().pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("traffic monitor rule evaluation failed", { cause }),
-            ),
-            Effect.repeat(Schedule.spaced(Duration.seconds(30))),
+  yield* forkParked(
+    Effect.sleep(Duration.seconds(30)).pipe(
+      Effect.andThen(
+        evaluateRules().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("traffic monitor rule evaluation failed", { cause }),
           ),
+          Effect.repeat(Schedule.spaced(Duration.seconds(30))),
         ),
       ),
-    );
-  }
+    ),
+  );
 
   const getSnapshot = Effect.fn("TrafficMonitorService.getSnapshot")(function* (
     input: TrafficSnapshotInput,

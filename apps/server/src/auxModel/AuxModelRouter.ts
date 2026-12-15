@@ -1,5 +1,5 @@
-// @effect-diagnostics globalTimers:off globalDate:off -- Plain async HTTP failover helper shared across non-Effect translation and Effect callers.
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generates Claude Code session UUID headers outside Effect.
+// oxlint-disable effecttsgo/global-timers effecttsgo/global-date -- Plain async HTTP failover helper shared across non-Effect translation and Effect callers.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Generates Claude Code session UUID headers outside Effect.
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 import {
@@ -80,18 +80,25 @@ function pickOrderedModels(
   fullRotation = false,
 ): ReadonlyArray<string> {
   if (models.length <= 1) return models;
-  if (fullRotation) {
-    const offset = (cursors.get(profileKey) ?? 0) % models.length;
-    cursors.set(profileKey, (offset + 1) % models.length);
-    return [...models.slice(offset), ...models.slice(0, offset)];
-  }
-  // Keep top-tier priority intact on first pass while spreading concurrent load across the leading tier.
-  const spreadWidth = Math.min(3, models.length);
+  // Keep top-tier priority intact on normal pass while spreading concurrent load across the leading tier.
+  const spreadWidth = fullRotation ? models.length : Math.min(3, models.length);
   const offset = (cursors.get(profileKey) ?? 0) % spreadWidth;
-  cursors.set(profileKey, offset + 1);
-  const head = [...models.slice(offset, spreadWidth), ...models.slice(0, offset)];
-  return [...head, ...models.slice(spreadWidth)];
+  cursors.set(profileKey, (offset + 1) % spreadWidth);
+  return [
+    ...models.slice(offset, spreadWidth),
+    ...models.slice(0, offset),
+    ...models.slice(spreadWidth),
+  ];
 }
+
+const throwIfAborted = (signal?: AbortSignal) => {
+  if (signal?.aborted) throw new AuxModelError({ message: "Aux model request was aborted." });
+};
+
+const poolTimeoutError = (attempts: number, lastError: string) =>
+  new AuxModelError({
+    message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
+  });
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -310,9 +317,7 @@ export async function runAuxWithFailover<T>(
   let lastError = "no response";
 
   while (true) {
-    if (input.signal?.aborted) {
-      throw new AuxModelError({ message: "Aux model request was aborted." });
-    }
+    throwIfAborted(input.signal);
     const ordered = pickOrderedModels(input.profile, configuredModels, rotateUntilSuccess);
     let anyRetryable = false;
     let sawRateLimit = false;
@@ -322,9 +327,7 @@ export async function runAuxWithFailover<T>(
       const remainingMs = deadline - Date.now();
       const unboundedTotal = rotateUntilSuccess || sawRateLimit || consecutiveRateLimitPasses > 0;
       if (!unboundedTotal && remainingMs <= 0) {
-        throw new AuxModelError({
-          message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
-        });
+        throw poolTimeoutError(attempts, lastError);
       }
       const retryCount = attempts;
       attempts += 1;
@@ -333,21 +336,16 @@ export async function runAuxWithFailover<T>(
       const perTimeout = unboundedTotal
         ? policy.perRequestTimeoutMs
         : Math.min(Math.max(1, remainingMs), policy.perRequestTimeoutMs);
-      // @effect-diagnostics-next-line abortControllerInEffect:off -- Per-attempt controller aborts stalled connects and SSE streams.
       const attemptController = new AbortController();
       const onOuterAbort = () => attemptController.abort(input.signal?.reason);
-      if (input.signal) {
-        if (input.signal.aborted) {
-          throw new AuxModelError({ message: "Aux model request was aborted." });
-        }
-        input.signal.addEventListener("abort", onOuterAbort, { once: true });
-      }
+      throwIfAborted(input.signal);
+      input.signal?.addEventListener("abort", onOuterAbort, { once: true });
       const timeoutHandle = setTimeout(() => {
         attemptController.abort(new DOMException("The request timed out.", "TimeoutError"));
       }, perTimeout);
 
       try {
-        // @effect-diagnostics-next-line globalFetch:off -- Consumes streaming/non-streaming response bodies with AbortSignal.
+        // oxlint-disable-next-line effecttsgo/global-fetch -- Consumes streaming/non-streaming response bodies with AbortSignal.
         const response = await fetch(endpoint, {
           method: "POST",
           redirect: "error",
@@ -383,7 +381,6 @@ export async function runAuxWithFailover<T>(
             controller: attemptController,
             streamTimeouts,
           });
-          input.signal?.removeEventListener("abort", onOuterAbort);
           if (rotateUntilSuccess && configuredModels.length > 1) {
             const idx = configuredModels.indexOf(model);
             if (idx >= 0) cursors.set(input.profile, (idx + 1) % configuredModels.length);
@@ -391,7 +388,6 @@ export async function runAuxWithFailover<T>(
           return { value, model, attempts };
         }
 
-        input.signal?.removeEventListener("abort", onOuterAbort);
         const retryAfter =
           response.status === 429 ? parseRetryAfterMs(response.headers.get("retry-after")) : null;
         await response.body?.cancel();
@@ -408,16 +404,15 @@ export async function runAuxWithFailover<T>(
         }
         // On non-retryable 4xx (e.g. model does not support images), skip this model and try next.
       } catch (error) {
-        clearTimeout(timeoutHandle);
         if (!attemptController.signal.aborted) {
           attemptController.abort(error);
         }
-        input.signal?.removeEventListener("abort", onOuterAbort);
-        if (input.signal?.aborted) {
-          throw new AuxModelError({ message: "Aux model request was aborted." });
-        }
+        throwIfAborted(input.signal);
         anyRetryable = true;
         lastError = `${model}: ${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        clearTimeout(timeoutHandle);
+        input.signal?.removeEventListener("abort", onOuterAbort);
       }
     }
 
@@ -429,8 +424,7 @@ export async function runAuxWithFailover<T>(
 
     if (rotateUntilSuccess) {
       deadline = Date.now() + policy.totalTimeoutMs;
-      const sleepMs = Math.max(10, policy.retryDelayMs);
-      await sleepAbortable(sleepMs, input.signal);
+      await sleepAbortable(Math.max(10, policy.retryDelayMs), input.signal);
       continue;
     }
 
@@ -443,18 +437,16 @@ export async function runAuxWithFailover<T>(
         MAX_RATE_LIMIT_BACKOFF_MS,
         Math.round(baseDelay * Math.min(5, consecutiveRateLimitPasses)),
       );
-      const sleepMs = retryAfterHintMs !== null ? Math.max(baseDelay, retryAfterHintMs) : backoffMs;
-      await sleepAbortable(sleepMs, input.signal);
+      await sleepAbortable(
+        retryAfterHintMs !== null ? Math.max(baseDelay, retryAfterHintMs) : backoffMs,
+        input.signal,
+      );
       continue;
     }
 
     consecutiveRateLimitPasses = 0;
     const sleepMs = Math.min(policy.retryDelayMs, deadline - Date.now());
-    if (sleepMs <= 0) {
-      throw new AuxModelError({
-        message: `Aux model pool timed out after ${attempts} attempt(s): ${lastError}`,
-      });
-    }
+    if (sleepMs <= 0) throw poolTimeoutError(attempts, lastError);
     await sleepAbortable(sleepMs, input.signal);
   }
 }
@@ -489,18 +481,15 @@ async function readAnthropicSseText(
         message: `Aux model ${model} stream error: ${event.error?.message ?? "interrupted"}`,
       });
     }
-    if (event.type === "content_block_start" && event.content_block?.type === "text") {
-      const text = event.content_block.text ?? "";
-      if (text.length > 0) {
-        output += text;
-        markTextReceived();
-      }
-    } else if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
-      const text = event.delta.text ?? "";
-      if (text.length > 0) {
-        output += text;
-        markTextReceived();
-      }
+    const text =
+      event.type === "content_block_start" && event.content_block?.type === "text"
+        ? (event.content_block.text ?? "")
+        : event.type === "content_block_delta" && event.delta?.type === "text_delta"
+          ? (event.delta.text ?? "")
+          : "";
+    if (text.length > 0) {
+      output += text;
+      markTextReceived();
     }
   };
 

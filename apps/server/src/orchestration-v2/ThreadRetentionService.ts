@@ -23,6 +23,19 @@ import { planThreadRetention, prunableWorkItemTypes } from "./ThreadRetentionPla
 
 const PRUNE_BATCH_SIZE = 50;
 const INCREMENTAL_VACUUM_PAGES = 64;
+const LIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
+const EMPTY_RECONCILE_RESULT: ThreadRetentionReconcileResult = {
+  prunedNativeCoreCount: 0,
+  deletedWorkItemCount: 0,
+  deletedNodeCount: 0,
+};
+
+const mapRetentionError =
+  (operation: string, threadId: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, ThreadRetentionError, R> =>
+    effect.pipe(
+      Effect.mapError((cause) => new ThreadRetentionError({ operation, threadId, cause })),
+    );
 
 export class ThreadRetentionError extends Schema.TaggedError<ThreadRetentionError>()(
   "ThreadRetentionError",
@@ -99,6 +112,18 @@ export const layer: Layer.Layer<
       PubSub.subscribe(prunedItemsPubSub).pipe(Effect.map(Stream.fromSubscription)),
     );
 
+    const runPruneBatches = Effect.fn("ThreadRetentionService.runPruneBatches")(function* <E>(
+      runBatch: () => Effect.Effect<number, E>,
+    ) {
+      let total = 0;
+      while (true) {
+        const count = yield* runBatch();
+        total += count;
+        if (count < PRUNE_BATCH_SIZE) return total;
+        yield* Effect.yieldNow;
+      }
+    });
+
     const pruneArchivedWorkItems: ThreadRetentionServiceShape["pruneArchivedWorkItems"] = Effect.fn(
       "ThreadRetentionService.pruneArchivedWorkItems",
     )(
@@ -108,11 +133,9 @@ export const layer: Layer.Layer<
         }
         const types = prunableWorkItemTypes(input.keepPlanItems);
         const deletedItemIds: string[] = [];
-        let deletedItemCount = 0;
-        let deletedNodeCount = 0;
 
-        while (true) {
-          const batchIds = yield* sql.withTransaction(
+        const deletedItemCount = yield* runPruneBatches(() =>
+          sql.withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql<{ readonly turn_item_id: string }>`
                 SELECT turn_item_id
@@ -122,7 +145,7 @@ export const layer: Layer.Layer<
                   AND ${sql.in("type", types)}
                 LIMIT ${PRUNE_BATCH_SIZE}
               `;
-              if (rows.length === 0) return [] as ReadonlyArray<string>;
+              if (rows.length === 0) return 0;
               const itemIds = rows.map((row) => row.turn_item_id);
               yield* sql`
                 DELETE FROM orchestration_v2_turn_item_positions
@@ -134,20 +157,15 @@ export const layer: Layer.Layer<
                 WHERE thread_id = ${input.threadId}
                   AND ${sql.in("turn_item_id", itemIds)}
               `;
-              return itemIds;
+              deletedItemIds.push(...itemIds);
+              return itemIds.length;
             }),
-          );
-          if (batchIds.length > 0) {
-            deletedItemIds.push(...batchIds);
-            deletedItemCount += batchIds.length;
-          }
-          if (batchIds.length < PRUNE_BATCH_SIZE) break;
-          yield* Effect.yieldNow;
-        }
+          ),
+        );
 
         // Remove completed non-root leaf nodes no longer referenced by kept conversation items.
-        while (true) {
-          const batchNodes = yield* sql.withTransaction(
+        const deletedNodeCount = yield* runPruneBatches(() =>
+          sql.withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql<{ readonly node_id: string }>`
                 SELECT node.node_id
@@ -188,11 +206,8 @@ export const layer: Layer.Layer<
               `;
               return nodeIds.length;
             }),
-          );
-          deletedNodeCount += batchNodes;
-          if (batchNodes < PRUNE_BATCH_SIZE) break;
-          yield* Effect.yieldNow;
-        }
+          ),
+        );
 
         if (deletedItemIds.length > 0) {
           yield* PubSub.publish(prunedItemsPubSub, {
@@ -208,17 +223,7 @@ export const layer: Layer.Layer<
 
         return { deletedItemCount, deletedNodeCount };
       },
-      (effect, input) =>
-        effect.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ThreadRetentionError({
-                operation: "prune archived work items",
-                threadId: input.threadId,
-                cause,
-              }),
-          ),
-        ),
+      (effect, input) => mapRetentionError("prune archived work items", input.threadId)(effect),
     );
 
     const reconcileThreadRetention: ThreadRetentionServiceShape["reconcileThreadRetention"] =
@@ -226,27 +231,18 @@ export const layer: Layer.Layer<
         function* (threadId, options) {
           const readPolicy = options?.readPolicy ?? readContextPolicySync;
           const policy = readPolicy(config.stateDir).rollover;
-          if (!policy.enabled) {
-            return { prunedNativeCoreCount: 0, deletedWorkItemCount: 0, deletedNodeCount: 0 };
-          }
+          if (!policy.enabled) return EMPTY_RECONCILE_RESULT;
 
           const records = yield* projections.getThreadRecords(
             threadId,
             ["runs", "messages", "providerThreads", "turnItems", "checkpoints", "checkpointScopes"],
             {},
           );
-          if (records.thread.deletedAt !== null) {
-            return { prunedNativeCoreCount: 0, deletedWorkItemCount: 0, deletedNodeCount: 0 };
-          }
-          const hasLiveRun = records.runs.some(
-            (run) =>
-              run.status === "preparing" ||
-              run.status === "starting" ||
-              run.status === "running" ||
-              run.status === "waiting",
-          );
-          if (hasLiveRun) {
-            return { prunedNativeCoreCount: 0, deletedWorkItemCount: 0, deletedNodeCount: 0 };
+          if (
+            records.thread.deletedAt !== null ||
+            records.runs.some((run) => LIVE_RUN_STATUSES.has(run.status))
+          ) {
+            return EMPTY_RECONCILE_RESULT;
           }
 
           const activeCore = records.providerThreads.find(
@@ -383,17 +379,7 @@ export const layer: Layer.Layer<
             deletedNodeCount: prunedWork.deletedNodeCount,
           };
         },
-        (effect, threadId) =>
-          effect.pipe(
-            Effect.mapError(
-              (cause) =>
-                new ThreadRetentionError({
-                  operation: "reconcile thread retention",
-                  threadId,
-                  cause,
-                }),
-            ),
-          ),
+        (effect, threadId) => mapRetentionError("reconcile thread retention", threadId)(effect),
       );
 
     return ThreadRetentionService.of({
