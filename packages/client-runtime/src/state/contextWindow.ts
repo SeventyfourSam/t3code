@@ -16,6 +16,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import { resolvePendingHandoff } from "../handoff.ts";
+import { customContextWindowFields } from "./custom/stateCustom.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
 // Fallback TTL: Claude's 1h cache plus slack.
@@ -137,11 +138,7 @@ function compactionSnapshot(
     durationMs: null,
     compactsAutomatically: true,
     autoCompactThreshold: null,
-    activeImageCount: null,
-    activeImageBytes: null,
-    effectiveLimitTokens: null,
-    compactionAdvice: null,
-    metricThresholds: null,
+    ...customContextWindowFields(),
     cost: null,
     updatedAt,
   };
@@ -186,7 +183,6 @@ export function deriveLatestContextWindowSnapshot(
     const remainingTokens =
       maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null;
     const remainingPercentage = usedPercentage !== null ? Math.max(0, 100 - usedPercentage) : null;
-    const threadUsage = providerThread?.contextUsage;
     return {
       usedTokens,
       totalProcessedTokens: null,
@@ -207,15 +203,7 @@ export function deriveLatestContextWindowSnapshot(
       durationMs: null,
       compactsAutomatically: true,
       autoCompactThreshold: liveUsage.autoCompactThreshold ?? null,
-      activeImageCount:
-        asFiniteNumber(liveUsage.activeImageCount) ?? asFiniteNumber(threadUsage?.activeImageCount),
-      activeImageBytes:
-        asFiniteNumber(liveUsage.activeImageBytes) ?? asFiniteNumber(threadUsage?.activeImageBytes),
-      effectiveLimitTokens:
-        asFiniteNumber(liveUsage.effectiveLimitTokens) ??
-        asFiniteNumber(threadUsage?.effectiveLimitTokens),
-      compactionAdvice: liveUsage.compactionAdvice ?? threadUsage?.compactionAdvice ?? null,
-      metricThresholds: liveUsage.metricThresholds ?? threadUsage?.metricThresholds ?? null,
+      ...customContextWindowFields(liveUsage, providerThread?.contextUsage),
       cost: null,
       updatedAt: liveUsage.updatedAt,
     };
@@ -252,11 +240,7 @@ export function deriveLatestContextWindowSnapshot(
       compactsAutomatically: providerUsage.compactsAutomatically ?? null,
       cost: providerUsage.cost ?? null,
       autoCompactThreshold: providerUsage.autoCompactThreshold ?? null,
-      activeImageCount: asFiniteNumber(providerUsage.activeImageCount),
-      activeImageBytes: asFiniteNumber(providerUsage.activeImageBytes),
-      effectiveLimitTokens: asFiniteNumber(providerUsage.effectiveLimitTokens),
-      compactionAdvice: providerUsage.compactionAdvice ?? null,
-      metricThresholds: providerUsage.metricThresholds ?? null,
+      ...customContextWindowFields(providerUsage),
       updatedAt: DateTime.formatIso(providerUsageUpdatedAt),
     };
   }

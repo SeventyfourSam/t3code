@@ -43,48 +43,50 @@ export const DEFAULT_COMPOSER_METRIC_THRESHOLDS: ContextMetricThresholds = {
   quotaDanger: 10,
 };
 
+const EMPTY_TURN_METRICS = {
+  context: null as number | null,
+  contextUsedTokens: null as number | null,
+  contextLimitTokens: null as number | null,
+  activeImageCount: null as number | null,
+  activeImageBytes: null as number | null,
+  compactionAdvice: null as ContextCompactionAdvice | null,
+  thresholds: DEFAULT_COMPOSER_METRIC_THRESHOLDS,
+  cache: null as number | null,
+  speed: null as number | null,
+  streamed: false,
+};
+
 export function composerTurnMetrics(
   projection: ThreadStructure | null | undefined,
   instanceId: ProviderInstanceId | null,
   model: string | null,
 ) {
-  const empty = {
-    context: null as number | null,
-    contextUsedTokens: null as number | null,
-    contextLimitTokens: null as number | null,
-    activeImageCount: null as number | null,
-    activeImageBytes: null as number | null,
-    compactionAdvice: null as ContextCompactionAdvice | null,
-    thresholds: DEFAULT_COMPOSER_METRIC_THRESHOLDS,
-    cache: null as number | null,
-    speed: null as number | null,
-    streamed: false,
-  };
-  if (!projection || !instanceId) return empty;
+  if (!projection || !instanceId) return EMPTY_TURN_METRICS;
   const thread = projection.providerThreads.find(
     (item) => item.id === projection.thread.activeProviderThreadId,
   );
   if (
     !thread ||
     thread.providerInstanceId !== instanceId ||
-    projection.thread.modelSelection.instanceId !== instanceId
-  )
-    return empty;
-  if (model !== null && projection.thread.modelSelection.model !== model) return empty;
-  const turns = projection.providerTurns.filter((turn) => turn.providerThreadId === thread.id);
-  const latestTurn = turns.at(-1);
-  function selectedTurn(turn: typeof latestTurn) {
-    if (!turn) return false;
-    const attempt = projection?.attempts.find((item) => item.id === turn.runAttemptId);
-    const run = attempt && projection?.runs.find((item) => item.id === attempt.runId);
-    if (run)
-      return run.status !== "rolled_back" && (model === null || run.modelSelection.model === model);
-    return !model || !turn.model || turn.model === model;
+    projection.thread.modelSelection.instanceId !== instanceId ||
+    (model !== null && projection.thread.modelSelection.model !== model)
+  ) {
+    return EMPTY_TURN_METRICS;
   }
-  if (latestTurn && !selectedTurn(latestTurn)) return empty;
+  const turns = projection.providerTurns.filter((turn) => turn.providerThreadId === thread.id);
+  const selectedTurn = (turn: (typeof turns)[number] | undefined) => {
+    if (!turn) return false;
+    const attempt = projection.attempts.find((item) => item.id === turn.runAttemptId);
+    const run = attempt && projection.runs.find((item) => item.id === attempt.runId);
+    return run
+      ? run.status !== "rolled_back" && (model === null || run.modelSelection.model === model)
+      : !model || !turn.model || turn.model === model;
+  };
+  const latestTurn = turns.at(-1);
+  if (latestTurn && !selectedTurn(latestTurn)) return EMPTY_TURN_METRICS;
   const live = latestProviderTurnTokenUsage(turns, projection, thread);
   const reportingTurn = live && turns.findLast((turn) => turn.tokenUsage === live);
-  if (reportingTurn && !selectedTurn(reportingTurn)) return empty;
+  if (reportingTurn && !selectedTurn(reportingTurn)) return EMPTY_TURN_METRICS;
   const context = deriveLatestContextWindowSnapshot(projection.visibleTurnItems, live, thread);
   const turn = turns.findLast(
     (item) => item.status === "completed" && !item.turnTokenUsage?.localCommand,
@@ -104,18 +106,16 @@ export function composerTurnMetrics(
         : usage?.cachedInputTokens;
   const thresholds = context?.metricThresholds ?? DEFAULT_COMPOSER_METRIC_THRESHOLDS;
   const contextUsedTokens = context?.usedTokens ?? null;
+  const positive = (n: number | null | undefined) => (n != null && n > 0 ? n : null);
   const configuredLimit =
-    (context?.effectiveLimitTokens != null && context.effectiveLimitTokens > 0
-      ? context.effectiveLimitTokens
-      : null) ??
-    (context?.autoCompactThreshold != null && context.autoCompactThreshold > 0
-      ? context.autoCompactThreshold
-      : null) ??
+    positive(context?.effectiveLimitTokens) ??
+    positive(context?.autoCompactThreshold) ??
     thresholds.defaultLimitTokens;
+  const maxTokens = positive(context?.maxTokens);
   const contextLimitTokens =
     contextUsedTokens !== null
-      ? context?.maxTokens != null && context.maxTokens > 0
-        ? Math.min(context.maxTokens, configuredLimit)
+      ? maxTokens !== null
+        ? Math.min(maxTokens, configuredLimit)
         : configuredLimit
       : null;
   const contextPct =
@@ -146,8 +146,9 @@ export function composerTurnMetrics(
 function matchesQuota(window: ServerProviderUsageWindow, model: string | null, now: number) {
   if (window.resetsAt && Date.parse(window.resetsAt) <= now) return false;
   if (window.modelIds && (!model || !window.modelIds.includes(model))) return false;
-  if (window.providerIds && (!model || !window.providerIds.includes(model.split("/")[0]!)))
+  if (window.providerIds && (!model || !window.providerIds.includes(model.split("/")[0]!))) {
     return false;
+  }
   if (window.id.startsWith("seven_day_")) {
     return (
       !!model &&
@@ -172,23 +173,17 @@ export function composerQuotaMetrics(
     providers.find((provider) => provider.instanceId === instanceId)?.driver === "antigravity";
   const windows =
     resolved?.kind === "instance" && !resolved.limits.unavailable ? resolved.limits.windows : [];
-  const http = resolveThreadHttpQuotas(instanceId, sources);
-  const result: {
-    fiveHour: number | null;
-    weekly: number | null;
-    fiveHourResetsAt: number | null;
-    weeklyResetsAt: number | null;
-  } = {
-    fiveHour: null,
-    weekly: null,
-    fiveHourResetsAt: null,
-    weeklyResetsAt: null,
+  const result = {
+    fiveHour: null as number | null,
+    weekly: null as number | null,
+    fiveHourResetsAt: null as number | null,
+    weeklyResetsAt: null as number | null,
   };
-  function include(
+  const include = (
     window: ServerProviderUsageWindow,
     remaining: number,
     resetsAtOverride?: number | null,
-  ) {
+  ) => {
     if (!matchesQuota(window, model, now)) return;
     if (isAntigravity && !matchesAntigravityQuota(window.id, model)) return;
     const parsedReset =
@@ -198,7 +193,10 @@ export function composerQuotaMetrics(
           ? Date.parse(window.resetsAt)
           : null;
     const resetAt = parsedReset !== null && Number.isFinite(parsedReset) ? parsedReset : null;
-    function update(key: "fiveHour" | "weekly", resetKey: "fiveHourResetsAt" | "weeklyResetsAt") {
+    const update = (
+      key: "fiveHour" | "weekly",
+      resetKey: "fiveHourResetsAt" | "weeklyResetsAt",
+    ) => {
       const current = result[key];
       if (current === null || remaining < current) {
         result[key] = remaining;
@@ -210,7 +208,7 @@ export function composerQuotaMetrics(
       ) {
         result[resetKey] = resetAt;
       }
-    }
+    };
     if (
       window.windowDurationMins === 300 ||
       (window.windowDurationMins == null && window.id === "five_hour")
@@ -222,9 +220,11 @@ export function composerQuotaMetrics(
     ) {
       update("weekly", "weeklyResetsAt");
     }
-  }
+  };
   for (const window of windows) include(window, remainingPercent(window));
-  for (const { window } of http) include(window, remainingPercent(window));
+  for (const { window } of resolveThreadHttpQuotas(instanceId, sources)) {
+    include(window, remainingPercent(window));
+  }
   if (resolved?.kind === "pool") {
     for (const pool of resolved.windows) {
       const first = pool.members[0];
@@ -256,10 +256,9 @@ export function formatComposerTokenCount(tokens: number | null | undefined): str
   if (tokens == null || !Number.isFinite(tokens) || tokens < 0) return null;
   if (tokens < 1_000) return Math.round(tokens).toString();
   const thousands = tokens / 1_000;
-  if (Number(thousands.toFixed(1)) < 1_000) {
-    return `${thousands.toFixed(1).replace(/\.0$/, "")}K`;
-  }
-  return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  return Number(thousands.toFixed(1)) < 1_000
+    ? `${thousands.toFixed(1).replace(/\.0$/, "")}K`
+    : `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
 }
 
 export function formatComposerContextRange(
@@ -281,6 +280,9 @@ export function formatComposerByteSize(bytes: number | null | undefined): string
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${Math.round(bytes)} B`;
 }
+
+const lowTier = (value: number | null, warn: number, danger: number): ComposerMetricTone =>
+  value === null ? "normal" : value < danger ? "danger" : value < warn ? "warning" : "normal";
 
 export function resolveComposerMetricTone(
   metric: ComposerMetric,
@@ -318,36 +320,24 @@ export function resolveComposerMetricTone(
     }
     return "normal";
   }
-  if (metric === "cache") {
-    if (metrics.cache === null) return "normal";
-    if (metrics.cache < t.cacheDanger) return "danger";
-    if (metrics.cache < t.cacheWarn) return "warning";
-    return "normal";
-  }
-  if (metric === "speed") {
-    if (metrics.speed === null) return "normal";
-    if (metrics.speed < t.speedDanger) return "danger";
-    if (metrics.speed < t.speedWarn) return "warning";
-    return "normal";
-  }
-  const quota = metric === "fiveHour" ? metrics.fiveHour : metrics.weekly;
-  if (quota === null) return "normal";
-  if (quota < t.quotaDanger) return "danger";
-  if (quota < t.quotaWarn) return "warning";
-  return "normal";
+  if (metric === "cache") return lowTier(metrics.cache, t.cacheWarn, t.cacheDanger);
+  if (metric === "speed") return lowTier(metrics.speed, t.speedWarn, t.speedDanger);
+  return lowTier(
+    metric === "fiveHour" ? metrics.fiveHour : metrics.weekly,
+    t.quotaWarn,
+    t.quotaDanger,
+  );
 }
 
 export function formatComposerMetric(metric: ComposerMetric, value: number | null) {
-  if (metric === "context") {
-    return formatComposerTokenCount(value) ?? "–";
-  }
+  if (metric === "context") return formatComposerTokenCount(value) ?? "–";
   const number =
     value === null
       ? "–"
       : metric === "speed" && value < 10
         ? value.toFixed(1)
         : Math.round(value).toString();
-  if (metric === "speed") return number + " tok/s";
+  if (metric === "speed") return `${number} tok/s`;
   const prefix = metric === "fiveHour" ? "5h " : metric === "weekly" ? "7d " : "";
-  return prefix + number + (value === null ? "" : "%");
+  return `${prefix}${number}${value === null ? "" : "%"}`;
 }

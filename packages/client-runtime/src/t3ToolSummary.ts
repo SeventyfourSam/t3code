@@ -1,6 +1,7 @@
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { T3McpToolSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
+import { summarizePeekImage } from "./custom/t3ToolSummaryCustom.ts";
 
 export interface T3ToolSummaryCall {
   readonly input: unknown;
@@ -1206,35 +1207,9 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
-    case "peek-image": {
-      const count = selected.reduce((total, call) => {
-        const reported = call.output?.imageCount;
-        if (typeof reported === "number" && reported > 0) return total + reported;
-        const paths = call.input?.paths;
-        if (Array.isArray(paths) && paths.length > 0) return total + paths.length;
-        return total + 1;
-      }, 0);
-      label = done
-        ? resolve(
-            msg`${plural(
-              { count },
-              {
-                one: part`Inspected ${{ count }} image`,
-                other: part`Inspected ${{ count }} images`,
-              },
-            )}`,
-          )
-        : resolve(
-            msg`${plural(
-              { count },
-              {
-                one: part`Tried to inspect ${{ count }} image`,
-                other: part`Tried to inspect ${{ count }} images`,
-              },
-            )}`,
-          );
+    case "peek-image":
+      label = summarizePeekImage(selected, done, resolve);
       break;
-    }
     case "thread-list": {
       const count = selected.length;
       label = done

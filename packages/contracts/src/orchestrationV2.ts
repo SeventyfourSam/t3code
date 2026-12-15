@@ -99,11 +99,9 @@ import {
   ToolActivityIcon,
   ToolActivitySource,
 } from "./providerRuntime.ts";
-import {
-  ContextCompactionAdvice,
-  ContextMetricThresholds,
-  ThreadTokenUsageSnapshot,
-} from "./providerRuntime.ts";
+import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
+import * as Custom from "./custom/orchestrationV2Custom.ts";
+export * from "./custom/orchestrationV2Custom.ts";
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -323,17 +321,10 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(NonNegativeInt),
   outputTokens: Schema.optional(NonNegativeInt),
   reasoningOutputTokens: Schema.optional(NonNegativeInt),
-  outputTokensPerSecond: Schema.optional(
-    Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  ),
   promptCacheTtlMs: Schema.optional(PositiveInt),
   autoCompactThreshold: Schema.optional(PositiveInt),
   promptCacheExpiresAt: Schema.optional(Schema.String),
-  activeImageCount: Schema.optional(NonNegativeInt),
-  activeImageBytes: Schema.optional(NonNegativeInt),
-  effectiveLimitTokens: Schema.optional(PositiveInt),
-  compactionAdvice: Schema.optional(Schema.NullOr(ContextCompactionAdvice)),
-  metricThresholds: Schema.optional(ContextMetricThresholds),
+  ...Custom.CustomProviderTurnTokenUsageFields,
   updatedAt: Schema.String,
 });
 export type OrchestrationV2ProviderTurnTokenUsage =
@@ -991,8 +982,7 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
-  /** Internal transparent session-rollover plumbing run (excluded from formal user turn quotas). */
-  rolloverKind: Schema.optional(Schema.Literals(["summary_request", "anchor"])),
+  rolloverKind: Schema.optional(Custom.OrchestrationV2RolloverKind),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
   /**
@@ -1384,14 +1374,7 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
 export type OrchestrationV2PendingBackgroundTask = typeof OrchestrationV2PendingBackgroundTask.Type;
 
 export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
-  observedHistory: Schema.optional(
-    Schema.Struct({
-      nativeId: TrimmedNonEmptyString,
-      profile: TrimmedNonEmptyString,
-      path: TrimmedNonEmptyString,
-      head: Schema.optional(TrimmedNonEmptyString),
-    }),
-  ),
+  observedHistory: Schema.optional(Custom.ObservedHistoryMetadata),
   cursorStoreCwd: Schema.optional(TrimmedNonEmptyString),
   modelSelection: Schema.optional(ModelSelection),
   title: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -1461,12 +1444,7 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
   goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** True once this core compacted and should roll over transparently on the next formal turn. */
-  pendingRollover: Schema.optional(Schema.Boolean),
-  /** Set once this retired core's native session files have been deleted; blocks cross-core rollback. */
-  nativeHistoryPrunedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  /** Exact native file bytes deleted when this core was pruned. */
-  freedNativeBytes: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  ...Custom.CustomProviderThreadFields,
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
 });
@@ -1580,7 +1558,7 @@ export function latestProviderTurnForAttempt<
 }
 
 /** A queued provider thread reserves a seat for the next run; it does not own the thread yet. */
-function isQueuedProviderThreadPlaceholder(
+export function isQueuedProviderThreadPlaceholder(
   providerThread: Pick<
     OrchestrationV2ProviderThread,
     "status" | "firstRunOrdinal" | "nativeThreadRef" | "providerSessionId"
@@ -1591,69 +1569,6 @@ function isQueuedProviderThreadPlaceholder(
     providerThread.firstRunOrdinal === null &&
     providerThread.nativeThreadRef === null &&
     providerThread.providerSessionId === null
-  );
-}
-
-/** Archived, closed, or pruned retired cores must never reclaim `thread.activeProviderThreadId`. */
-export function shouldProviderThreadActivateAppThread(
-  providerThread: Pick<
-    OrchestrationV2ProviderThread,
-    | "appThreadId"
-    | "ownerNodeId"
-    | "status"
-    | "firstRunOrdinal"
-    | "nativeThreadRef"
-    | "providerSessionId"
-    | "nativeHistoryPrunedAt"
-  >,
-): boolean {
-  return (
-    providerThread.appThreadId !== null &&
-    providerThread.ownerNodeId === null &&
-    !isQueuedProviderThreadPlaceholder(providerThread) &&
-    providerThread.status !== "archived" &&
-    providerThread.status !== "closed" &&
-    providerThread.nativeHistoryPrunedAt == null
-  );
-}
-
-/** Keeps server-managed rollover/pruning fields intact when adapter snapshots omit them. */
-export function preserveProviderThreadRolloverState(
-  incoming: OrchestrationV2ProviderThread,
-  existing: OrchestrationV2ProviderThread | undefined,
-): OrchestrationV2ProviderThread {
-  if (existing === undefined) return incoming;
-  const pendingRollover =
-    incoming.pendingRollover !== undefined ? incoming.pendingRollover : existing.pendingRollover;
-  const nativeHistoryPrunedAt =
-    incoming.nativeHistoryPrunedAt !== undefined
-      ? incoming.nativeHistoryPrunedAt
-      : existing.nativeHistoryPrunedAt;
-  const freedNativeBytes =
-    incoming.freedNativeBytes !== undefined ? incoming.freedNativeBytes : existing.freedNativeBytes;
-  if (
-    pendingRollover === incoming.pendingRollover &&
-    nativeHistoryPrunedAt === incoming.nativeHistoryPrunedAt &&
-    freedNativeBytes === incoming.freedNativeBytes
-  ) {
-    return incoming;
-  }
-  return {
-    ...incoming,
-    ...(pendingRollover === undefined ? {} : { pendingRollover }),
-    ...(nativeHistoryPrunedAt === undefined ? {} : { nativeHistoryPrunedAt }),
-    ...(freedNativeBytes === undefined ? {} : { freedNativeBytes }),
-  };
-}
-
-/** Excludes subagent cores and zero-run shadow/alias records that duplicate a real core. */
-export function isCanonicalRootProviderCore(
-  providerThread: Pick<OrchestrationV2ProviderThread, "id" | "ownerNodeId" | "firstRunOrdinal">,
-  activeProviderThreadId: ProviderThreadId | null,
-): boolean {
-  return (
-    providerThread.ownerNodeId === null &&
-    (providerThread.firstRunOrdinal !== null || providerThread.id === activeProviderThreadId)
   );
 }
 
@@ -1791,9 +1706,6 @@ export const OrchestrationV2IdleCompaction = Schema.Literals([
 ]);
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
-export const OrchestrationV2RolloverKind = Schema.Literals(["summary_request", "anchor"]);
-export type OrchestrationV2RolloverKind = typeof OrchestrationV2RolloverKind.Type;
-
 /**
  * The pixel sizes of local images an assistant message embeds, keyed by the normalized markdown
  * destination, read once the message finished. Clients size image placeholders from them before
@@ -1811,7 +1723,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
-  rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
+  rolloverKind: Schema.optional(Custom.OrchestrationV2RolloverKind),
   /**
    * The message is the script a provider-native workflow run executes, not prose. Clients show
    * the workflow's opening instead and keep the script behind a disclosure.
@@ -2293,7 +2205,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       senderThreadId: Schema.optional(ThreadId),
       linkedSender: Schema.optional(OrchestrationV2LinkedSender),
       idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
-      rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
+      rolloverKind: Schema.optional(Custom.OrchestrationV2RolloverKind),
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
       inputIntent: OrchestrationV2UserMessageInputIntent,
@@ -2527,7 +2439,6 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
 }
 
 export const OrchestrationV2TurnItem = turnItemSchema(Schema.DateTimeUtc);
-
 export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
 
 const isUnknownTurnItem = hasUnknownUnionTag(OrchestrationV2TurnItem.members, "type");
@@ -3346,7 +3257,6 @@ export const OrchestrationV2CheckpointRollbackRequestJson =
   }));
 
 export const OrchestrationV2TurnItemJson = turnItemSchema(Schema.DateTimeUtcFromString);
-
 export type OrchestrationV2TurnItemJson = typeof OrchestrationV2TurnItemJson.Type;
 
 export const OrchestrationV2ProjectedTurnItemJson = OrchestrationV2ProjectedTurnItem.mapFields(
@@ -3952,7 +3862,7 @@ export const OrchestrationV2Command = Schema.Union([
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
-    rolloverKind: Schema.optional(OrchestrationV2RolloverKind),
+    rolloverKind: Schema.optional(Custom.OrchestrationV2RolloverKind),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
@@ -4518,9 +4428,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
-  getThreadSessionMetrics: "orchestration.getThreadSessionMetrics",
-  setThreadPendingRollover: "orchestration.setThreadPendingRollover",
-  getThreadContextDetails: "orchestration.getThreadContextDetails",
+  ...Custom.CUSTOM_ORCHESTRATION_V2_WS_METHODS,
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -5184,16 +5092,6 @@ export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<O
   }
 }
 
-import {
-  OrchestrationV2GetThreadContextDetailsInput,
-  OrchestrationV2GetThreadContextDetailsResult,
-  OrchestrationV2GetThreadSessionMetricsInput,
-  OrchestrationV2GetThreadSessionMetricsResult,
-  OrchestrationV2SetThreadPendingRolloverInput,
-  OrchestrationV2SetThreadPendingRolloverResult,
-} from "./custom/orchestrationV2Custom.ts";
-export * from "./custom/orchestrationV2Custom.ts";
-
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",
   "root-unavailable": "Workflow file root unavailable.",
@@ -5402,18 +5300,7 @@ export const OrchestrationV2RpcSchemas = {
     input: OrchestrationV2GetNativeChildWorkInput,
     output: OrchestrationV2GetNativeChildWorkResult,
   },
-  getThreadSessionMetrics: {
-    input: OrchestrationV2GetThreadSessionMetricsInput,
-    output: OrchestrationV2GetThreadSessionMetricsResult,
-  },
-  setThreadPendingRollover: {
-    input: OrchestrationV2SetThreadPendingRolloverInput,
-    output: OrchestrationV2SetThreadPendingRolloverResult,
-  },
-  getThreadContextDetails: {
-    input: OrchestrationV2GetThreadContextDetailsInput,
-    output: OrchestrationV2GetThreadContextDetailsResult,
-  },
+  ...Custom.CustomOrchestrationV2RpcSchemas,
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,
     output: OrchestrationV2GetTurnItemResult,

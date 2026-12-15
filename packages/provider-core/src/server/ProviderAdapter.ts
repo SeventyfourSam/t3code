@@ -47,6 +47,12 @@ import type {
   ProviderSelectionTransitionInput,
   ProviderSelectionTransitionPlan,
 } from "./selectionTransition.ts";
+import type {
+  CustomProviderAdapterFields,
+  CustomSessionRuntimeFields,
+  CustomThreadSnapshotFields,
+} from "./custom/providerCoreCustom.ts";
+export type { ProviderHistoryTool } from "./custom/providerCoreCustom.ts";
 
 /** The folders of a multi-folder thread besides `cwd`. Single-folder threads omit it. */
 export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
@@ -674,37 +680,8 @@ export interface ProviderAdapterRuntimeRequestResponseInput {
   readonly answers?: ProviderUserInputAnswers;
 }
 
-export interface ProviderHistoryTool {
-  readonly nativeId: string;
-  readonly afterMessageId: OrchestrationV2ConversationMessage["id"];
-  readonly status: OrchestrationV2TurnItem["status"];
-  readonly detail:
-    | Pick<
-        Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
-        "type" | "input" | "output" | "exitCode"
-      >
-    | Pick<
-        Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
-        "type" | "fileName" | "diffStr"
-      >
-    | Pick<Extract<OrchestrationV2TurnItem, { type: "web_search" }>, "type" | "patterns">
-    | Pick<
-        Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
-        "type" | "toolName" | "input" | "output"
-      >;
-}
-
-export interface ProviderAdapterThreadSnapshot {
+export interface ProviderAdapterThreadSnapshot extends CustomThreadSnapshotFields {
   readonly providerThread: OrchestrationV2ProviderThread;
-  /** Local transcript used by this instance, when the adapter can watch it for external edits. */
-  readonly transcriptPath?: string;
-  readonly historyProfile?: string;
-  /** Only when the provider positively identifies this session as absent in historyProfile. */
-  readonly historyMissing?: true;
-  /** Stable native turn or message cursors on the current branch, including retained non-text turns. */
-  readonly retainedHistoryIds?: ReadonlyArray<string>;
-  readonly nativeCursorByMessage?: ReadonlyMap<string, string>;
-  readonly historyTools?: ReadonlyArray<ProviderHistoryTool>;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   /** Ids in `messages` that hold the agent's reasoning, not its reply. */
   readonly reasoningMessageIds?: ReadonlyArray<OrchestrationV2ConversationMessage["id"]>;
@@ -841,11 +818,7 @@ export type ProviderAdapterSubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
-export interface ProviderAdapterSessionRuntime {
-  readonly listNativeDescendants?: (
-    nativeId: string,
-  ) => Effect.Effect<ReadonlyArray<string>, ProviderAdapterError>;
-  readonly deleteNativeHistory?: (nativeId: string) => Effect.Effect<void, ProviderAdapterError>;
+export interface ProviderAdapterSessionRuntime extends CustomSessionRuntimeFields {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
@@ -862,8 +835,6 @@ export interface ProviderAdapterSessionRuntime {
     accept?: (event: ProviderAdapterEvent) => boolean,
   ) => Effect.Effect<ProviderAdapterEventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
-  /** True while the provider process still holds a reusable upstream connection (e.g. Codex WebSocket). */
-  readonly hasActiveUpstreamConnection?: Effect.Effect<boolean>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
     providerThread: OrchestrationV2ProviderThread,
@@ -1056,7 +1027,7 @@ export interface ViewedIdlePolicy {
 
 export class ProviderAdapter extends Context.Service<
   ProviderAdapter,
-  {
+  CustomProviderAdapterFields & {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
     /**
@@ -1064,14 +1035,6 @@ export class ProviderAdapter extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
-    /** A persistent session identified by this exact file; removing it removes the session. */
-    readonly historyFilesFor?: (
-      nativeId: string,
-    ) => { readonly transcript: string; readonly companions?: ReadonlyArray<string> } | undefined;
-    readonly deleteStoredSession?: (
-      cwd: string,
-      nativeId: string,
-    ) => Effect.Effect<void, ProviderAdapterError>;
     /**
      * Completes once the provider instance behind this adapter is torn down (settings change,
      * disable, removal). Sessions it opened are dead from then on and must not be reused.

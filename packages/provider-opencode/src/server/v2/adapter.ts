@@ -1,6 +1,7 @@
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as NodeURL from "node:url";
+import { deleteOpenCodeV2NativeHistory } from "../custom/opencodeCustom.ts";
 
 import {
   AbsolutePath,
@@ -6025,17 +6026,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           ),
       ),
       deleteNativeHistory: (nativeId) =>
-        client.session.remove({ sessionID: Session.ID.make(nativeId) }).pipe(
-          Effect.catchTags({ SessionNotFoundError: () => Effect.void }),
-          Effect.mapError(
-            (cause) =>
-              new ProviderAdapter.ProviderAdapterProtocolError({
-                driver,
-                detail: "Could not delete native session history",
-                cause,
-              }),
-          ),
-        ),
+        deleteOpenCodeV2NativeHistory({
+          driver,
+          runRemove: () => client.session.remove({ sessionID: Session.ID.make(nativeId) }),
+        }),
       readThreadSnapshot: Effect.fn("OpenCode2Adapter.readThreadSnapshot")(
         function* ({ providerThread }) {
           const sessionId = yield* sessionIdOf(providerThread);

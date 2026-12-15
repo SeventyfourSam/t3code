@@ -1,17 +1,14 @@
 import * as Schema from "effect/Schema";
 import { MessageId, ThreadId, TurnItemId } from "./baseSchemas.ts";
 
-export function runtimeRequestAnswerTranslationId(requestId: string): MessageId {
-  return MessageId.make(`runtime-request:${requestId}`);
-}
+export const runtimeRequestAnswerTranslationId = (requestId: string): MessageId =>
+  MessageId.make(`runtime-request:${requestId}`);
 
-export function approvalFeedbackTranslationId(requestId: string): MessageId {
-  return MessageId.make(`approval-feedback:${requestId}`);
-}
+export const approvalFeedbackTranslationId = (requestId: string): MessageId =>
+  MessageId.make(`approval-feedback:${requestId}`);
 
-export function fileTranslationId(relativePath: string): MessageId {
-  return MessageId.make(`file:${relativePath}`);
-}
+export const fileTranslationId = (relativePath: string): MessageId =>
+  MessageId.make(`file:${relativePath}`);
 
 export interface TranslatedUserInputOption {
   readonly label: string;
@@ -47,37 +44,38 @@ export type ThreadTranslationPayload =
       readonly translatedTitle?: string;
     };
 
+const PAYLOAD_KINDS = new Set(["user_input_questions", "user_input_answers", "html_render"]);
+
 export function parseThreadTranslationPayload(
   raw: string | null | undefined,
 ): ThreadTranslationPayload | undefined {
   if (!raw) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || !("kind" in parsed)) return undefined;
     if (
-      parsed.kind === "user_input_questions" ||
-      parsed.kind === "user_input_answers" ||
-      parsed.kind === "html_render"
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "kind" in parsed &&
+      typeof parsed.kind === "string" &&
+      PAYLOAD_KINDS.has(parsed.kind)
     ) {
       return parsed as ThreadTranslationPayload;
     }
-    return undefined;
-  } catch {
-    return undefined;
-  }
+  } catch {}
+  return undefined;
 }
 
-export function isClaudeTranslationInstance(
+export const isClaudeTranslationInstance = (
   instances: Readonly<Record<string, { readonly driver: string }>>,
   instanceId: string,
-) {
-  return (instances[instanceId]?.driver ?? instanceId) === "claudeAgent";
-}
+) => (instances[instanceId]?.driver ?? instanceId) === "claudeAgent";
+
+const NonEmptyString = Schema.String.check(Schema.isNonEmpty());
 
 export const ThreadTranslationConfig = Schema.Struct({
-  endpoint: Schema.String.check(Schema.isNonEmpty()),
-  model: Schema.String.check(Schema.isNonEmpty()),
-  apiKeyEnv: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty())),
+  endpoint: NonEmptyString,
+  model: NonEmptyString,
+  apiKeyEnv: Schema.optionalKey(NonEmptyString),
   maxTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 export type ThreadTranslationConfig = typeof ThreadTranslationConfig.Type;
@@ -116,13 +114,10 @@ export const ThreadTranslationControl = Schema.Struct({
     Schema.Struct({ type: Schema.Literal("retry"), id: Schema.String }),
     Schema.Struct({
       type: Schema.Literal("translateFile"),
-      path: Schema.String.check(Schema.isNonEmpty()),
+      path: NonEmptyString,
       content: Schema.String,
     }),
-    Schema.Struct({
-      type: Schema.Literal("removeFile"),
-      path: Schema.String.check(Schema.isNonEmpty()),
-    }),
+    Schema.Struct({ type: Schema.Literal("removeFile"), path: NonEmptyString }),
   ]),
 });
 export type ThreadTranslationControl = typeof ThreadTranslationControl.Type;

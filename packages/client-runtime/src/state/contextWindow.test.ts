@@ -15,7 +15,6 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { compactBeforeSendTokens } from "./contextWindow.ts";
-import { composerTurnMetrics } from "./composerMetrics.ts";
 import type { ThreadStructure } from "./models.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
@@ -184,49 +183,6 @@ function sendInput(
     now: overrides.now ?? returnedAt,
   };
 }
-
-it("averages native output over the completed turn and clears readings on a provider switch", () => {
-  const { projection, selection } = sendInput();
-  const start = DateTime.makeUnsafe(lastTurnAt);
-  const turn = {
-    ...projection.providerTurns[0]!,
-    status: "completed" as const,
-    startedAt: start,
-    completedAt: DateTime.add(start, { seconds: 5 }),
-    tokenUsage: { usedTokens: 800, maxTokens: 1000, updatedAt: lastTurnAt },
-    turnTokenUsage: {
-      usageScope: "main_agent" as const,
-      usageStatus: "complete" as const,
-      inputTokens: 500,
-      cachedInputTokens: 405,
-      outputTokens: 150,
-      hasSubagents: false,
-    },
-  };
-  const current = { ...projection, providerTurns: [turn] };
-  expect(composerTurnMetrics(current, claude, selection.model)).toMatchObject({
-    context: 80,
-    contextUsedTokens: 800,
-    contextLimitTokens: 1000,
-    activeImageCount: null,
-    activeImageBytes: null,
-    compactionAdvice: null,
-    cache: 81,
-    speed: 30,
-    streamed: false,
-  });
-  expect(composerTurnMetrics(current, codex, "gpt-5.4")).toMatchObject({
-    context: null,
-    contextUsedTokens: null,
-    contextLimitTokens: null,
-    activeImageCount: null,
-    activeImageBytes: null,
-    compactionAdvice: null,
-    cache: null,
-    speed: null,
-    streamed: false,
-  });
-});
 
 describe("compactBeforeSendTokens", () => {
   it.each([

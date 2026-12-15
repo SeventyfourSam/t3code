@@ -2,7 +2,6 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
-  WS_METHODS,
   type EnvironmentId,
   type ThreadId,
   type OrchestrationV2ThreadLinkMetadata,
@@ -37,6 +36,10 @@ import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
 import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
 import type { EnvironmentShellState } from "./shell.ts";
 import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import {
+  createCustomOrchestrationAtoms,
+  createCustomOrchestrationV2Atoms,
+} from "./custom/stateCustom.ts";
 
 export function createOrchestrationEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
@@ -85,26 +88,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
-    threadSessionMetrics: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:thread-session-metrics",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics,
-      staleTimeMs: 5_000,
-      idleTtlMs: 30_000,
-    }),
-    setThreadPendingRollover: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:orchestration:set-thread-pending-rollover",
-      tag: ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover,
-    }),
-    threadContextDetails: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:thread-context-details",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
-      staleTimeMs: 3_000,
-      idleTtlMs: 30_000,
-    }),
-    reanalyzeThreadContextFiles: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:orchestration:reanalyze-thread-context-files",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
-    }),
+    ...createCustomOrchestrationAtoms(runtime),
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
@@ -167,15 +151,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       }),
     }),
     v2: {
-      translation: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-        label: "environment-data:orchestration-v2:translation",
-        tag: WS_METHODS.threadTranslationObserve,
-        idleTtlMs: 0,
-      }),
-      controlTranslation: createEnvironmentRpcCommand(runtime, {
-        label: "environment-data:orchestration-v2:translation-control",
-        tag: WS_METHODS.threadTranslationControl,
-      }),
+      ...createCustomOrchestrationV2Atoms(runtime),
       dispatchCommand: createEnvironmentRpcCommand(runtime, {
         label: "environment-data:orchestration-v2:dispatch-command",
         tag: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,

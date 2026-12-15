@@ -57,6 +57,7 @@ import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/s
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
+import { matchPiBranchUserEntries, verifyPiReadHistoryOnly } from "./custom/piCustom.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -590,20 +591,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
           ? input.initialNativeThreadId
           : undefined;
-      if (
-        input.readHistoryOnly &&
-        (!initialSessionPath ||
-          !(yield* fileSystem
-            .exists(initialSessionPath)
-            .pipe(
-              Effect.mapError((cause) =>
-                protocolError("Could not inspect the Pi transcript.", cause),
-              ),
-            )))
-      ) {
-        return yield* protocolError(
-          "The requested Pi transcript is unavailable in this workspace.",
-        );
+      if (input.readHistoryOnly) {
+        yield* verifyPiReadHistoryOnly(initialSessionPath, fileSystem, protocolError);
       }
       const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
@@ -4687,25 +4676,14 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   Effect.orElseSucceed(() => null),
                 )
               : null;
-            const ancestry = branch && walkPiBranch(branch.entries, branch.leafId, null);
-            const userEntries = ancestry?.reachedStop
-              ? [...ancestry.userEntryIds].reverse()
-              : undefined;
-            const users = Array.isArray(activeMessages)
-              ? activeMessages.filter((m) => recordString(m, "role") === "user")
-              : [];
-            const matched =
-              userEntries &&
-              branch &&
-              userEntries.length === users.length &&
-              users.every((m, i) => {
-                const at = recordNumber(m, "timestamp");
-                return (
-                  at !== undefined &&
-                  Math.abs((branch.entries.get(userEntries[i]!)?.timestamp ?? -Infinity) - at) <
-                    1000
-                );
-              });
+            const userEntries = matchPiBranchUserEntries(
+              branch,
+              branch && walkPiBranch(branch.entries, branch.leafId, null),
+              activeMessages,
+              recordString,
+              recordNumber,
+            );
+            const matched = userEntries !== undefined;
             const nativeCursorByMessage = new Map<string, string>();
             let userIndex = -1;
             let part = 0;

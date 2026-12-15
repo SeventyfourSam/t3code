@@ -1,6 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { CustomTokenUsageFields } from "./custom/orchestrationV2Custom.ts";
+export {
+  ContextCompactionAdvice,
+  ContextMetricThresholds,
+} from "./custom/orchestrationV2Custom.ts";
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
 
@@ -27,30 +32,6 @@ export function isToolLifecycleItemType(value: string): value is ToolLifecycleIt
   return TOOL_LIFECYCLE_ITEM_TYPES.includes(value as ToolLifecycleItemType);
 }
 
-export const ContextCompactionAdvice = Schema.Struct({
-  decision: Schema.Literals(["suggest_compact", "suggest_new_thread"]),
-  reason: TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(240)),
-  updatedAt: Schema.String,
-});
-export type ContextCompactionAdvice = typeof ContextCompactionAdvice.Type;
-
-export const ContextMetricThresholds = Schema.Struct({
-  defaultLimitTokens: PositiveInt,
-  tokenWarn: NonNegativeInt,
-  tokenDanger: NonNegativeInt,
-  imageCountWarn: NonNegativeInt,
-  imageCountDanger: NonNegativeInt,
-  imageBytesWarn: NonNegativeInt,
-  imageBytesDanger: NonNegativeInt,
-  cacheWarn: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  cacheDanger: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  speedWarn: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  speedDanger: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  quotaWarn: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  quotaDanger: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-});
-export type ContextMetricThresholds = typeof ContextMetricThresholds.Type;
-
 export const ThreadTokenUsageSnapshot = Schema.Struct({
   usedTokens: NonNegativeInt,
   totalProcessedTokens: Schema.optional(NonNegativeInt),
@@ -68,11 +49,7 @@ export const ThreadTokenUsageSnapshot = Schema.Struct({
   durationMs: Schema.optional(NonNegativeInt),
   compactsAutomatically: Schema.optional(Schema.Boolean),
   autoCompactThreshold: Schema.optional(PositiveInt),
-  activeImageCount: Schema.optional(NonNegativeInt),
-  activeImageBytes: Schema.optional(NonNegativeInt),
-  effectiveLimitTokens: Schema.optional(PositiveInt),
-  compactionAdvice: Schema.optional(Schema.NullOr(ContextCompactionAdvice)),
-  metricThresholds: Schema.optional(ContextMetricThresholds),
+  ...CustomTokenUsageFields,
   cost: Schema.optional(
     Schema.Struct({
       amount: Schema.Number.check(Schema.isFinite()),

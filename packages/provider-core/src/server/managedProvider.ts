@@ -1,6 +1,5 @@
 import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
-  type ProviderInstanceId,
   type ServerProvider,
   ServerSettingsError,
 } from "@t3tools/contracts";
@@ -28,6 +27,14 @@ import {
   resolveUsageLimitsAfterProbe,
 } from "./usageLimits.ts";
 import type { ManagedServerProvider } from "./snapshot.ts";
+import {
+  ClaimStartupQuota,
+  ReadSubscriptionQuota,
+  resolveManagedUsageLimits,
+  runStartupProbeWithQuota,
+  usageAccountChanged,
+} from "./custom/providerCoreCustom.ts";
+export { ClaimStartupQuota, ReadSubscriptionQuota };
 
 interface ProviderSnapshotState {
   readonly snapshot: ServerProvider;
@@ -48,18 +55,6 @@ function withUsageLimits(
   }
   const { usageLimits: _previous, ...rest } = snapshot;
   return usageLimits ? { ...rest, usageLimits } : rest;
-}
-
-function usageAccountChanged(previous: ServerProvider["auth"], next: ServerProvider["auth"]) {
-  const differs = (a: string | undefined, b: string | undefined) =>
-    a !== undefined && b !== undefined && a !== b;
-  return (
-    next.status === "unauthenticated" ||
-    differs(next.email?.toLowerCase(), previous.email?.toLowerCase()) ||
-    (next.workspaceId !== undefined && next.workspaceId !== previous.workspaceId) ||
-    differs(next.type, previous.type) ||
-    differs(next.endpoint, previous.endpoint)
-  );
 }
 
 // A probe cannot know the latest version, so until enrichment looks it up again, keep the last
@@ -88,18 +83,6 @@ const ENRICHMENT_REFRESH_TIMEOUT = Duration.seconds(25);
 export const DeferringFailedCheck = Context.Reference<boolean>("t3/provider/DeferringFailedCheck", {
   defaultValue: () => false,
 });
-
-export const ClaimStartupQuota = Context.Reference<(instanceId: ProviderInstanceId) => boolean>(
-  "t3/provider/ClaimStartupQuota",
-  { defaultValue: () => () => false },
-);
-
-export const ReadSubscriptionQuota = Context.Reference<boolean>(
-  "t3/provider/ReadSubscriptionQuota",
-  {
-    defaultValue: () => true,
-  },
-);
 
 type UsageLimitsProbeResult =
   | ServerProvider["usageLimits"]
@@ -375,21 +358,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           const nextGeneration = input.enrichSnapshot
             ? state.enrichmentGeneration + 1
             : state.enrichmentGeneration;
-          // Failed reads retain limits only for the same account and original workspace.
-          const previous = state.snapshot.auth;
-          const switchedAccount = usageAccountChanged(previous, probedSnapshot.auth);
-          const usageLimits =
-            switchedAccount || !probedSnapshot.enabled
-              ? probedSnapshot.usageLimits
-              : options?.usage !== true && probedSnapshot.usageLimits === undefined
-                ? state.snapshot.usageLimits
-                : probedSnapshot.usageLimits === undefined &&
-                    state.snapshot.usageLimits !== usageBeforeProbe
-                  ? state.snapshot.usageLimits
-                  : resolveUsageLimitsAfterProbe({
-                      published: state.snapshot.usageLimits,
-                      probed: probedSnapshot.usageLimits,
-                    });
+          const switchedAccount = usageAccountChanged(state.snapshot.auth, probedSnapshot.auth);
+          const usageLimits = resolveManagedUsageLimits({
+            switchedAccount,
+            published: state.snapshot.usageLimits,
+            usageBeforeProbe,
+            probed: probedSnapshot,
+            requestedUsage: options?.usage === true,
+          });
           const workspaceId =
             usageLimits === probedSnapshot.usageLimits
               ? undefined
@@ -766,22 +742,21 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   // Probes spawn provider CLIs; starting them during server startup slows the first client load.
   yield* (host.awaitServerReady ?? Effect.void).pipe(
     Effect.andThen(
-      Effect.gen(function* () {
-        const includeQuota =
-          claimStartupQuota(initialSnapshot.instanceId) && initialSnapshot.enabled;
-        // Read settings under the lock. Drivers that share quota and discovery use the same CLI.
-        yield* refreshSemaphore.withPermits(1)(
-          Ref.get(settingsRef).pipe(
-            Effect.flatMap((settings) =>
-              applySnapshotBase(settings, {
-                forceRefresh: true,
-                usage:
-                  includeQuota && input.supportsUsageRefresh === true && !input.checkUsageLimits,
-              }),
+      runStartupProbeWithQuota({
+        includeQuota: claimStartupQuota(initialSnapshot.instanceId) && initialSnapshot.enabled,
+        ...(input.supportsUsageRefresh === undefined
+          ? {}
+          : { supportsUsageRefresh: input.supportsUsageRefresh }),
+        hasCheckUsageLimits: Boolean(input.checkUsageLimits),
+        runBaseCheck: (usage) =>
+          refreshSemaphore.withPermits(1)(
+            Ref.get(settingsRef).pipe(
+              Effect.flatMap((settings) =>
+                applySnapshotBase(settings, { forceRefresh: true, usage }),
+              ),
             ),
           ),
-        );
-        if (includeQuota && input.checkUsageLimits) yield* refreshUsage();
+        refreshUsage,
       }),
     ),
     Effect.ignoreCause({ log: true }),

@@ -41,9 +41,6 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
-      (provider?.driver !== "antigravity" ||
-        model === undefined ||
-        matchesAntigravityQuota(window.id, model)) &&
       (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model === undefined ||
         window.providerIds === undefined ||

@@ -9,7 +9,7 @@ import {
   formatComposerTokenCount,
   formatQuotaResetTime,
   resolveComposerMetricTone,
-} from "./composerMetrics.ts";
+} from "../composerMetrics.ts";
 
 describe("composerQuotaMetrics", () => {
   it("tracks five-hour and weekly reset timestamps and formats them in local time", () => {

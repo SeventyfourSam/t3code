@@ -2362,12 +2362,18 @@ export function deriveThreadFeedPresentation(
   const compactionItemRunIds = new Set<RunId>();
   const rolloverRunIds = new Set<RunId>();
   for (const entry of feed) {
-    if (entry.type === "message" && entry.message.runId !== null) {
-      if (entry.message.rolloverKind !== undefined) {
-        rolloverRunIds.add(entry.message.runId);
-      } else if (isCompactionCommandMessage(entry.message)) {
-        compactionCommandRunIds.add(entry.message.runId);
-      }
+    if (
+      entry.type === "message" &&
+      entry.message.runId !== null &&
+      entry.message.rolloverKind !== undefined
+    ) {
+      rolloverRunIds.add(entry.message.runId);
+    } else if (
+      entry.type === "message" &&
+      entry.message.runId !== null &&
+      isCompactionCommandMessage(entry.message)
+    ) {
+      compactionCommandRunIds.add(entry.message.runId);
     } else if (
       entry.type === "activity-group" &&
       entry.runId !== null &&

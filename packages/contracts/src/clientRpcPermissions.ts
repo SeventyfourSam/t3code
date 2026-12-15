@@ -16,11 +16,11 @@ import {
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { CUSTOM_CLIENT_GUARDED_RPC_SCOPES } from "./custom/rpcCustom.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
-  [WS_METHODS.threadTranslationControl]: AuthOrchestrationOperateScope,
-  [ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover]: AuthOrchestrationOperateScope,
+  ...CUSTOM_CLIENT_GUARDED_RPC_SCOPES,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -115,9 +115,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverDiagnoseTraffic]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverAcknowledgeTrafficAlerts]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverResetTrafficCircuitBreaker]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

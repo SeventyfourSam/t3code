@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Electron and the detached server share a local authenticated Windows pipe.
+// oxlint-disable effecttsgo/node-builtin-import -- Electron and the detached server share a local authenticated Windows pipe.
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeReadline from "node:readline";
@@ -6,26 +6,17 @@ import * as NodeStream from "node:stream";
 
 export type DaemonAction = "attach" | "probe" | "stop";
 
-function address(secret: string) {
-  return (
-    "\\\\.\\pipe\\t3code-daemon-" +
-    NodeCrypto.createHash("sha256").update(secret).digest("hex").slice(0, 36)
-  );
-}
+const address = (secret: string) =>
+  "\\\\.\\pipe\\t3code-daemon-" +
+  NodeCrypto.createHash("sha256").update(secret).digest("hex").slice(0, 36);
 
-function signature(secret: string, role: string, nonce: string, challenge: string) {
-  return NodeCrypto.createHmac("sha256", secret)
-    .update([role, nonce, challenge].join("/"))
-    .digest("hex");
-}
+const signature = (secret: string, role: string, nonce: string, challenge: string) =>
+  NodeCrypto.createHmac("sha256", secret).update(`${role}/${nonce}/${challenge}`).digest("hex");
 
-function matches(expected: string, received: string | undefined) {
-  return (
-    received !== undefined &&
-    /^[a-f0-9]{64}$/.test(received) &&
-    NodeCrypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected))
-  );
-}
+const matches = (expected: string, received: string | undefined) =>
+  received !== undefined &&
+  /^[a-f0-9]{64}$/.test(received) &&
+  NodeCrypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
 
 function session(socket: NodeNet.Socket) {
   socket.setTimeout(8_000, () => socket.destroy());
@@ -46,12 +37,12 @@ export async function connectDaemon(secret: string, action: DaemonAction) {
   try {
     const { lines, next } = session(socket);
     const nonce = NodeCrypto.randomBytes(24).toString("hex");
-    socket.write(nonce + "\n");
+    socket.write(`${nonce}\n`);
     const [challenge, proof] = (await next()).split(" ");
     if (!challenge || !matches(signature(secret, "daemon", nonce, challenge), proof)) {
       throw new Error("Daemon identity verification failed.");
     }
-    socket.write(action + " " + signature(secret, action, nonce, challenge) + "\n");
+    socket.write(`${action} ${signature(secret, action, nonce, challenge)}\n`);
     const [pid, port] = (await next()).split(" ").map(Number);
     if (!pid || !port) throw new Error("Invalid daemon endpoint.");
     socket.setTimeout(0);
@@ -68,17 +59,14 @@ export function startDaemonChannel(secret: string, port: number) {
   const events = new EventTarget();
   let client: NodeNet.Socket | undefined;
   let ready = false;
-  const write = (fd: number, payload: Uint8Array) => {
-    client?.write(fd + " " + Buffer.from(payload).toString("base64") + "\n");
-  };
+  const write = (fd: number, payload: Uint8Array) =>
+    client?.write(`${fd} ${Buffer.from(payload).toString("base64")}\n`);
   const readyMessage = Buffer.from('{"version":1,"type":"serverReady"}\n');
-  function requestShutdown() {
-    const stop = () => {
-      process.emit("SIGTERM");
-    };
+  const requestShutdown = () => {
+    const stop = () => process.emit("SIGTERM");
     if (client && !client.destroyed) client.write("stop\n", stop);
     else stop();
-  }
+  };
   const sockets = new Set<NodeNet.Socket>();
   const server = NodeNet.createServer((socket) => {
     sockets.add(socket);
@@ -94,15 +82,16 @@ export function startDaemonChannel(secret: string, port: number) {
       const nonce = await next();
       if (!/^[a-f0-9]{48}$/.test(nonce)) return;
       const challenge = NodeCrypto.randomBytes(24).toString("hex");
-      socket.write(challenge + " " + signature(secret, "daemon", nonce, challenge) + "\n");
+      socket.write(`${challenge} ${signature(secret, "daemon", nonce, challenge)}\n`);
       const [action, proof] = (await next()).split(" ");
       if (
         !action ||
         !["attach", "probe", "stop"].includes(action) ||
         !matches(signature(secret, action, nonce, challenge), proof)
-      )
+      ) {
         return;
-      socket.write(process.pid + " " + port + "\n");
+      }
+      socket.write(`${process.pid} ${port}\n`);
       if (action === "stop") {
         socket.end(requestShutdown);
         return;

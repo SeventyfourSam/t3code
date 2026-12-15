@@ -420,29 +420,30 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
   maxResends?: number,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const mayWaitForTranslation =
+  if (
     command.manualComposer &&
     (command.modelSelection === undefined ||
       isClaudeTranslationInstance(
         (yield* getInitialServerConfig()).settings.providerInstances,
         command.modelSelection.instanceId,
-      ));
-  const attempt = mayWaitForTranslation
-    ? dispatch(command)
-    : dispatch(command).pipe(
-        Effect.timeoutOrElse({
-          duration: MESSAGE_DISPATCH_TIMEOUT,
-          orElse: () =>
-            Effect.fail(
-              new EnvironmentRpcUnavailableError({
-                environmentId: supervisor.target.environmentId,
-                ...translatableMessage(
-                  msg`${{ host: supervisor.target.label }} did not confirm the message within 60 seconds.`,
-                ),
-              }),
+      ))
+  ) {
+    return yield* resend ? resendAfterSocketLoss(dispatch(command), maxResends) : dispatch(command);
+  }
+  const attempt = dispatch(command).pipe(
+    Effect.timeoutOrElse({
+      duration: MESSAGE_DISPATCH_TIMEOUT,
+      orElse: () =>
+        Effect.fail(
+          new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            ...translatableMessage(
+              msg`${{ host: supervisor.target.label }} did not confirm the message within 60 seconds.`,
             ),
-        }),
-      );
+          }),
+        ),
+    }),
+  );
   return yield* resend ? resendAfterSocketLoss(attempt, maxResends) : attempt;
 });
 

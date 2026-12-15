@@ -1,4 +1,3 @@
-import { loadCursorSdk } from "./sdk.ts";
 import {
   ProviderDriverKind,
   ProviderSetupError,
@@ -21,10 +20,8 @@ import { makeCursorAdapter, type CursorAdapterDriverEnv } from "./adapter.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { buildInitialCursorProviderSnapshot, checkCursorProviderStatus } from "./status.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
-import {
-  makeManagedServerProvider,
-  ReadSubscriptionQuota,
-} from "@t3tools/provider-core/server/managedProvider";
+import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import { makeCursorDeleteNativeHistory, withOptionalCursorQuota } from "./custom/cursorCustom.ts";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -245,15 +242,11 @@ export const CursorDriver: ProviderDriver<
                 snapshot.auth.status === "authenticated"
               ),
             (snapshot) =>
-              ReadSubscriptionQuota.pipe(
-                Effect.flatMap((quota) =>
-                  quota
-                    ? readCursorUsageLimits(effectiveConfig, {
-                        ...processEnv,
-                        CURSOR_API_KEY: apiKey,
-                      }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits })))
-                    : Effect.succeed(snapshot),
-                ),
+              withOptionalCursorQuota(snapshot, () =>
+                readCursorUsageLimits(effectiveConfig, {
+                  ...processEnv,
+                  CURSOR_API_KEY: apiKey,
+                }),
               ),
           ),
         ),
@@ -361,31 +354,11 @@ export const CursorDriver: ProviderDriver<
               ),
             ]).pipe(Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills }))),
       orchestrationAdapter,
-      deleteNativeHistory: Effect.fn("CursorDriver.deleteNativeHistory")(
-        function* ({ cwd, nativeId }) {
-          const apiKey = yield* auth.readApiKey;
-          yield* Effect.tryPromise({
-            try: () =>
-              loadCursorSdk().Agent.delete(nativeId, { cwd, ...(apiKey ? { apiKey } : {}) }),
-            catch: (cause) =>
-              new ProviderDriverError({
-                driver: DRIVER_KIND,
-                instanceId,
-                detail: "Could not delete Cursor agent history.",
-                cause,
-              }),
-          });
-        },
-        Effect.mapError(
-          (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER_KIND,
-              instanceId,
-              detail: "Could not delete Cursor agent history.",
-              cause,
-            }),
-        ),
-      ),
+      deleteNativeHistory: makeCursorDeleteNativeHistory({
+        driver: DRIVER_KIND,
+        instanceId,
+        readApiKey: auth.readApiKey,
+      }),
       textGeneration,
     } satisfies ProviderInstance;
   }),

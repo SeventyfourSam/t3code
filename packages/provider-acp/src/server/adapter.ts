@@ -164,6 +164,11 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
+  acpSnapshotHistoryFields,
+  makeDeleteAcpStoredSession,
+  makeRefreshAcpLiveTokenUsage,
+} from "./custom/adapterCustom.ts";
+import {
   hasWavHeader,
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
@@ -2879,31 +2884,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
     ...(flavor.historyFilesFor ? { historyFilesFor: flavor.historyFilesFor } : {}),
-    deleteStoredSession: Effect.fn("AcpAdapter.deleteStoredSession")(
-      function* (cwd, nativeId) {
-        const runtime = yield* flavor.makeRuntime({
-          cwd,
-          mcpServers: [],
-          clientCapabilities: {},
-          clientInfo: { name: "t3-code", version: "0.0.0" },
-          runtimePolicy: { cwd, runtimeMode: "approval-required", interactionMode: "default" },
-          protocolLogging: { logIncoming: false, logOutgoing: false, logger: () => Effect.void },
-          onTermination: () => Effect.void,
-        });
-        yield* runtime.deleteSession(nativeId);
-      },
-      Effect.provideService(SecureRandom.SecureRandom, random),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
-      Effect.scoped,
-      Effect.mapError(
-        (cause) =>
-          new ProviderAdapter.ProviderAdapterProtocolError({
-            driver,
-            detail: "The ACP agent could not delete its saved session",
-            cause,
-          }),
-      ),
-    ),
+    deleteStoredSession: makeDeleteAcpStoredSession({
+      flavor,
+      driver,
+      random,
+      childProcessSpawner,
+    }),
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),
@@ -11394,43 +11380,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
-        refreshLiveTokenUsage = Effect.fnUntraced(function* (
-          context: ActiveAcpTurn,
-          options?: { readonly emit?: boolean },
-        ) {
-          if (flavor.readLiveTokenUsage === undefined) return;
-          const updatedAt = DateTime.formatIso(yield* DateTime.now);
-          const next = yield* flavor
-            .readLiveTokenUsage({
-              sessionId: context.nativeThreadId,
-              contextUsage: context.contextUsage,
-              minTimestampMs: context.startedAt.epochMilliseconds - 2_000,
-              updatedAt,
-            })
-            .pipe(Effect.orElseSucceed(() => undefined));
-          if (next === undefined) return;
-          const previous = context.tokenUsage;
-          if (
-            previous !== undefined &&
-            previous.usedTokens === next.usedTokens &&
-            previous.maxTokens === next.maxTokens &&
-            previous.inputTokens === next.inputTokens &&
-            previous.cachedInputTokens === next.cachedInputTokens &&
-            previous.outputTokens === next.outputTokens &&
-            previous.reasoningOutputTokens === next.reasoningOutputTokens &&
-            previous.outputTokensPerSecond === next.outputTokensPerSecond
-          ) {
-            return;
-          }
-          context.tokenUsage = next;
-          if (options?.emit !== false && !context.finalized) {
-            yield* emitProviderEvent({
-              type: "provider_turn.updated",
-              driver,
-              threadId: context.input.threadId,
-              providerTurn: providerTurnPayload(context, "running", null),
-            });
-          }
+        refreshLiveTokenUsage = makeRefreshAcpLiveTokenUsage({
+          driver,
+          readLiveTokenUsage: flavor.readLiveTokenUsage,
+          providerTurnPayload,
+          emitProviderTurnUpdated: (threadId, providerTurn) =>
+            emitProviderEvent({ type: "provider_turn.updated", driver, threadId, providerTurn }),
         });
 
         const finalizeTurn = Effect.fnUntraced(function* (
@@ -12641,20 +12596,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       error.success._tag === "AcpRequestError" &&
                       error.success.code === -32800);
                   const failure = Cause.squash(cause);
-                  // An agent that answered with an error may still finish tools it started,
-                  // never pending ones; any other failure means its process or pipe is gone.
-                  const agentAnswered =
-                    Result.isSuccess(error) && error.success._tag === "AcpRequestError";
-                  // A resumed prompt stands in for an outcome failure, which always restarts;
-                  // a dead or closed transport also needs a fresh runtime on the next turn.
+                  // A resumed prompt stands in for an outcome failure, which always restarts.
                   if (
                     !interrupted &&
-                    (!agentAnswered ||
+                    (!(Result.isSuccess(error) && error.success._tag === "AcpRequestError") ||
                       context.outcomeResumed ||
                       flavor.restartRuntimeAfterPromptError?.(failure) === true)
                   ) {
                     yield* requireRuntimeRestart;
                   }
+                  // An agent that answered with an error may still finish tools it started,
+                  // never pending ones; any other failure means its process or pipe is gone.
+                  const agentAnswered =
+                    Result.isSuccess(error) && error.success._tag === "AcpRequestError";
                   if (!interrupted) {
                     yield* terminalizeOpenForegroundTools(context, "failed", {
                       unstartedOnly: agentAnswered,
@@ -14425,7 +14379,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       : [message];
                   });
                   const now = yield* DateTime.now;
-                  const transcriptPath = flavor.historyFilesFor?.(sessionId)?.transcript;
                   return {
                     providerThread: {
                       ...snapshotInput.providerThread,
@@ -14435,16 +14388,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     },
                     // Imports read only the transcript; turns reach orchestration as events.
                     messages,
-                    ...(transcriptPath ? { transcriptPath } : {}),
-                    ...(input.readHistoryOnly &&
-                    transcriptPath &&
-                    messages.length &&
-                    messages.every((m) => state.loadedNativeIds.has(m.id))
-                      ? {
-                          retainedHistoryIds: messages.map((m) => state.loadedNativeIds.get(m.id)!),
-                          nativeCursorByMessage: state.loadedNativeIds,
-                        }
-                      : {}),
+                    ...acpSnapshotHistoryFields(
+                      input.readHistoryOnly,
+                      flavor.historyFilesFor?.(sessionId)?.transcript,
+                      messages,
+                      state.loadedNativeIds,
+                    ),
                     reasoningMessageIds: [...state.reasoningIds],
                     runtimeRequests: [],
                     providerPayload: { protocol: ACP_PROTOCOL, sessionId },

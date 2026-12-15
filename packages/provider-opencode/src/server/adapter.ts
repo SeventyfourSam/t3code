@@ -13,6 +13,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { getModelSelectionStringOptionValue, trimMessageText } from "@t3tools/shared/model";
 import { causeErrorTag } from "@t3tools/shared/observability";
+import { deleteOpenCodeV1NativeHistory } from "./custom/opencodeCustom.ts";
 import {
   type AgentFeedbackMode,
   defaultInstanceIdForDriver,
@@ -5306,24 +5307,14 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               ),
           ),
           deleteNativeHistory: (nativeId) =>
-            sdkCall("session.delete", { sessionID: nativeId }, () =>
-              client.session.delete({ sessionID: nativeId }),
-            ).pipe(
-              Effect.flatMap((response) =>
-                response.response.status === 404 || response.data === true
-                  ? Effect.void
-                  : Effect.fail("OpenCode did not confirm deletion"),
-              ),
-              Effect.catchIf(isOpenCodeNotFound, () => Effect.void),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: OPENCODE_PROVIDER,
-                    detail: "Could not delete native session history",
-                    cause,
-                  }),
-              ),
-            ),
+            deleteOpenCodeV1NativeHistory({
+              driver: OPENCODE_PROVIDER,
+              runDelete: () =>
+                sdkCall("session.delete", { sessionID: nativeId }, () =>
+                  client.session.delete({ sessionID: nativeId }),
+                ),
+              isNotFound: isOpenCodeNotFound,
+            }),
           readThreadSnapshot: (snapshotInput) =>
             readSnapshot(snapshotInput.providerThread).pipe(
               Effect.mapError(

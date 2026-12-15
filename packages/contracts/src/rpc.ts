@@ -6,12 +6,7 @@ import {
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
-import {
-  ThreadTranslationControl,
-  ThreadTranslationError,
-  ThreadTranslationObserveInput,
-  ThreadTranslationState,
-} from "./threadTranslation.ts";
+import { CUSTOM_WS_METHODS, CustomWsRpcGroup } from "./custom/rpcCustom.ts";
 import {
   AgentMcpServers,
   AgentToolsList,
@@ -313,9 +308,6 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetWorkflowScriptError,
   OrchestrationV2GetNativeChildWorkError,
-  OrchestrationV2GetThreadContextDetailsError,
-  OrchestrationV2GetThreadSessionMetricsError,
-  OrchestrationV2SetThreadPendingRolloverError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
   OrchestrationV2DispatchCommandError,
@@ -452,17 +444,6 @@ import {
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
-  TrafficAcknowledgeAlertsInput,
-  TrafficAcknowledgeAlertsResult,
-  TrafficAlertRecord,
-  TrafficDiagnoseInput,
-  TrafficOperationError,
-  TrafficResetCircuitBreakerInput,
-  TrafficResetCircuitBreakerResult,
-  TrafficSnapshot,
-  TrafficSnapshotInput,
-} from "./traffic.ts";
-import {
   StorageCleanupReport,
   DatabaseReclaimError,
   DatabaseStorageStatus,
@@ -540,8 +521,7 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
-  threadTranslationObserve: "threadTranslation.observe",
-  threadTranslationControl: "threadTranslation.control",
+  ...CUSTOM_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -705,10 +685,6 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
-  serverGetTrafficSnapshot: "server.getTrafficSnapshot",
-  serverDiagnoseTraffic: "server.diagnoseTraffic",
-  serverAcknowledgeTrafficAlerts: "server.acknowledgeTrafficAlerts",
-  serverResetTrafficCircuitBreaker: "server.resetTrafficCircuitBreaker",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -1353,33 +1329,6 @@ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates
   success: UsagePricing,
   error: EnvironmentAuthorizationError,
 });
-
-const WsServerGetTrafficSnapshotRpc = Rpc.make(WS_METHODS.serverGetTrafficSnapshot, {
-  payload: TrafficSnapshotInput,
-  success: TrafficSnapshot,
-  error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
-});
-
-const WsServerDiagnoseTrafficRpc = Rpc.make(WS_METHODS.serverDiagnoseTraffic, {
-  payload: TrafficDiagnoseInput,
-  success: TrafficAlertRecord,
-  error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
-});
-
-const WsServerAcknowledgeTrafficAlertsRpc = Rpc.make(WS_METHODS.serverAcknowledgeTrafficAlerts, {
-  payload: TrafficAcknowledgeAlertsInput,
-  success: TrafficAcknowledgeAlertsResult,
-  error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
-});
-
-const WsServerResetTrafficCircuitBreakerRpc = Rpc.make(
-  WS_METHODS.serverResetTrafficCircuitBreaker,
-  {
-    payload: TrafficResetCircuitBreakerInput,
-    success: TrafficResetCircuitBreakerResult,
-    error: Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]),
-  },
-);
 
 const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
   payload: ServerSignalProcessInput,
@@ -2500,42 +2449,6 @@ const WsOrchestrationV2GetNativeChildWorkRpc = Rpc.make(
   },
 );
 
-const WsOrchestrationV2GetThreadSessionMetricsRpc = Rpc.make(
-  ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics,
-  {
-    payload: OrchestrationV2RpcSchemas.getThreadSessionMetrics.input,
-    success: OrchestrationV2RpcSchemas.getThreadSessionMetrics.output,
-    error: Schema.Union([
-      OrchestrationV2GetThreadSessionMetricsError,
-      EnvironmentAuthorizationError,
-    ]),
-  },
-);
-
-const WsOrchestrationV2SetThreadPendingRolloverRpc = Rpc.make(
-  ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover,
-  {
-    payload: OrchestrationV2RpcSchemas.setThreadPendingRollover.input,
-    success: OrchestrationV2RpcSchemas.setThreadPendingRollover.output,
-    error: Schema.Union([
-      OrchestrationV2SetThreadPendingRolloverError,
-      EnvironmentAuthorizationError,
-    ]),
-  },
-);
-
-const WsOrchestrationV2GetThreadContextDetailsRpc = Rpc.make(
-  ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
-  {
-    payload: OrchestrationV2RpcSchemas.getThreadContextDetails.input,
-    success: OrchestrationV2RpcSchemas.getThreadContextDetails.output,
-    error: Schema.Union([
-      OrchestrationV2GetThreadContextDetailsError,
-      EnvironmentAuthorizationError,
-    ]),
-  },
-);
-
 const WsOrchestrationV2GetTurnItemRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getTurnItem, {
   payload: OrchestrationV2RpcSchemas.getTurnItem.input,
   success: OrchestrationV2RpcSchemas.getTurnItem.output,
@@ -2546,19 +2459,6 @@ const WsOrchestrationV2LaunchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.la
   payload: OrchestrationV2RpcSchemas.launchThread.input,
   success: OrchestrationV2RpcSchemas.launchThread.output,
   error: Schema.Union([OrchestrationV2ThreadLaunchError, EnvironmentAuthorizationError]),
-});
-
-const WsThreadTranslationObserveRpc = Rpc.make(WS_METHODS.threadTranslationObserve, {
-  payload: ThreadTranslationObserveInput,
-  success: ThreadTranslationState,
-  error: Schema.Union([ThreadTranslationError, EnvironmentAuthorizationError]),
-  stream: true,
-});
-
-const WsThreadTranslationControlRpc = Rpc.make(WS_METHODS.threadTranslationControl, {
-  payload: ThreadTranslationControl,
-  success: Schema.Void,
-  error: Schema.Union([ThreadTranslationError, EnvironmentAuthorizationError]),
 });
 
 export const WsOrchestrationV2SubscribeShellRpc = Rpc.make(
@@ -2897,10 +2797,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
-  WsServerGetTrafficSnapshotRpc,
-  WsServerDiagnoseTrafficRpc,
-  WsServerAcknowledgeTrafficAlertsRpc,
-  WsServerResetTrafficCircuitBreakerRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
@@ -3068,9 +2964,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
-  WsOrchestrationV2GetThreadSessionMetricsRpc,
-  WsOrchestrationV2SetThreadPendingRolloverRpc,
-  WsOrchestrationV2GetThreadContextDetailsRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,
@@ -3087,10 +2980,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
   WsOrchestrationV2LaunchThreadRpc,
-  WsThreadTranslationObserveRpc,
-  WsThreadTranslationControlRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+)
+  .merge(CustomWsRpcGroup)
+  .middleware(RpcScopeAuthorization);

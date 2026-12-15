@@ -108,17 +108,12 @@ export function t3AcpPromptWithInstructions(input: {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/")) return input.prompt;
   const hasBrowserTools = input.state.hasBrowserTools !== false;
-  const previousHasBrowserTools =
-    input.previousState === undefined ? undefined : input.previousState.hasBrowserTools !== false;
-  const hasNativeHttpMcp = input.state.hasNativeHttpMcp === true;
-  const previousHasNativeHttpMcp =
-    input.previousState === undefined ? undefined : input.previousState.hasNativeHttpMcp === true;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    previousHasBrowserTools === hasBrowserTools &&
-    previousHasNativeHttpMcp === hasNativeHttpMcp &&
+    (input.previousState.hasBrowserTools !== false) === hasBrowserTools &&
+    Boolean(input.previousState.hasNativeHttpMcp) === Boolean(input.state.hasNativeHttpMcp) &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return input.prompt;
@@ -135,7 +130,7 @@ export function t3AcpPromptWithInstructions(input: {
           ...(input.state.toolExposure === "deferred-proxy"
             ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),
-          ...(hasNativeHttpMcp ? [] : [T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]),
+          ...(input.state.hasNativeHttpMcp ? [] : [T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS]),
         ]
       : []),
   ];

@@ -20,7 +20,6 @@ export type ThreadDetailsLimits =
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
   | { readonly kind: "pool"; readonly windows: readonly LimitPoolWindow[] };
 
-// collectLimitAccounts keys its input by environment; the card reads one, so any id serves.
 const CARD_ENVIRONMENT = EnvironmentId.make("thread-details");
 
 export function resolveThreadDetailsLimits(
@@ -33,15 +32,12 @@ export function resolveThreadDetailsLimits(
   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   if (!provider) return null;
   const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
-  // Only this instance's data: the report keeps one instance per login, and any other entry may be
-  // a different login or workspace, so fall back to the instance's own snapshot.
   const own =
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
     provider.usageLimits;
   if (!own) return null;
   const hubs = instanceHubs(provider, sources);
   if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
-  // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
 }
 
@@ -73,15 +69,11 @@ function hubPool(
   now: number,
 ): ThreadDetailsLimits | null {
   const routes = hubRoutes(sources, driver, model);
-  const routed = sources.map((source) => ({
-    ...source,
-    accounts: source.accounts.filter(routes),
-  }));
+  const routed = sources.map((source) => ({ ...source, accounts: source.accounts.filter(routes) }));
   const readable = routed
     .flatMap((source) => source.accounts)
     .filter((account) => limitsNotice(account.usageLimits) === null);
   if (readable.length === 0) return null;
-  // A signed-in login joins the pool only as a fresher reading of an account the hub routes to.
   const signedIn = providers.filter((provider) =>
     readable.some(
       (account) =>

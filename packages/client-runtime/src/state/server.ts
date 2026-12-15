@@ -64,6 +64,7 @@ import {
   createRuntimeCommand,
 } from "./runtime.ts";
 import type { ConnectionTarget } from "../connection/model.ts";
+import { createCustomServerAtoms } from "./custom/stateCustom.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -2682,26 +2683,6 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
-    trafficSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:traffic-snapshot",
-      tag: WS_METHODS.serverGetTrafficSnapshot,
-      staleTimeMs: 5_000,
-    }),
-    diagnoseTraffic: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:diagnose-traffic",
-      tag: WS_METHODS.serverDiagnoseTraffic,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId }) => environmentId,
-      },
-    }),
-    acknowledgeTrafficAlerts: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:acknowledge-traffic-alerts",
-      tag: WS_METHODS.serverAcknowledgeTrafficAlerts,
-    }),
-    resetTrafficCircuitBreaker: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:reset-traffic-circuit-breaker",
-      tag: WS_METHODS.serverResetTrafficCircuitBreaker,
-    }),
+    ...createCustomServerAtoms(runtime),
   };
 }

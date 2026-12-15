@@ -25,9 +25,7 @@ export type TrafficAlertKind = typeof TrafficAlertKind.Type;
 export const TrafficAlertSeverity = Schema.Literals(["info", "warn", "critical"]);
 export type TrafficAlertSeverity = typeof TrafficAlertSeverity.Type;
 
-export const TrafficSnapshotInput = Schema.Struct({
-  windowHours: Schema.optional(Schema.Finite),
-});
+export const TrafficSnapshotInput = Schema.Struct({ windowHours: Schema.optional(Schema.Finite) });
 export type TrafficSnapshotInput = typeof TrafficSnapshotInput.Type;
 
 export const TrafficCollectorStatus = Schema.Struct({
@@ -81,14 +79,18 @@ export const TrafficTimelineBucket = Schema.Struct({
 });
 export type TrafficTimelineBucket = typeof TrafficTimelineBucket.Type;
 
-export const TrafficDomainRow = Schema.Struct({
-  host: Schema.String,
+const TrafficRowCommon = {
   proxy: Schema.String,
   metered: Schema.Boolean,
   uploadBytes: Schema.Number,
   downloadBytes: Schema.Number,
   totalBytes: Schema.Number,
   connections: Schema.Number,
+};
+
+export const TrafficDomainRow = Schema.Struct({
+  host: Schema.String,
+  ...TrafficRowCommon,
   processes: Schema.Array(Schema.String),
 });
 export type TrafficDomainRow = typeof TrafficDomainRow.Type;
@@ -96,12 +98,7 @@ export type TrafficDomainRow = typeof TrafficDomainRow.Type;
 export const TrafficProcessRow = Schema.Struct({
   process: Schema.String,
   isT3: Schema.Boolean,
-  proxy: Schema.String,
-  metered: Schema.Boolean,
-  uploadBytes: Schema.Number,
-  downloadBytes: Schema.Number,
-  totalBytes: Schema.Number,
-  connections: Schema.Number,
+  ...TrafficRowCommon,
 });
 export type TrafficProcessRow = typeof TrafficProcessRow.Type;
 
@@ -158,9 +155,7 @@ export const TrafficSnapshot = Schema.Struct({
 });
 export type TrafficSnapshot = typeof TrafficSnapshot.Type;
 
-export const TrafficDiagnoseInput = Schema.Struct({
-  windowHours: Schema.optional(Schema.Finite),
-});
+export const TrafficDiagnoseInput = TrafficSnapshotInput;
 export type TrafficDiagnoseInput = typeof TrafficDiagnoseInput.Type;
 
 export const TrafficAcknowledgeAlertsInput = Schema.Struct({
@@ -168,9 +163,7 @@ export const TrafficAcknowledgeAlertsInput = Schema.Struct({
 });
 export type TrafficAcknowledgeAlertsInput = typeof TrafficAcknowledgeAlertsInput.Type;
 
-export const TrafficAcknowledgeAlertsResult = Schema.Struct({
-  acknowledgedCount: Schema.Number,
-});
+export const TrafficAcknowledgeAlertsResult = Schema.Struct({ acknowledgedCount: Schema.Number });
 export type TrafficAcknowledgeAlertsResult = typeof TrafficAcknowledgeAlertsResult.Type;
 
 export const TrafficResetCircuitBreakerInput = Schema.Struct({
@@ -178,14 +171,10 @@ export const TrafficResetCircuitBreakerInput = Schema.Struct({
 });
 export type TrafficResetCircuitBreakerInput = typeof TrafficResetCircuitBreakerInput.Type;
 
-export const TrafficResetCircuitBreakerResult = Schema.Struct({
-  resetCount: Schema.Number,
-});
+export const TrafficResetCircuitBreakerResult = Schema.Struct({ resetCount: Schema.Number });
 export type TrafficResetCircuitBreakerResult = typeof TrafficResetCircuitBreakerResult.Type;
 
 export class TrafficOperationError extends Schema.TaggedError<TrafficOperationError>()(
   "TrafficOperationError",
-  {
-    message: Schema.String,
-  },
+  { message: Schema.String },
 ) {}
