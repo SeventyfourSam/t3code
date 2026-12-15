@@ -617,38 +617,6 @@ export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 // Takes the row's props rather than a render function: a closure from the
 // sidebar body is new on every sidebar render, which rebuilt the bag and
 // re-rendered every memoized row with it.
-export function DraggableThreadRow(
-  props: Omit<SidebarThreadRowProps, "drag" | "sortable" | "dropVerb" | "dragOverPinned"> & {
-    dragId: string;
-    dragDisabled: boolean;
-  },
-) {
-  const { dragId, dragDisabled, ...rowProps } = props;
-  const canOperateThread = useEnvironmentScope(
-    rowProps.thread.environmentId,
-    AuthOrchestrationOperateScope,
-  );
-  const { listeners, setNodeRef } = useDraggable({
-    id: dragId,
-    disabled: dragDisabled || !canOperateThread,
-  });
-  const drag = { listeners, setNodeRef };
-  // The sidebar arranges rows from quiet shells, which hold still while a
-  // thread streams; reading the live shell here re-renders only this row.
-  const liveThread = useThreadShell(
-    scopeThreadRef(rowProps.thread.environmentId, rowProps.thread.id),
-  );
-  // A runtime on the arranged copy but not the run-less live shell is the list's launch overlay.
-  const thread =
-    liveThread === null
-      ? rowProps.thread
-      : rowProps.thread.runtime !== null
-        ? asLaunchingThread(liveThread)
-        : liveThread;
-  // Keyed by variant so a card/slim switch remounts the row.
-  return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} drag={drag} />;
-}
-
 export function SortableThreadRow(
   props: Omit<SidebarThreadRowProps, "sortable"> & {
     sortableId: string;
@@ -920,10 +888,9 @@ type SidebarThreadRowProps = {
   pinningSupported: boolean;
   multiplePullRequestsSupported: boolean;
   isPinned: boolean;
-  drag?: Pick<ReturnType<typeof useDraggable>, "listeners" | "setNodeRef"> | undefined;
   sortable?: SortableThreadRowBag | undefined;
-  dropVerb?: SidebarDropVerb | null | undefined;
-  dragOverPinned?: boolean | undefined;
+  dropVerb: SidebarDropVerb | null;
+  dragOverPinned: boolean;
   sweepAction: SidebarSweepAction | null;
   snoozeWakeLabelText: string | null;
   wokeAt: string | null;
@@ -1002,7 +969,6 @@ function ThreadRenameInput(props: {
       autoFocus
       value={props.title}
       dir="auto"
-      spellCheck={false}
       aria-label={gt`Thread title`}
       onChange={(event) => props.onTitleChange(event.target.value)}
       onFocus={(event) => event.currentTarget.select()}
@@ -1346,33 +1312,26 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
   const sortable = props.sortable;
-  const drag = props.drag;
-  const sortableRootProps = drag
+  const sortableRootProps = sortable
     ? {
-        ref: drag.setNodeRef,
-        style: undefined,
-        ...drag.listeners,
+        ref: sortable.setNodeRef,
+        style: {
+          transform: props.followsGroupDrag
+            ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
+            : CSS.Translate.toString(sortable.transform),
+          transition: props.followsGroupDrag ? "none" : sortable.transition,
+          // A zero-height boundary also makes dnd-kit scale the source to
+          // zero. Only projected peers use scaleY as a visibility sentinel.
+          visibility:
+            !sortable.isDragging && !props.followsGroupDrag && sortable.transform?.scaleY === 0
+              ? ("hidden" as const)
+              : undefined,
+        },
+        ...sortable.listeners,
       }
-    : sortable
-      ? {
-          ref: sortable.setNodeRef,
-          style: {
-            transform: props.followsGroupDrag
-              ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
-              : CSS.Translate.toString(sortable.transform),
-            transition: props.followsGroupDrag ? "none" : sortable.transition,
-            // A zero-height boundary also makes dnd-kit scale the source to
-            // zero. Only projected peers use scaleY as a visibility sentinel.
-            visibility:
-              !sortable.isDragging && !props.followsGroupDrag && sortable.transform?.scaleY === 0
-                ? ("hidden" as const)
-                : undefined,
-          },
-          ...sortable.listeners,
-        }
-      : { style: undefined };
+    : { style: undefined };
   const destinationVerb = sortable?.isDragging
-    ? (props.dropVerb ?? null)
+    ? props.dropVerb
     : props.sweepAction === "unsnooze"
       ? "wake"
       : props.sweepAction;
@@ -1970,7 +1929,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                outline ? "ps-3" : inFolder && "ps-16",
+                outline ? "ps-3" : inFolder && "ps-9",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}

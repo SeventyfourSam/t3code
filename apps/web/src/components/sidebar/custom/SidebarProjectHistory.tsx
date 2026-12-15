@@ -3,7 +3,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { part, plural, useGT } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 
-import { useOlderSettledShelf } from "../../state/olderSettledShelf";
+import { useOlderSettledShelf } from "../../../state/olderSettledShelf";
 
 export const SIDEBAR_PROJECT_PAGE_SIZE = 25;
 
