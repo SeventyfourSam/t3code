@@ -6,9 +6,13 @@ import type {
   UserInputAttachments,
 } from "@t3tools/contracts";
 import { Image } from "expo-image";
+import { useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { getQuestionAnswerText } from "@t3tools/client-runtime/work-log/user-input";
+import {
+  getQuestionAnswerHistory,
+  type userInputRequestQuestions,
+} from "@t3tools/client-runtime/work-log/user-input";
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
@@ -48,34 +52,22 @@ export function QuestionAnswerHistory(props: {
   threadId?: ThreadId;
   itemId?: TurnItemId;
   answer: UserInputAttachmentAnswerPayload;
+  questions?: ReturnType<typeof userInputRequestQuestions>;
 }) {
+  const messages = useMessages();
   const translated = useTranslatedQuestionAnswer(
     props.threadId ? { environmentId: props.environmentId, threadId: props.threadId } : null,
     props.itemId,
     props.answer,
   );
-  const shown = translated.answer;
+  const { entries } = getQuestionAnswerHistory(translated.answer, props.questions, messages);
   return (
-    <View className="gap-2">
-      {[
-        ...new Set([
-          ...Object.keys(shown.questionTextById ?? {}),
-          ...Object.keys(shown.answers),
-          ...Object.keys(shown.attachmentsByQuestionId),
-        ]),
-      ].map((questionId) => (
-        <View key={questionId} className="gap-1">
-          {shown.questionTextById?.[questionId] ? (
-            <Text className="text-sm text-foreground-muted">
-              {shown.questionTextById[questionId]}
-            </Text>
-          ) : null}
-          {getQuestionAnswerText(shown.answers[questionId]) ? (
-            <Text className="ml-3 text-sm text-foreground-muted">
-              {getQuestionAnswerText(shown.answers[questionId])}
-            </Text>
-          ) : null}
-          {(shown.attachmentsByQuestionId[questionId] ?? []).map((attachment) => (
+    <View className="ms-8 gap-2 pt-1.5">
+      {entries.map(({ id, question, text, attachments }) => (
+        <View key={id} className="gap-1">
+          {question ? <Text className="text-sm text-foreground-muted">{question}</Text> : null}
+          {text ? <Text className="ms-3 text-sm text-foreground">{text}</Text> : null}
+          {attachments.map((attachment) => (
             <AnswerFile
               key={attachment.id}
               environmentId={props.environmentId}

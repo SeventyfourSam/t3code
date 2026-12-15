@@ -113,7 +113,7 @@ export function TranslatedThreadText(
   const action = entry?.text ? (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={showTranslated ? gt("Show original") : gt("Show translation")}
+      accessibilityLabel={showTranslated ? gt`Show original` : gt`Show translation`}
       hitSlop={8}
       className="size-7 items-center justify-center active:opacity-60"
       onPress={() => setPreferTranslation(!showTranslated)}
@@ -128,7 +128,7 @@ export function TranslatedThreadText(
     <Button
       size="compact"
       tone="text"
-      label={gt("Retry translation")}
+      label={gt`Retry translation`}
       onPress={() =>
         void run({
           environmentId: props.environmentId,
@@ -181,7 +181,7 @@ export function useTranslatedUserInputQuestions(
   const action = translatedRecord ? (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={showTranslated ? gt("Show original") : gt("Show translation")}
+      accessibilityLabel={showTranslated ? gt`Show original` : gt`Show translation`}
       hitSlop={8}
       className="size-8 items-center justify-center rounded-full bg-subtle-strong active:opacity-60"
       onPress={() => setPreferTranslation(!showTranslated)}
@@ -269,7 +269,7 @@ export function useTranslatedQuestionAnswer(
   const action = hasToggle ? (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={showEnglishAnswer ? gt("Show original") : gt("Show translation")}
+      accessibilityLabel={showEnglishAnswer ? gt`Show original` : gt`Show translation`}
       hitSlop={8}
       className="size-7 items-center justify-center active:opacity-60"
       onPress={() => setPreferTranslatedAnswer(!showEnglishAnswer)}
@@ -329,8 +329,8 @@ export function ThreadTranslationControls(target: ThreadTarget) {
           <View className="min-w-0 flex-1">
             <Text className="text-xs text-foreground-muted">
               {entry.status === "retrying"
-                ? gt("Retrying translation…")
-                : gt("Translating before sending…")}
+                ? gt`Retrying translation…`
+                : gt`Translating before sending…`}
             </Text>
             <Text numberOfLines={1} className="text-xs">
               {entry.original}
@@ -340,7 +340,7 @@ export function ThreadTranslationControls(target: ThreadTarget) {
             <Button
               size="compact"
               tone="text"
-              label={gt("Cancel send")}
+              label={gt`Cancel send`}
               onPress={() =>
                 void run({
                   environmentId: target.environmentId,

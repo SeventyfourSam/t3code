@@ -1,7 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Reads local Antigravity SQLite/pb files inside synchronous helpers.
 import * as NodeFSP from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Joins local Antigravity profile paths inside synchronous helpers.
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";

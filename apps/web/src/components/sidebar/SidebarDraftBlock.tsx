@@ -4,7 +4,7 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, plural, part } from "gt-react";
 import { SquarePenIcon, XIcon } from "lucide-react";
 import {
   memo,
@@ -12,11 +12,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { terminalContextDisplayLabels } from "~/lib/terminalContext";
 import { cn } from "~/lib/utils";
+import { markdownProseDirection } from "~/textDirection";
 import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
 import { resolveSidebarRowAccessibility } from "../Sidebar.logic";
 
@@ -45,18 +45,42 @@ const EMPTY_COMPOSER_PARTS = {
   reviewComments: [],
 } as const;
 
+const EMPTY_ENVIRONMENT_IDS: ReadonlyArray<EnvironmentId> = [];
+const EMPTY_WANTED_THREAD_KEYS: ReadonlySet<string> = new Set();
+
 /** Terminal labels for draft threads; an unsent draft stays listed while it has a terminal. */
 export function useDraftTerminalLabels(): ReadonlyMap<string, string> {
-  const environmentIds = useComposerDraftStore((store) => {
-    const ids = new Set<string>();
+  const draftRefsKey = useComposerDraftStore((store) => {
+    const refs: Array<[EnvironmentId, ThreadId]> = [];
     for (const session of Object.values(store.draftThreadsByThreadKey)) {
-      if (session.promotedTo == null) ids.add(session.environmentId);
+      if (session.promotedTo == null) refs.push([session.environmentId, session.threadId]);
     }
-    return [...ids].toSorted().join("\n");
+    if (refs.length === 0) return "";
+    refs.sort((left, right) =>
+      left[0] === right[0] ? left[1].localeCompare(right[1]) : left[0].localeCompare(right[0]),
+    );
+    return JSON.stringify(refs);
   });
-  return useTerminalLabelsByThreadKey(
-    environmentIds === "" ? [] : (environmentIds.split("\n") as EnvironmentId[]),
-  );
+  const { environmentIds, wantedThreadKeys } = (() => {
+    if (draftRefsKey === "") {
+      return {
+        environmentIds: EMPTY_ENVIRONMENT_IDS,
+        wantedThreadKeys: EMPTY_WANTED_THREAD_KEYS,
+      };
+    }
+    const refs = JSON.parse(draftRefsKey) as Array<[EnvironmentId, ThreadId]>;
+    const envIds = new Set<EnvironmentId>();
+    const threadKeys = new Set<string>();
+    for (const [environmentId, threadId] of refs) {
+      envIds.add(environmentId);
+      threadKeys.add(`${environmentId}:${threadId}`);
+    }
+    return {
+      environmentIds: [...envIds],
+      wantedThreadKeys: threadKeys,
+    };
+  })();
+  return useTerminalLabelsByThreadKey(environmentIds, wantedThreadKeys);
 }
 
 function draftTerminalLabel(
@@ -114,12 +138,16 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       ? promptPreview
       : attachmentCount === 0 && props.terminalLabel !== null
         ? props.terminalLabel
-        : gt("{count, plural, one {{count} attachment} other {{count} attachments}}", {
-            count: attachmentCount,
-          });
+        : gt`${plural(
+            { count: attachmentCount },
+            {
+              one: part`${{ count: attachmentCount }} attachment`,
+              other: part`${{ count: attachmentCount }} attachments`,
+            },
+          )}`;
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
-    statusLabel: gt("Unsent draft"),
+    statusLabel: gt`Unsent draft`,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -159,7 +187,9 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
         data-testid="sidebar-draft-row"
         className={cn(
           "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left text-sidebar-foreground outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          props.isActive ? "bg-sidebar-row-active" : draftSurfaceClassName,
+          props.isActive
+            ? "bg-sidebar-row-active forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+            : draftSurfaceClassName,
         )}
         onClick={handleActivate}
         onContextMenu={handleContextMenu}
@@ -167,7 +197,12 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       >
         <div className="flex h-9 min-w-0 items-center gap-2 ps-4 pe-2">
           <SquarePenIcon aria-hidden className={draftPenClassName} />
-          <span className="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{preview}</span>
+          <span
+            className="min-w-0 flex-1 truncate text-start text-sm text-sidebar-foreground"
+            dir={markdownProseDirection(preview)}
+          >
+            {preview}
+          </span>
           <span
             className={cn(
               "ml-auto flex h-5 min-w-5 shrink-0 items-center justify-end",
@@ -178,7 +213,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
               render={
                 <button
                   type="button"
-                  aria-label={gt("Discard draft")}
+                  aria-label={gt`Discard draft`}
                   onClick={handleDiscard}
                   className="pointer-events-none inline-flex cursor-pointer items-center rounded-md bg-transparent px-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100"
                 >
@@ -272,7 +307,12 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   const draftsByThreadKey = useComposerDraftStore(
     useShallow((store) =>
       Object.fromEntries(
-        props.draftIds.map((draftId) => [draftId, store.draftsByThreadKey[draftId]] as const),
+        // The open draft shows its frozen composer, so its keystrokes need no render here.
+        props.draftIds.flatMap((draftId) =>
+          draftId === props.routeDraftId && props.routeDraftComposer !== null
+            ? []
+            : [[draftId, store.draftsByThreadKey[draftId]] as const],
+        ),
       ),
     ),
   );

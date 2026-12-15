@@ -1,6 +1,7 @@
 import type { EnvironmentId, ScopedThreadRef, TurnItemId } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
+  HTML_RENDER_FULLSCREEN_PARAM,
   htmlRenderFileName,
   htmlRenderFrameHeight,
   type HtmlRenderReference,
@@ -127,7 +128,7 @@ export function HtmlRenderFrame(props: {
             <SharedTooltipTrigger
               render={
                 <Button
-                  aria-label={gt("Open full screen")}
+                  aria-label={gt`Open full screen`}
                   size="icon-xs"
                   variant="glass"
                   onClick={async () => {
@@ -136,12 +137,15 @@ export function HtmlRenderFrame(props: {
                       currentLoaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
                         ? src
                         : await refresh().catch(() => null);
-                    if (url !== null) setExpandedSrc(url);
-                    else
+                    if (url !== null) {
+                      const fullscreenUrl = new URL(url, window.location.href);
+                      fullscreenUrl.searchParams.set(HTML_RENDER_FULLSCREEN_PARAM, "");
+                      setExpandedSrc(fullscreenUrl.href);
+                    } else
                       toastManager.add({
                         type: "error",
-                        title: gt("Page unavailable"),
-                        description: gt("Reconnect to the environment and try again."),
+                        title: gt`Page unavailable`,
+                        description: gt`Reconnect to the environment and try again.`,
                       });
                   }}
                 />

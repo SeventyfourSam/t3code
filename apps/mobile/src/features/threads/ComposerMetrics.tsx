@@ -122,11 +122,8 @@ export function ComposerMetrics(props: {
   const activeImagesSummary =
     metrics.activeImageCount != null && metrics.activeImageCount > 0
       ? imageSizeLabel !== null
-        ? gt("Active images: {count} (~{size}/turn)", {
-            count: metrics.activeImageCount,
-            size: imageSizeLabel,
-          })
-        : gt("Active images: {count}", { count: metrics.activeImageCount })
+        ? gt`Active images: ${{ count: metrics.activeImageCount }} (~${{ size: imageSizeLabel }}/turn)`
+        : gt`Active images: ${{ count: metrics.activeImageCount }}`
       : null;
 
   const onPressCompact = () => {
@@ -134,22 +131,17 @@ export function ComposerMetrics(props: {
     if (!canCompact || !threadRef) return;
     const detailLines = [
       contextRange !== null
-        ? gt(
-            "Current context usage is {range}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
-            { range: contextRange },
-          )
-        : gt(
-            "Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
-          ),
+        ? gt`Current context usage is ${{ range: contextRange }}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`
+        : gt`Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`,
       ...(activeImagesSummary !== null ? [activeImagesSummary] : []),
       ...(metrics.compactionAdvice !== null
-        ? [gt("Evaluation note: {reason}", { reason: metrics.compactionAdvice.reason })]
+        ? [gt`Evaluation note: ${{ reason: metrics.compactionAdvice.reason }}`]
         : []),
     ];
-    Alert.alert(gt("Compact conversation context?"), detailLines.join("\n\n"), [
-      { text: gt("Cancel"), style: "cancel" },
+    Alert.alert(gt`Compact conversation context?`, detailLines.join("\n\n"), [
+      { text: gt`Cancel`, style: "cancel" },
       {
-        text: gt("Compact"),
+        text: gt`Compact`,
         style: "destructive",
         onPress: () => {
           const nowIso = new Date().toISOString();

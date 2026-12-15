@@ -235,17 +235,17 @@ export function SessionDetailsPanel(props: {
   const segmentLabel = (key: OrchestrationV2ContextSegmentKey): string => {
     switch (key) {
       case "base_overhead":
-        return gt("Base & rules");
+        return gt`Base & rules`;
       case "tool_outputs":
-        return gt("Tool outputs");
+        return gt`Tool outputs`;
       case "tool_calls":
-        return gt("Tool calls");
+        return gt`Tool calls`;
       case "reasoning":
-        return gt("Reasoning");
+        return gt`Reasoning`;
       case "conversation":
-        return gt("Conversation");
+        return gt`Conversation`;
       case "other":
-        return gt("Other");
+        return gt`Other`;
     }
   };
 
@@ -254,25 +254,25 @@ export function SessionDetailsPanel(props: {
       case "active":
         return (
           <Badge variant="success" size="sm">
-            {gt("Active")}
+            {gt`Active`}
           </Badge>
         );
       case "hot_retained":
         return (
           <Badge variant="info" size="sm">
-            {core.rollbackable ? gt("Hot zone · Rollbackable") : gt("Hot zone")}
+            {core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
           </Badge>
         );
       case "retired":
         return (
           <Badge variant="secondary" size="sm">
-            {gt("Retired")}
+            {gt`Retired`}
           </Badge>
         );
       case "pruned":
         return (
           <Badge variant="outline" size="sm">
-            {gt("Native pruned")}
+            {gt`Native pruned`}
           </Badge>
         );
     }
@@ -282,14 +282,14 @@ export function SessionDetailsPanel(props: {
     if (file.health === "bloat") {
       return (
         <Badge variant="warning" size="sm">
-          {gt("Bloated")}
+          {gt`Bloated`}
         </Badge>
       );
     }
     if (file.health === "warn") {
       return (
         <Badge variant="secondary" size="sm">
-          {gt("Large")}
+          {gt`Large`}
         </Badge>
       );
     }
@@ -310,13 +310,13 @@ export function SessionDetailsPanel(props: {
         </SharedTooltipTrigger>
         {file.isUpstreamRepo ? (
           <Badge variant="outline" size="sm">
-            {gt("Upstream")}
+            {gt`Upstream`}
           </Badge>
         ) : null}
         {renderFileHealthBadge(file)}
       </div>
       <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
-        {formatBytes(file.bytes)} · {gt("{lines}L", { lines: file.lines })} · ~
+        {formatBytes(file.bytes)} · {gt`${{ lines: file.lines }}L`} · ~
         {formatCompactTokens(file.estimatedTokens)}
       </span>
     </div>
@@ -363,12 +363,10 @@ export function SessionDetailsPanel(props: {
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <DatabaseIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <h3 className="truncate text-xs font-semibold text-foreground">
-            {gt("Session details")}
-          </h3>
+          <h3 className="truncate text-xs font-semibold text-foreground">{gt`Session details`}</h3>
           {metrics?.pendingRollover ? (
             <Badge variant="warning" size="sm">
-              {gt("Rollover on next turn")}
+              {gt`Rollover on next turn`}
             </Badge>
           ) : null}
         </div>
@@ -382,12 +380,12 @@ export function SessionDetailsPanel(props: {
               disabled={togglingRollover}
               onClick={handleToggleRollover}
             >
-              {metrics.pendingRollover ? gt("Cancel rollover") : gt("Rollover next turn")}
+              {metrics.pendingRollover ? gt`Cancel rollover` : gt`Rollover next turn`}
             </Button>
           ) : null}
           <Button size="xs" variant="outline" disabled={isRefreshing} onClick={handleRefreshAll}>
             <RefreshCwIcon className={cn("size-3", isRefreshing && "animate-spin")} aria-hidden />
-            {gt("Refresh")}
+            {gt`Refresh`}
           </Button>
         </div>
       </div>
@@ -399,7 +397,7 @@ export function SessionDetailsPanel(props: {
             <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
               <span className="inline-flex items-center gap-1">
                 <LayersIcon className="size-3" aria-hidden />
-                {gt("Current context")}
+                {gt`Current context`}
               </span>
               {ctx ? (
                 <span className="font-mono tabular-nums text-foreground">
@@ -416,7 +414,7 @@ export function SessionDetailsPanel(props: {
               </div>
             ) : !ctx && contextQuery.isPending ? (
               <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
-                {gt("Inspecting context composition...")}
+                {gt`Inspecting context composition...`}
               </div>
             ) : ctx ? (
               <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2">
@@ -427,17 +425,15 @@ export function SessionDetailsPanel(props: {
                       ? ctx.model
                         ? `${driverLabel(ctx.driver)} · ${ctx.model}`
                         : driverLabel(ctx.driver)
-                      : gt("Active core")}
+                      : gt`Active core`}
                   </span>
                   <div className="flex items-center gap-2 font-mono">
                     {ctx.cacheHitPct !== null ? (
-                      <span>{gt("Cache {pct}%", { pct: ctx.cacheHitPct })}</span>
+                      <span>{gt`Cache ${{ pct: ctx.cacheHitPct }}%`}</span>
                     ) : null}
                     {ctx.avgDeltaPerStep !== null ? (
                       <span>
-                        {gt("Avg {delta}/step", {
-                          delta: formatSignedTokens(ctx.avgDeltaPerStep),
-                        })}
+                        {gt`Avg ${{ delta: formatSignedTokens(ctx.avgDeltaPerStep) }}/step`}
                       </span>
                     ) : null}
                   </div>
@@ -477,14 +473,14 @@ export function SessionDetailsPanel(props: {
                   </>
                 ) : (
                   <span className="text-2xs text-muted-foreground">
-                    {gt("No active context tokens recorded yet.")}
+                    {gt`No active context tokens recorded yet.`}
                   </span>
                 )}
 
                 {/* Top consuming tools */}
                 {ctx.topTools.length > 0 ? (
                   <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt("Top tools")}</span>
+                    <span className="text-2xs text-muted-foreground">{gt`Top tools`}</span>
                     <div className="flex flex-wrap gap-1">
                       {ctx.topTools.map((tool) => (
                         <span
@@ -505,19 +501,16 @@ export function SessionDetailsPanel(props: {
                 {ctx.recentGrowth.length > 1 ? (
                   <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
                     <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                      <span>{gt("Recent step growth")}</span>
+                      <span>{gt`Recent step growth`}</span>
                       <span className="font-mono tabular-nums">
-                        {gt("{count} steps", { count: ctx.stepCount })}
+                        {gt`${{ count: ctx.stepCount }} steps`}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {ctx.recentGrowth.map((step) => (
                         <SharedTooltipTrigger
                           key={step.stepIndex}
-                          label={gt("Step #{step}: {total} tok", {
-                            step: step.stepIndex,
-                            total: formatCompactTokens(step.inputTokens),
-                          })}
+                          label={gt`Step #${{ step: step.stepIndex }}: ${{ total: formatCompactTokens(step.inputTokens) }} tok`}
                           render={
                             <span
                               className={cn(
@@ -548,15 +541,15 @@ export function SessionDetailsPanel(props: {
               <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
                 <span className="inline-flex items-center gap-1">
                   <FileTextIcon className="size-3" aria-hidden />
-                  {gt("Rules & memory files")}
+                  {gt`Rules & memory files`}
                 </span>
                 <span className="font-mono tabular-nums">
-                  {gt("Injected ~{tokens}", {
+                  {gt`Injected ~${{
                     tokens: formatCompactTokens(
                       contextDetails.files.globalInjectedTokens +
                         contextDetails.files.projectInjectedTokens,
                     ),
-                  })}
+                  }}`}
                 </span>
               </div>
 
@@ -564,7 +557,7 @@ export function SessionDetailsPanel(props: {
                 {/* Global files */}
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                    <span className="font-medium text-foreground">{gt("Global")}</span>
+                    <span className="font-medium text-foreground">{gt`Global`}</span>
                     <span className="font-mono tabular-nums">
                       {formatBytes(contextDetails.files.globalTotalBytes)} · ~
                       {formatCompactTokens(contextDetails.files.globalInjectedTokens)} tok
@@ -572,7 +565,7 @@ export function SessionDetailsPanel(props: {
                   </div>
                   {contextDetails.files.globalFiles.length === 0 ? (
                     <span className="text-2xs text-muted-foreground">
-                      {gt("No global CLAUDE.md / AGENTS.md / GEMINI.md found.")}
+                      {gt`No global CLAUDE.md / AGENTS.md / GEMINI.md found.`}
                     </span>
                   ) : (
                     <div className="flex flex-col gap-1">
@@ -584,17 +577,17 @@ export function SessionDetailsPanel(props: {
                 {/* Project files */}
                 <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
                   <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                    <span className="font-medium text-foreground">{gt("Project")}</span>
+                    <span className="font-medium text-foreground">{gt`Project`}</span>
                     <span className="font-mono tabular-nums">
                       {formatBytes(contextDetails.files.projectTotalBytes)}
                       {contextDetails.files.memoryTopicCount > 0
-                        ? ` · ${gt("{count} memory docs", { count: contextDetails.files.memoryTopicCount })}`
+                        ? ` · ${gt`${{ count: contextDetails.files.memoryTopicCount }} memory docs`}`
                         : ""}
                     </span>
                   </div>
                   {contextDetails.files.projectFiles.length === 0 ? (
                     <span className="text-2xs text-muted-foreground">
-                      {gt("No project AGENTS.md / CLAUDE.md / MEMORY.md found.")}
+                      {gt`No project AGENTS.md / CLAUDE.md / MEMORY.md found.`}
                     </span>
                   ) : (
                     <div className="flex flex-col gap-1">
@@ -609,15 +602,15 @@ export function SessionDetailsPanel(props: {
                     <div className="flex min-w-0 items-center gap-1.5">
                       <BotIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                       <span className="text-2xs font-medium text-foreground">
-                        {gt("Aux model advice")}
+                        {gt`Aux model advice`}
                       </span>
                       {contextDetails.audit.status === "running" ? (
                         <Badge variant="info" size="sm">
-                          {gt("Analyzing...")}
+                          {gt`Analyzing...`}
                         </Badge>
                       ) : contextDetails.audit.status === "error" ? (
                         <Badge variant="warning" size="sm">
-                          {gt("Failed")}
+                          {gt`Failed`}
                         </Badge>
                       ) : null}
                     </div>
@@ -631,12 +624,12 @@ export function SessionDetailsPanel(props: {
                           {copiedKey === "audit-advice" ? (
                             <>
                               <CheckIcon className="size-3" aria-hidden />
-                              {gt("Copied")}
+                              {gt`Copied`}
                             </>
                           ) : (
                             <>
                               <CopyIcon className="size-3" aria-hidden />
-                              {gt("Copy")}
+                              {gt`Copy`}
                             </>
                           )}
                         </Button>
@@ -656,7 +649,7 @@ export function SessionDetailsPanel(props: {
                             )}
                             aria-hidden
                           />
-                          {gt("Re-analyze")}
+                          {gt`Re-analyze`}
                         </Button>
                       ) : null}
                     </div>
@@ -672,24 +665,24 @@ export function SessionDetailsPanel(props: {
                     <div className="flex flex-col gap-1 text-2xs leading-relaxed text-muted-foreground">
                       {contextDetails.audit.globalSummary ? (
                         <div>
-                          <span className="font-medium text-foreground">{gt("Global")}: </span>
+                          <span className="font-medium text-foreground">{gt`Global`}: </span>
                           {contextDetails.audit.globalSummary}
                         </div>
                       ) : null}
                       {contextDetails.audit.projectSummary ? (
                         <div>
-                          <span className="font-medium text-foreground">{gt("Project")}: </span>
+                          <span className="font-medium text-foreground">{gt`Project`}: </span>
                           {contextDetails.audit.projectSummary}
                         </div>
                       ) : null}
                     </div>
                   ) : contextDetails.audit.status === "running" ? (
                     <span className="text-2xs text-muted-foreground">
-                      {gt("Files changed; generating summary and suggestions...")}
+                      {gt`Files changed; generating summary and suggestions...`}
                     </span>
                   ) : (
                     <span className="text-2xs text-muted-foreground">
-                      {gt("No rule or memory files to analyze.")}
+                      {gt`No rule or memory files to analyze.`}
                     </span>
                   )}
 
@@ -712,7 +705,7 @@ export function SessionDetailsPanel(props: {
                                 }
                                 size="sm"
                               >
-                                {item.scope === "global" ? gt("Global") : gt("Project")}
+                                {item.scope === "global" ? gt`Global` : gt`Project`}
                               </Badge>
                               <span className="truncate font-mono font-medium text-foreground">
                                 {item.file}
@@ -740,7 +733,7 @@ export function SessionDetailsPanel(props: {
           {/* 3. Session Storage & Provider Cores */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-              <span>{gt("Session storage & cores")}</span>
+              <span>{gt`Session storage & cores`}</span>
               {metrics ? (
                 <span className="font-mono tabular-nums">
                   {formatBytes(metrics.totals.totalBytes)}
@@ -754,68 +747,57 @@ export function SessionDetailsPanel(props: {
               </div>
             ) : !metrics && metricsQuery.isPending ? (
               <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
-                {gt("Measuring session storage...")}
+                {gt`Measuring session storage...`}
               </div>
             ) : metrics ? (
               <>
                 {/* Compact 2x2 Summary KPIs */}
                 <div className="grid grid-cols-2 gap-1.5">
                   <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt("Current storage")}</span>
+                    <span className="text-2xs text-muted-foreground">{gt`Current storage`}</span>
                     <span className="text-xs font-semibold tabular-nums text-foreground">
                       {formatBytes(metrics.totals.totalBytes)}
                     </span>
                     <span className="text-2xs tabular-nums text-muted-foreground">
-                      {gt("Native {native} · DB {db}", {
-                        native: formatBytes(metrics.totals.nativeBytes),
-                        db: formatBytes(metrics.totals.sqliteBytes),
-                      })}
+                      {gt`Native ${{ native: formatBytes(metrics.totals.nativeBytes) }} · DB ${{ db: formatBytes(metrics.totals.sqliteBytes) }}`}
                     </span>
                   </div>
 
                   <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt("Session cores")}</span>
+                    <span className="text-2xs text-muted-foreground">{gt`Session cores`}</span>
                     <span className="text-xs font-semibold tabular-nums text-foreground">
-                      {gt("{count} total", { count: metrics.cores.length })}
+                      {gt`${{ count: metrics.cores.length }} total`}
                     </span>
                     <span className="text-2xs tabular-nums text-muted-foreground">
-                      {gt("{active} active · {retained} hot · {pruned} pruned", {
-                        active: metrics.totals.activeCoreCount,
-                        retained: metrics.totals.retainedCoreCount,
-                        pruned: metrics.totals.prunedCoreCount,
-                      })}
+                      {gt`${{ active: metrics.totals.activeCoreCount }} active · ${{ retained: metrics.totals.retainedCoreCount }} hot · ${{ pruned: metrics.totals.prunedCoreCount }} pruned`}
                     </span>
                   </div>
 
                   <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
                     <span className="text-2xs text-muted-foreground">
                       {metrics.activeProviderSupportsRollback
-                        ? gt("Hot rollback zone")
-                        : gt("Retention policy")}
+                        ? gt`Hot rollback zone`
+                        : gt`Retention policy`}
                     </span>
                     <span className="text-xs font-semibold tabular-nums text-foreground">
                       {metrics.activeProviderSupportsRollback
-                        ? gt("Last {count} turns", { count: metrics.hotZoneTurns.length })
-                        : gt("Active core only")}
+                        ? gt`Last ${{ count: metrics.hotZoneTurns.length }} turns`
+                        : gt`Active core only`}
                     </span>
                     <span className="truncate text-2xs tabular-nums text-muted-foreground">
                       {metrics.activeProviderSupportsRollback
-                        ? gt("Policy window: {max} formal turns", {
-                            max: metrics.hotRollbackFormalTurns,
-                          })
-                        : gt("Retired cores are pruned automatically")}
+                        ? gt`Policy window: ${{ max: metrics.hotRollbackFormalTurns }} formal turns`
+                        : gt`Retired cores are pruned automatically`}
                     </span>
                   </div>
 
                   <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">
-                      {gt("Freed native space")}
-                    </span>
+                    <span className="text-2xs text-muted-foreground">{gt`Freed native space`}</span>
                     <span className="text-xs font-semibold tabular-nums text-success-foreground">
                       {formatBytes(metrics.totals.freedNativeBytes)}
                     </span>
                     <span className="text-2xs tabular-nums text-muted-foreground">
-                      {gt("{count} pruned history runs", { count: metrics.sqlite.prunedRunCount })}
+                      {gt`${{ count: metrics.sqlite.prunedRunCount }} pruned history runs`}
                     </span>
                   </div>
                 </div>
@@ -823,13 +805,13 @@ export function SessionDetailsPanel(props: {
                 {/* Provider Cores (live cores + single aggregated summary card for pruned cores) */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                    <span>{gt("Provider cores")}</span>
-                    <span>{gt("Newest first")}</span>
+                    <span>{gt`Provider cores`}</span>
+                    <span>{gt`Newest first`}</span>
                   </div>
 
                   {liveCores.length === 0 && prunedSummary === null ? (
                     <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-2xs text-muted-foreground">
-                      {gt("No provider core created yet.")}
+                      {gt`No provider core created yet.`}
                     </div>
                   ) : (
                     <div className="flex flex-col gap-1.5">
@@ -858,7 +840,7 @@ export function SessionDetailsPanel(props: {
                                   )}
                                 />
                                 <span className="shrink-0 font-semibold text-foreground">
-                                  {gt("Core #{index}", { index: core.coreIndex })}
+                                  {gt`Core #${{ index: core.coreIndex }}`}
                                 </span>
                                 {renderCoreStatusBadge(core)}
                               </div>
@@ -874,11 +856,9 @@ export function SessionDetailsPanel(props: {
                                   : driverLabel(core.driver)}
                               </span>
                               {runRange !== null ? (
-                                <span>{gt("Turns {range}", { range: runRange })}</span>
+                                <span>{gt`Turns ${{ range: runRange }}`}</span>
                               ) : null}
-                              <span>
-                                {gt("{count} compactions", { count: core.compactionCount })}
-                              </span>
+                              <span>{gt`${{ count: core.compactionCount }} compactions`}</span>
                               <span>{formatFullTimestamp(createdIso, timestampFormat)}</span>
                             </div>
 
@@ -897,12 +877,12 @@ export function SessionDetailsPanel(props: {
                                   {copiedKey === core.nativeSessionId ? (
                                     <>
                                       <CheckIcon className="size-3" aria-hidden />
-                                      {gt("Copied")}
+                                      {gt`Copied`}
                                     </>
                                   ) : (
                                     <>
                                       <CopyIcon className="size-3" aria-hidden />
-                                      {gt("Copy")}
+                                      {gt`Copy`}
                                     </>
                                   )}
                                 </Button>
@@ -921,17 +901,15 @@ export function SessionDetailsPanel(props: {
                                 className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
                               />
                               <span className="truncate font-semibold text-foreground">
-                                {gt("Pruned cores ({count})", { count: prunedSummary.count })}
+                                {gt`Pruned cores (${{ count: prunedSummary.count }})`}
                               </span>
                               <Badge variant="outline" size="sm">
-                                {gt("Native pruned")}
+                                {gt`Native pruned`}
                               </Badge>
                             </div>
                             <span className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-foreground">
                               {prunedSummary.freedNativeBytes > 0
-                                ? gt("Freed {size}", {
-                                    size: formatBytes(prunedSummary.freedNativeBytes),
-                                  })
+                                ? gt`Freed ${{ size: formatBytes(prunedSummary.freedNativeBytes) }}`
                                 : "0 B"}
                             </span>
                           </div>
@@ -941,25 +919,25 @@ export function SessionDetailsPanel(props: {
                               prunedSummary.lastRunOrdinal,
                             ) !== null ? (
                               <span>
-                                {gt("Turns {range}", {
+                                {gt`Turns ${{
                                   range: formatRunRange(
                                     prunedSummary.firstRunOrdinal,
                                     prunedSummary.lastRunOrdinal,
                                   )!,
-                                })}
+                                }}`}
                               </span>
                             ) : null}
                             <span>
-                              {gt("{count} compactions", { count: prunedSummary.compactionCount })}
+                              {gt`${{ count: prunedSummary.compactionCount }} compactions`}
                             </span>
                             {prunedSummary.latestPrunedAtIso !== null ? (
                               <span>
-                                {gt("Last pruned {time}", {
+                                {gt`Last pruned ${{
                                   time: formatFullTimestamp(
                                     prunedSummary.latestPrunedAtIso,
                                     timestampFormat,
                                   ),
-                                })}
+                                }}`}
                               </span>
                             ) : null}
                           </div>
@@ -973,13 +951,13 @@ export function SessionDetailsPanel(props: {
                 {metrics.activeProviderSupportsRollback ? (
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                      <span>{gt("Hot rollback anchors")}</span>
-                      <span>{gt("Formal user turns only")}</span>
+                      <span>{gt`Hot rollback anchors`}</span>
+                      <span>{gt`Formal user turns only`}</span>
                     </div>
                     <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-secondary/30 p-2">
                       {metrics.hotZoneTurns.length === 0 ? (
                         <span className="text-2xs text-muted-foreground">
-                          {gt("No formal rollbackable turns recorded yet.")}
+                          {gt`No formal rollbackable turns recorded yet.`}
                         </span>
                       ) : (
                         <div className="flex flex-wrap gap-1">
@@ -987,8 +965,7 @@ export function SessionDetailsPanel(props: {
                             <SharedTooltipTrigger
                               key={turn.runId}
                               label={
-                                turn.userMessagePreview ||
-                                gt("Turn #{ordinal}", { ordinal: turn.ordinal })
+                                turn.userMessagePreview || gt`Turn #${{ ordinal: turn.ordinal }}`
                               }
                               render={
                                 <span className="inline-flex cursor-default items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground" />
@@ -997,7 +974,7 @@ export function SessionDetailsPanel(props: {
                               <span>#{turn.ordinal}</span>
                               {turn.coreIndex !== null ? (
                                 <span className="text-muted-foreground">
-                                  · {gt("Core #{index}", { index: turn.coreIndex })}
+                                  · {gt`Core #${{ index: turn.coreIndex }}`}
                                 </span>
                               ) : null}
                             </SharedTooltipTrigger>
@@ -1009,21 +986,8 @@ export function SessionDetailsPanel(props: {
                       metrics.nextRetireCoreIndex !== null ? (
                         <p className="text-2xs text-muted-foreground">
                           {metrics.nextRetireCoreBytes !== null && metrics.nextRetireCoreBytes > 0
-                            ? gt(
-                                "{turns} more formal turns until Core #{core} leaves the hot zone and frees {size}.",
-                                {
-                                  turns: metrics.turnsUntilNextCoreRetire,
-                                  core: metrics.nextRetireCoreIndex,
-                                  size: formatBytes(metrics.nextRetireCoreBytes),
-                                },
-                              )
-                            : gt(
-                                "{turns} more formal turns until Core #{core} leaves the hot zone.",
-                                {
-                                  turns: metrics.turnsUntilNextCoreRetire,
-                                  core: metrics.nextRetireCoreIndex,
-                                },
-                              )}
+                            ? gt`${{ turns: metrics.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: metrics.nextRetireCoreIndex }} leaves the hot zone and frees ${{ size: formatBytes(metrics.nextRetireCoreBytes) }}.`
+                            : gt`${{ turns: metrics.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: metrics.nextRetireCoreIndex }} leaves the hot zone.`}
                         </p>
                       ) : null}
                     </div>
@@ -1033,7 +997,7 @@ export function SessionDetailsPanel(props: {
                 {/* SQLite Breakdown */}
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                    <span>{gt("Local database (SQLite)")}</span>
+                    <span>{gt`Local database (SQLite)`}</span>
                     <span className="font-mono tabular-nums">
                       {formatBytes(metrics.sqlite.totalBytes)}
                     </span>
@@ -1051,34 +1015,28 @@ export function SessionDetailsPanel(props: {
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                           <span aria-hidden className="size-1.5 rounded-xs bg-success" />
-                          {gt("Conversation Q&A (kept permanently)")}
+                          {gt`Conversation Q&A (kept permanently)`}
                         </span>
                         <span className="font-mono tabular-nums text-foreground">
-                          {gt("{runs} turns · {size}", {
-                            runs: metrics.sqlite.qaRunCount,
-                            size: formatBytes(metrics.sqlite.qaBytes),
-                          })}
+                          {gt`${{ runs: metrics.sqlite.qaRunCount }} turns · ${{ size: formatBytes(metrics.sqlite.qaBytes) }}`}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                           <span aria-hidden className="size-1.5 rounded-xs bg-info" />
-                          {gt("Work items (tools, commands, reasoning)")}
+                          {gt`Work items (tools, commands, reasoning)`}
                         </span>
                         <span className="font-mono tabular-nums text-foreground">
-                          {gt("{items} items · {size}", {
-                            items: metrics.sqlite.workItemCount,
-                            size: formatBytes(metrics.sqlite.workItemBytes),
-                          })}
+                          {gt`${{ items: metrics.sqlite.workItemCount }} items · ${{ size: formatBytes(metrics.sqlite.workItemBytes) }}`}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                           <span aria-hidden className="size-1.5 rounded-xs bg-border" />
-                          {gt("Pruned historical runs (Q&A only)")}
+                          {gt`Pruned historical runs (Q&A only)`}
                         </span>
                         <span className="font-mono tabular-nums text-foreground">
-                          {gt("{runs} turns", { runs: metrics.sqlite.prunedRunCount })}
+                          {gt`${{ runs: metrics.sqlite.prunedRunCount }} turns`}
                         </span>
                       </div>
                     </div>

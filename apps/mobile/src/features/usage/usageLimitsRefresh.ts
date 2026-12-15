@@ -26,7 +26,10 @@ export async function refreshEnvironmentLimits(
       runAtomCommand(
         registry,
         serverEnvironment.refreshProviders,
-        { environmentId, input: { usageOnly: true } },
+        {
+          environmentId,
+          input: { usageOnly: true, limitsOnly: true, fresh: options.automatic !== true },
+        },
         { reportFailure: false },
       ),
     options.automatic,
@@ -35,12 +38,8 @@ export async function refreshEnvironmentLimits(
   registry.set(limitsRefreshFailedAtom(environmentId), result._tag === "Failure");
 }
 
-export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): string {
-  return [...environmentIds].sort().join(",");
-}
-
 function splitEnvironmentIds(key: string): EnvironmentId[] {
-  return key === "" ? [] : key.split(",").map((id) => EnvironmentId.make(id));
+  return key === "" ? [] : (JSON.parse(key) as string[]).map((id) => EnvironmentId.make(id));
 }
 
 export const limitsRefreshFailuresAtom = Atom.family((environmentIds: string) =>

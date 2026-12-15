@@ -135,7 +135,7 @@ export function useTranslatedText(
   const sentOriginal = current?.original;
   const showTranslated = preferTranslation ?? (!sent && state?.enabled === true);
   const text = showTranslated ? (translated ?? original) : (sentOriginal ?? original);
-  const toggleLabel = showTranslated ? gt("Show original") : gt("Show translation");
+  const toggleLabel = showTranslated ? gt`Show original` : gt`Show translation`;
   const isTranslating = Boolean(
     !translated &&
     entry &&
@@ -163,7 +163,7 @@ export function useTranslatedText(
   ) : isTranslating ? (
     <TranslationOrbitBadge
       retrying={isRetrying}
-      label={isRetrying ? gt("Retrying translation…") : gt("Translating…")}
+      label={isRetrying ? gt`Retrying translation…` : gt`Translating…`}
     />
   ) : null;
   return {
@@ -217,7 +217,7 @@ export function useTranslatedUserInputQuestions(
           };
         })
       : questions;
-  const toggleLabel = showTranslated ? gt("Show original") : gt("Show translation");
+  const toggleLabel = showTranslated ? gt`Show original` : gt`Show translation`;
   const action = translatedRecord ? (
     <SharedTooltipTrigger
       label={toggleLabel}
@@ -275,7 +275,7 @@ export function useTranslatedHtmlRender(
           title: translatedTitle,
         }
       : htmlRender;
-  const toggleLabel = showTranslated ? gt("Show original") : gt("Show translation");
+  const toggleLabel = showTranslated ? gt`Show original` : gt`Show translation`;
   const isTranslating = Boolean(
     !translatedAttachmentId &&
     entry &&
@@ -304,7 +304,7 @@ export function useTranslatedHtmlRender(
   ) : isTranslating ? (
     <TranslationOrbitBadge
       retrying={isRetrying}
-      label={isRetrying ? gt("Retrying translation…") : gt("Translating…")}
+      label={isRetrying ? gt`Retrying translation…` : gt`Translating…`}
     />
   ) : null;
   return {
@@ -380,7 +380,7 @@ export function useTranslatedQuestionAnswer(
   }
 
   const hasToggle = hasTranslatedQuestion || hasTranslatedAnswer;
-  const toggleLabel = showEnglishAnswer ? gt("Show original") : gt("Show translation");
+  const toggleLabel = showEnglishAnswer ? gt`Show original` : gt`Show translation`;
   const action = hasToggle ? (
     <SharedTooltipTrigger
       label={toggleLabel}
@@ -480,7 +480,7 @@ export function PendingTranslationMessages({ target }: { target: ThreadTarget })
               <div className="flex items-center justify-end gap-1.5">
                 <TranslationOrbitBadge
                   retrying={retrying}
-                  label={retrying ? gt("Retrying translation…") : gt("Translating…")}
+                  label={retrying ? gt`Retrying translation…` : gt`Translating…`}
                 />
                 {canOperate && entry.delivery === "pending" ? (
                   <button

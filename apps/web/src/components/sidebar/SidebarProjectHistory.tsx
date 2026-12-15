@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 
 import { useOlderSettledShelf } from "../../state/olderSettledShelf";
@@ -54,12 +54,16 @@ export function SidebarProjectHistory(props: {
       >
         <ChevronDownIcon aria-hidden className="size-3" />
         {shelf.loading
-          ? gt("Loading")
+          ? gt`Loading`
           : shelf.failed
-            ? gt("Could not load older threads. Retry")
-            : gt("{count, plural, one {Show {count} more} other {Show {count} more}}", {
-                count: Math.min(remaining, SIDEBAR_PROJECT_PAGE_SIZE),
-              })}
+            ? gt`Could not load older threads. Retry`
+            : gt`${plural(
+                { count: Math.min(remaining, SIDEBAR_PROJECT_PAGE_SIZE) },
+                {
+                  one: part`Show ${{ count: Math.min(remaining, SIDEBAR_PROJECT_PAGE_SIZE) }} more`,
+                  other: part`Show ${{ count: Math.min(remaining, SIDEBAR_PROJECT_PAGE_SIZE) }} more`,
+                },
+              )}`}
       </button>
     </li>
   );

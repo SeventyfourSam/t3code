@@ -127,13 +127,19 @@ describe("Cross-core rollover revert eligibility", () => {
       runs: [b1.run, b2.run, b3.run],
       attempts: [b1.attempt, b2.attempt, b3.attempt],
       providerTurns: [b1.turn, b2.turn, b3.turn],
+      checkpoints: [b1, b2, b3].map(({ run }) => ({
+        runId: run.id,
+        appRunOrdinal: run.ordinal,
+        status: "ready" as const,
+      })),
+      contextHandoffs: [],
     } as unknown as NonNullable<Parameters<typeof deriveAvailableRevertTurnCounts>[0]>;
 
     const available = deriveAvailableRevertTurnCounts(projection);
-    expect(available.has(0)).toBe(false);
-    expect(available.has(1)).toBe(false);
-    expect(available.has(2)).toBe(true);
-    expect(available.has(3)).toBe(true);
+    expect(available.has(null)).toBe(false);
+    expect(available.has(b1.run.id)).toBe(false);
+    expect(available.get(b2.run.id)).toBe(2);
+    expect(available.get(b3.run.id)).toBe(3);
   });
 
   it("maps the message after a rollover anchor to the anchor checkpoint without adding a revert button on rollover plumbing", () => {
@@ -145,7 +151,12 @@ describe("Cross-core rollover revert eligibility", () => {
 
     const result = deriveRevertTurnCountByUserMessageId({
       threadStartCheckpointAvailable: true,
-      availableRevertTurnCounts: new Set([0, 1, 3, 4]),
+      availableRevertTurnCounts: new Map<RunId | null, number>([
+        [null, 0],
+        [RunId.make("run:1"), 1],
+        [RunId.make("run:3"), 3],
+        [RunId.make("run:4"), 4],
+      ]),
       checkpoints: [
         {
           scopeId,

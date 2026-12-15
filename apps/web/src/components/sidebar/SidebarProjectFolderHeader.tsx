@@ -1,11 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ContextMenuSource } from "@t3tools/contracts";
-import { ChevronDownIcon, SquarePenIcon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { Project } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
@@ -22,10 +23,10 @@ const FOLDER_DOT_CLASS_NAME = {
 } as const;
 
 const FOLDER_DOT_LABEL = {
-  attention: msg(", needs you", { $context: "project folder status, read after its name" }),
-  failed: msg(", failed", { $context: "project folder status, read after its name" }),
-  unread: msg(", done", { $context: "project folder status, read after its name" }),
-  working: msg(", working", { $context: "project folder status, read after its name" }),
+  attention: msg({ context: "project folder status, read after its name" })`, needs you`,
+  failed: msg({ context: "project folder status, read after its name" })`, failed`,
+  unread: msg({ context: "project folder status, read after its name" })`, done`,
+  working: msg({ context: "project folder status, read after its name" })`, working`,
 } as const;
 
 /** The folder's sidebar tree row; its thread rows name it as their parent. */
@@ -51,7 +52,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const m = useMessages();
   const { project, rowId, collapsed, hiddenThreads } = props;
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const dot = collapsed
+  const hasHiddenThreads = hiddenThreads.length > 0;
+  const dot = hasHiddenThreads
     ? resolveSidebarFolderDot(
         hiddenThreads.map((thread) => ({
           ...thread,
@@ -98,7 +100,10 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           )}
         />
         <ProjectFavicon project={project} className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1 truncate pe-5 text-sm font-medium text-sidebar-foreground/90">
+        <span
+          className="min-w-0 flex-1 truncate pe-5 text-sm font-medium text-sidebar-foreground/90"
+          dir={textDirection(project.title)}
+        >
           {project.title}
         </span>
         {dot ? (
@@ -119,7 +124,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
               data-sidebar-action-for={rowId}
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt("New thread in {project}", { project: project.title })}
+              aria-label={gt`New thread in ${{ project: project.title }}`}
               onClick={() => props.onNewThread(project)}
             />
           }
@@ -131,7 +136,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             </>
           }
         >
-          <SquarePenIcon aria-hidden />
+          <PlusIcon aria-hidden />
         </SharedTooltipTrigger>
       </span>
     </li>

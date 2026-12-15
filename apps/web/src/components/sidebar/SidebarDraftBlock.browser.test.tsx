@@ -13,6 +13,7 @@ const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 function DraftBlock(props: {
   routeDraftId?: string | null;
   terminalLabels?: ReadonlyMap<string, string>;
+  projectDisplayNameByKey?: ReadonlyMap<string, string>;
 }) {
   const routeDraftId = props.routeDraftId ?? null;
   const terminalLabels = props.terminalLabels ?? NO_TERMINAL_LABELS;
@@ -24,7 +25,7 @@ function DraftBlock(props: {
       routeDraftComposer={routeDraftComposer}
       terminalLabels={terminalLabels}
       jumpLabelByDraftId={null}
-      projectDisplayNameByKey={new Map()}
+      projectDisplayNameByKey={props.projectDisplayNameByKey ?? new Map()}
       routeDraftId={routeDraftId}
       onNavigateToDraft={vi.fn()}
       onDraftContextMenu={vi.fn()}
@@ -100,7 +101,7 @@ it("keeps draft previews current through edits, promotion and removal", async ()
   await expect.element(row).not.toBeInTheDocument();
 });
 
-it("lists empty drafts by terminal label while their terminal exists, active or not", async () => {
+it("lays a right-to-left draft preview out right to left", async () => {
   const initial = useComposerDraftStore.getState();
   using _store = {
     [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
@@ -110,31 +111,57 @@ it("lists empty drafts by terminal label while their terminal exists, active or 
     draftThreadsByThreadKey: {},
     logicalProjectDraftThreadKeyByLogicalProjectKey: {},
   });
-  const environmentId = EnvironmentId.make("draft-terminal-environment");
-  const terminalDraftId = DraftId.make("draft-with-terminal");
-  initial.setProjectDraftThreadId(
-    scopeProjectRef(environmentId, ProjectId.make("terminal-project")),
-    terminalDraftId,
-    { threadId: ThreadId.make("terminal-thread") },
-  );
-  initial.setProjectDraftThreadId(
-    scopeProjectRef(environmentId, ProjectId.make("idle-project")),
-    DraftId.make("draft-without-terminal"),
-    { threadId: ThreadId.make("idle-thread") },
-  );
-
-  const terminalLabels = new Map([[`${environmentId}:terminal-thread`, "dev"]]);
-  const block = (routeDraftId: string | null) => (
+  const environmentId = EnvironmentId.make("draft-rtl-environment");
+  const projectId = ProjectId.make("draft-rtl-project");
+  const draftId = DraftId.make("draft-rtl");
+  const draftText = "خطة إطلاق المشروع الجديد";
+  await using screen = await render(
     <ul>
-      <DraftBlock routeDraftId={routeDraftId} terminalLabels={terminalLabels} />
-    </ul>
+      <DraftBlock />
+    </ul>,
   );
-  await using screen = await render(block(terminalDraftId));
-  const rows = screen.getByTestId("sidebar-draft-row");
-  await expect.element(rows).toHaveAccessibleName("dev, Unsent draft");
-  expect(rows.elements()).toHaveLength(1);
 
-  await screen.rerender(block(null));
-  await expect.element(rows).toHaveAccessibleName("dev, Unsent draft");
-  expect(rows.elements()).toHaveLength(1);
+  await act(() => {
+    initial.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, {
+      threadId: ThreadId.make("draft-rtl-thread"),
+    });
+    initial.setPrompt(draftId, draftText);
+  });
+
+  await expect.element(screen.getByText(draftText)).toHaveAttribute("dir", "rtl");
+});
+
+it("does not re-render while typing in the open draft", async () => {
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  const environmentId = EnvironmentId.make("open-draft-environment");
+  const draftId = DraftId.make("open-draft");
+  initial.setProjectDraftThreadId(
+    scopeProjectRef(environmentId, ProjectId.make("open-draft-project")),
+    draftId,
+    { threadId: ThreadId.make("open-draft-thread") },
+  );
+  initial.setPrompt(draftId, "Frozen preview");
+  const onRender = vi.fn();
+  await using screen = await render(
+    <Profiler id="draft-block" onRender={onRender}>
+      <ul>
+        <DraftBlock routeDraftId={draftId} />
+      </ul>
+    </Profiler>,
+  );
+  const row = screen.getByTestId("sidebar-draft-row");
+  await expect.element(row).toHaveAccessibleName("Frozen preview, Unsent draft");
+
+  const rendersBeforeTyping = onRender.mock.calls.length;
+  await act(() => initial.setPrompt(draftId, "Frozen preview, now edited"));
+  expect(onRender).toHaveBeenCalledTimes(rendersBeforeTyping);
+  await expect.element(row).toHaveAccessibleName("Frozen preview, Unsent draft");
 });

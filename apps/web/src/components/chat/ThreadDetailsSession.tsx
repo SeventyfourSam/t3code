@@ -94,27 +94,20 @@ export function ThreadDetailsSession(props: {
   const tooltipLines = [
     ...(metrics
       ? [
-          gt("Storage: {total} (Native {native} · DB {db})", {
-            total: formatSessionBytes(metrics.totals.totalBytes),
-            native: formatSessionBytes(metrics.totals.nativeBytes),
-            db: formatSessionBytes(metrics.totals.sqliteBytes),
-          }),
+          gt`Storage: ${{ total: formatSessionBytes(metrics.totals.totalBytes) }} (Native ${{ native: formatSessionBytes(metrics.totals.nativeBytes) }} · DB ${{ db: formatSessionBytes(metrics.totals.sqliteBytes) }})`,
         ]
       : []),
-    gt("Cores: {total} total ({pruned} pruned)", {
-      total: totalCores,
-      pruned: prunedCores,
-    }),
-    gt("Active core compactions: {count}", { count: summary.activeCompactionCount }),
+    gt`Cores: ${{ total: totalCores }} total (${{ pruned: prunedCores }} pruned)`,
+    gt`Active core compactions: ${{ count: summary.activeCompactionCount }}`,
     pendingRollover
-      ? gt("Pending rollover: next formal turn starts a fresh core")
-      : gt("Click to inspect session cores, hot rollback zone, and storage"),
+      ? gt`Pending rollover: next formal turn starts a fresh core`
+      : gt`Click to inspect session cores, hot rollback zone, and storage`,
   ];
 
   return (
     <ThreadDetailsSection
       headingId="thread-details-session-heading"
-      title={gt("Session")}
+      title={gt`Session`}
       showHeading={false}
     >
       <div className="flex flex-col">
@@ -138,7 +131,7 @@ export function ThreadDetailsSession(props: {
         >
           <DatabaseIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
           <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <span className="shrink-0">{gt("Session")}</span>
+            <span className="shrink-0">{gt`Session`}</span>
           </span>
           <span className="ms-auto inline-flex shrink-0 items-center gap-1.5 text-xs font-normal tabular-nums text-muted-foreground">
             {pendingRollover ? (

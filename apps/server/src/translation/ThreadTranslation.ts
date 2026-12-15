@@ -616,7 +616,12 @@ const make = Effect.gen(function* () {
         return { kind: "message", result } as const;
       }
       const { manualComposer: _manual, ...value } = request.value;
-      yield* launches.checkWorktreeBase(value);
+      const workspaceStrategy = yield* launches.resolveClientWorkspaceStrategy(value);
+      yield* launches.checkWorktreeBase({
+        commandId: value.commandId,
+        projectId: value.projectId,
+        workspaceStrategy,
+      });
       const result = yield* Intake.launchThread({
         commandId: value.commandId,
         projectId: value.projectId,
@@ -624,7 +629,7 @@ const make = Effect.gen(function* () {
         modelSelection: value.modelSelection,
         runtimeMode: value.runtimeMode,
         interactionMode: value.interactionMode,
-        workspaceStrategy: value.workspaceStrategy,
+        workspaceStrategy,
         ...(value.threadId === undefined ? {} : { threadId: value.threadId }),
         ...(value.reuseExistingThread === undefined
           ? {}
@@ -810,20 +815,19 @@ const make = Effect.gen(function* () {
         ? yield* readUserInputContext(threadId, deliveryRequest.value.requestId)
         : undefined;
     const structuredJob = parseThreadTranslationPayload(job.payload);
-    const htmlRenderSource =
+    const htmlRenderAttachmentPath =
       job.role === "assistant" && structuredJob?.kind === "html_render"
-        ? yield* Effect.gen(function* () {
-            const attachmentPath = resolveAttachmentPathById({
-              attachmentsDir: config.attachmentsDir,
-              attachmentId: structuredJob.originalAttachmentId,
-            });
-            if (!attachmentPath) return undefined;
-            return yield* fileSystem
-              .readFileString(attachmentPath)
-              .pipe(Effect.orElseSucceed(() => undefined));
+        ? resolveAttachmentPathById({
+            attachmentsDir: config.attachmentsDir,
+            attachmentId: structuredJob.originalAttachmentId,
           })
         : undefined;
-    // @effect-diagnostics-next-line abortControllerInEffect:off -- A cancellation RPC can abort a job in another fiber.
+    const htmlRenderSource = htmlRenderAttachmentPath
+      ? yield* fileSystem
+          .readFileString(htmlRenderAttachmentPath)
+          .pipe(Effect.orElseSucceed(() => undefined))
+      : undefined;
+    // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- A cancellation RPC can abort a job in another fiber.
     const controller = new AbortController();
     const key = jobKey(job.thread, job.id);
     active.set(key, controller);
@@ -1118,6 +1122,7 @@ const make = Effect.gen(function* () {
       Effect.tapError((cause) =>
         Effect.logWarning("Translation history subscription failed", { cause }),
       ),
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- Background event watcher stays alive for the server lifetime.
       Effect.retry({ schedule: Schedule.spaced("1 second") }),
     ),
   );
@@ -1132,12 +1137,14 @@ const make = Effect.gen(function* () {
         Effect.tapError((cause) =>
           Effect.logWarning("Translation pruned-item subscription failed", { cause }),
         ),
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- Background retention watcher stays alive for the server lifetime.
         Effect.retry({ schedule: Schedule.spaced("1 second") }),
       ),
     );
   }
   yield* forkParked(
     reconcileHistory().pipe(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- Background history reconciliation retries until SQLite/state is ready.
       Effect.retry({ schedule: Schedule.spaced("1 second") }),
       Effect.andThen(
         Effect.all([work(true, outboundWake), work(false, readWake)], { concurrency: 2 }),

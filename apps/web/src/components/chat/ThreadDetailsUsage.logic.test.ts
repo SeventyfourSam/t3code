@@ -9,11 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  poolSources,
-  resolveThreadDetailsLimits,
-  resolveThreadHttpQuotas,
-} from "./ThreadDetailsUsage.logic";
+import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -117,26 +113,6 @@ function shown(
 }
 
 describe("resolveThreadDetailsLimits", () => {
-  it("keeps an instance's failed reading instead of a hub it is not sent to", () => {
-    const failed: ServerProviderUsageLimits = {
-      checkedAt,
-      windows: [],
-      unavailable: { reason: "probeFailed" },
-    };
-    const direct = { ...claudeInstance(failed), auth: { status: "authenticated" as const } };
-    const elsewhere = claudeInstance(unsupported);
-    const readableHub = hub("Hub", [{ id: "a.json", limits: limitsAt(20) }]);
-    const otherHub = hub("Other", [{ id: "a.json", limits: limitsAt(20) }], "http://hub");
-    expect(resolveThreadDetailsLimits(instanceId, null, [direct], [readableHub], now)).toEqual({
-      kind: "instance",
-      limits: failed,
-    });
-    expect(resolveThreadDetailsLimits(instanceId, null, [elsewhere], [otherHub], now)).toEqual({
-      kind: "instance",
-      limits: unsupported,
-    });
-  });
-
   it("pools only the accounts the hub routes the model to, even of another driver", () => {
     const sources = [
       hub("Hub", [
@@ -151,33 +127,6 @@ describe("resolveThreadDetailsLimits", () => {
   });
 });
 
-describe("resolveThreadHttpQuotas", () => {
-  it("shows only the quota accounts bound to the thread's provider instance", () => {
-    const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 } as const;
-    const source: UsageLimitSourceSnapshot = {
-      id: UsageLimitSourceId.make("quota"),
-      kind: "http",
-      label: "Quota server",
-      checkedAt,
-      accounts: [],
-      quotaAccounts: [
-        { id: "bound", label: "Work plan", providerInstanceId: instanceId, windows: [window] },
-        { id: "unbound", label: "Unbound", windows: [window] },
-        {
-          id: "other",
-          label: "Other plan",
-          providerInstanceId: ProviderInstanceId.make("other"),
-          windows: [window],
-        },
-      ],
-    };
-    expect(
-      resolveThreadHttpQuotas(instanceId, [source]).map((quota) => quota.accountLabel),
-    ).toEqual(["Work plan"]);
-    expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
-  });
-});
-
 it("shows live quota windows for the selected instance and model, including a real zero", () => {
   const provider = claudeInstance({
     checkedAt,
@@ -189,10 +138,22 @@ it("shows live quota windows for the selected instance and model, including a re
   });
   const quota = (id: ProviderInstanceId, model: string) =>
     composerQuotaMetrics(id, model, [provider], [], now);
-  expect(quota(instanceId, "claude-opus-4-6")).toEqual({ fiveHour: null, weekly: 79 });
-  expect(quota(instanceId, "claude-sonnet-4-6")).toEqual({ fiveHour: null, weekly: 0 });
+  expect(quota(instanceId, "claude-opus-4-6")).toEqual({
+    fiveHour: null,
+    fiveHourResetsAt: null,
+    weekly: 79,
+    weeklyResetsAt: null,
+  });
+  expect(quota(instanceId, "claude-sonnet-4-6")).toEqual({
+    fiveHour: null,
+    fiveHourResetsAt: null,
+    weekly: 0,
+    weeklyResetsAt: null,
+  });
   expect(quota(ProviderInstanceId.make("agy"), "claude-opus-4-6")).toEqual({
     fiveHour: null,
+    fiveHourResetsAt: null,
     weekly: null,
+    weeklyResetsAt: null,
   });
 });

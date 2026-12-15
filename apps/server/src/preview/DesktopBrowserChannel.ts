@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bridges Playwright's WebSocket transport to the desktop's fds.
+// oxlint-disable effecttsgo/node-builtin-import -- Bridges Playwright's WebSocket transport to the desktop's fds.
 /** Playwright needs a CDP WebSocket; the secret loopback endpoint relays desktop debugger frames over bootstrap fds. */
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import * as NodeSocketServer from "@effect/platform-node/NodeSocketServer";
@@ -57,16 +57,21 @@ export class DesktopBrowserChannel extends Context.Service<
       key: DesktopTabKey,
       pointer: { readonly phase: "move" | "click"; readonly x: number; readonly y: number },
     ) => Effect.Effect<void>;
+    readonly viewerSize: (
+      key: DesktopTabKey,
+      size: { readonly width: number; readonly height: number } | null,
+    ) => Effect.Effect<void>;
     /** Never fails. A failed write means a broken channel; the next backend starts with no turns. */
     readonly turn: (threadId: string, active: boolean) => Effect.Effect<void>;
   }
 >()("t3/preview/DesktopBrowserChannel") {}
 
-const make = Effect.gen(function* () {
-  const config = yield* ServerConfig.ServerConfig;
-  const inputFd = config.desktopBrowserFd;
-  const daemon = desktopDaemon(config);
-  const controlFd = config.desktopBrowserControlFd;
+export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(function* <E = never>(
+  input: Stream.Stream<Uint8Array, Error>,
+  writeLine: (line: string) => Effect.Effect<void, E>,
+  detach?: Stream.Stream<unknown>,
+  isAvailable?: () => boolean,
+) {
   const changes = yield* PubSub.unbounded<{ key: DesktopTabKey; attached: boolean }>();
   const attachedTabs = new Map<string, DesktopTabKey>();
   // Missing reports protect desktop tabs until the renderer explicitly marks them hidden.
@@ -76,51 +81,18 @@ const make = Effect.gen(function* () {
   const inbound = new Map<string, Queue.Queue<string>>();
   const writeLock = yield* Semaphore.make(1);
 
-  if (inputFd === undefined || controlFd === undefined) {
-    return DesktopBrowserChannel.of({
-      available: false,
-      awaitAttached: Effect.fn("DesktopBrowserChannel.awaitAttached")(function () {
-        return Effect.succeed(false);
-      }),
-      detached: Stream.empty,
-      attached: Stream.empty,
-      isAttached: Effect.fn("DesktopBrowserChannel.isAttached")(function () {
-        return Effect.succeed(false);
-      }),
-      endpoint: Effect.fn("DesktopBrowserChannel.endpoint")(function () {
-        return Effect.die("No desktop app is attached to this server.");
-      }),
-      turn: Effect.fn("DesktopBrowserChannel.turn")(function () {
-        return Effect.void;
-      }),
-      pointer: Effect.fn("DesktopBrowserChannel.pointer")(function () {
-        return Effect.void;
-      }),
-      isShown: () => false,
-      awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function () {
-        return Effect.succeed(false);
-      }),
-      loadFailure: () => undefined,
-    });
-  }
-
   const command = (message: DesktopBrowserCommandType) =>
     writeLock.withPermits(1)(
       encodeCommand(message).pipe(
-        Effect.flatMap((line) => {
-          const payload = Buffer.from(`${line}\n`);
-          return daemon
-            ? Effect.sync(() => daemon.write(controlFd, payload))
-            : writeAllToFileDescriptor(controlFd, payload);
-        }),
+        Effect.flatMap((line) => writeLine(`${line}\n`)),
         Effect.catchCause((cause) =>
           Effect.logWarning("desktop browser command failed", { cause }),
         ),
       ),
     );
 
-  if (daemon) {
-    yield* Stream.fromEventListener(daemon.events, "detach").pipe(
+  if (detach) {
+    yield* detach.pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
           const tabs = [...attachedTabs.values()];
@@ -135,20 +107,7 @@ const make = Effect.gen(function* () {
     );
   }
 
-  // Use cancellable socket reads; filesystem pipe reads keep Node alive after scope shutdown.
-  const readable = yield* Effect.acquireRelease(
-    Effect.sync(
-      () =>
-        daemon?.input(inputFd) ??
-        new NodeNet.Socket({ fd: inputFd, readable: true, writable: false }),
-    ),
-    (stream) => Effect.sync(() => stream.destroy()),
-  );
-  yield* NodeStream.fromReadable<Uint8Array, Error>({
-    evaluate: () => readable,
-    closeOnDone: true,
-    onError: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  }).pipe(
+  yield* input.pipe(
     Stream.pipeThroughChannel(Ndjson.decode({ ignoreEmptyLines: true })),
     Stream.mapEffect((value) => decodeEvent(value).pipe(Effect.option)),
     Stream.runForEach((decoded) => {
@@ -261,7 +220,7 @@ const make = Effect.gen(function* () {
 
   return DesktopBrowserChannel.of({
     get available() {
-      return !daemon || daemon.isAttached();
+      return isAvailable ? isAvailable() : true;
     },
     awaitAttached: Effect.fn("DesktopBrowserChannel.awaitAttached")(function (key, timeout) {
       return Effect.scoped(
@@ -313,7 +272,73 @@ const make = Effect.gen(function* () {
     pointer: Effect.fn("DesktopBrowserChannel.pointer")(function (key, pointer) {
       return command({ type: "pointer", ...key, ...pointer });
     }),
+    viewerSize: Effect.fn("DesktopBrowserChannel.viewerSize")(function (key, size) {
+      return command({ type: "viewerSize", ...key, size });
+    }),
   });
+});
+
+const make = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const inputFd = config.desktopBrowserFd;
+  const controlFd = config.desktopBrowserControlFd;
+
+  if (inputFd === undefined || controlFd === undefined) {
+    return DesktopBrowserChannel.of({
+      available: false,
+      awaitAttached: Effect.fn("DesktopBrowserChannel.awaitAttached")(function () {
+        return Effect.succeed(false);
+      }),
+      detached: Stream.empty,
+      attached: Stream.empty,
+      isAttached: Effect.fn("DesktopBrowserChannel.isAttached")(function () {
+        return Effect.succeed(false);
+      }),
+      endpoint: Effect.fn("DesktopBrowserChannel.endpoint")(function () {
+        return Effect.die("No desktop app is attached to this server.");
+      }),
+      turn: Effect.fn("DesktopBrowserChannel.turn")(function () {
+        return Effect.void;
+      }),
+      pointer: Effect.fn("DesktopBrowserChannel.pointer")(function () {
+        return Effect.void;
+      }),
+      viewerSize: Effect.fn("DesktopBrowserChannel.viewerSize")(function () {
+        return Effect.void;
+      }),
+      isShown: () => false,
+      awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function () {
+        return Effect.succeed(false);
+      }),
+      loadFailure: () => undefined,
+    });
+  }
+
+  const daemon = desktopDaemon(config);
+  // Use cancellable socket reads; filesystem pipe reads keep Node alive after scope shutdown.
+  const readable = yield* Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        daemon?.input(inputFd) ??
+        new NodeNet.Socket({ fd: inputFd, readable: true, writable: false }),
+    ),
+    (stream) => Effect.sync(() => stream.destroy()),
+  );
+  return yield* makeFromInput(
+    NodeStream.fromReadable<Uint8Array, Error>({
+      evaluate: () => readable,
+      closeOnDone: true,
+      onError: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }),
+    (line) => {
+      const payload = Buffer.from(line);
+      return daemon
+        ? Effect.sync(() => daemon.write(controlFd, payload))
+        : writeAllToFileDescriptor(controlFd, payload);
+    },
+    daemon ? Stream.fromEventListener(daemon.events, "detach") : undefined,
+    daemon ? () => daemon.isAttached() : undefined,
+  );
 });
 
 export const layer = Layer.effect(DesktopBrowserChannel, make);

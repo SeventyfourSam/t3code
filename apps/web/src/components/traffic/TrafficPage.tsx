@@ -197,30 +197,30 @@ export function TrafficPage() {
   };
 
   const windowLabel = (hours: WindowHoursChoice): string => {
-    if (hours === 1) return gt("1h");
-    if (hours === 6) return gt("6h");
-    if (hours === 24) return gt("24h");
-    return gt("7d");
+    if (hours === 1) return gt`1h`;
+    if (hours === 6) return gt`6h`;
+    if (hours === 24) return gt`24h`;
+    return gt`7d`;
   };
 
   const reasonLabel = (reason: TrafficColdStartReason): string => {
     switch (reason) {
       case "turn":
-        return gt("Turn");
+        return gt`Turn`;
       case "quota_renew":
-        return gt("Quota renew");
+        return gt`Quota renew`;
       case "manual_refresh":
-        return gt("Manual refresh");
+        return gt`Manual refresh`;
       case "auth":
-        return gt("Auth");
+        return gt`Auth`;
       case "history_sync":
-        return gt("History sync");
+        return gt`History sync`;
       case "probe":
-        return gt("Probe");
+        return gt`Probe`;
       case "title":
-        return gt("Title");
+        return gt`Title`;
       case "other":
-        return gt("Other");
+        return gt`Other`;
     }
   };
 
@@ -233,7 +233,7 @@ export function TrafficPage() {
       : 0;
 
   return (
-    <AppRouteModal label={gt("Traffic monitor")}>
+    <AppRouteModal label={gt`Traffic monitor`}>
       <div className="flex h-full min-h-0 flex-col bg-background">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -274,7 +274,7 @@ export function TrafficPage() {
                   if (value) setSelectedEnvId(value as EnvironmentId);
                 }}
               >
-                <SelectTrigger size="sm" aria-label={gt("Environment")}>
+                <SelectTrigger size="sm" aria-label={gt`Environment`}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectPopup>
@@ -318,7 +318,7 @@ export function TrafficPage() {
             <Button
               size="icon-sm"
               variant="outline"
-              aria-label={gt("Refresh traffic data")}
+              aria-label={gt`Refresh traffic data`}
               onClick={refreshSnapshot}
             >
               <RefreshIcon refreshing={isRefreshing} />
@@ -592,7 +592,7 @@ export function TrafficPage() {
                                     />
                                   </div>
                                   <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                                    {gt("{count} conn", { count: row.connections })} ·{" "}
+                                    {gt`${{ count: row.connections }} conn`} ·{" "}
                                     {row.processes.slice(0, 2).join(", ")}
                                   </span>
                                 </div>
@@ -875,7 +875,7 @@ function TrafficTimelineCard({
                   hovered.otherBytes,
               )}
               {hovered.coldStarts > 0
-                ? ` · ${gt("{count} cold starts", { count: hovered.coldStarts })}`
+                ? ` · ${gt`${{ count: hovered.coldStarts }} cold starts`}`
                 : ""}
               {hovered.idleViolations > 0 ? ` (${hovered.idleViolations}!)` : ""}
             </span>

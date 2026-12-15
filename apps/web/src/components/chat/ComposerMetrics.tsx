@@ -112,11 +112,8 @@ export function ComposerMetrics(props: {
   const activeImagesSummary =
     metrics.activeImageCount != null && metrics.activeImageCount > 0
       ? imageSizeLabel !== null
-        ? gt("Active images: {count} (~{size}/turn)", {
-            count: metrics.activeImageCount,
-            size: imageSizeLabel,
-          })
-        : gt("Active images: {count}", { count: metrics.activeImageCount })
+        ? gt`Active images: ${{ count: metrics.activeImageCount }} (~${{ size: imageSizeLabel }}/turn)`
+        : gt`Active images: ${{ count: metrics.activeImageCount }}`
       : null;
 
   const contextClickable =
@@ -192,7 +189,7 @@ export function ComposerMetrics(props: {
                 {contextRange !== null ? (
                   <div>
                     <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-2xs text-muted-foreground">{gt("Context usage")}</span>
+                      <span className="text-2xs text-muted-foreground">{gt`Context usage`}</span>
                       <span className="inline-flex items-baseline gap-1.5 font-semibold tabular-nums text-popover-foreground">
                         <span>{contextRange}</span>
                         {pct !== null ? (
@@ -215,7 +212,7 @@ export function ComposerMetrics(props: {
 
                 {imageCount > 0 ? (
                   <div className="flex items-center justify-between gap-3 text-2xs tabular-nums">
-                    <span className="text-muted-foreground">{gt("Active images")}</span>
+                    <span className="text-muted-foreground">{gt`Active images`}</span>
                     <span
                       className={cn(
                         imageTone === "danger"
@@ -226,10 +223,7 @@ export function ComposerMetrics(props: {
                       )}
                     >
                       {imageSizeLabel !== null
-                        ? gt("{count} · ~{size}/turn", {
-                            count: imageCount,
-                            size: imageSizeLabel,
-                          })
+                        ? gt`${{ count: imageCount }} · ~${{ size: imageSizeLabel }}/turn`
                         : String(imageCount)}
                     </span>
                   </div>
@@ -245,8 +239,8 @@ export function ComposerMetrics(props: {
                           className="size-1.5 shrink-0 rounded-full bg-destructive"
                         />
                         {metrics.compactionAdvice.decision === "suggest_new_thread"
-                          ? gt("New thread suggested")
-                          : gt("Compact suggested")}
+                          ? gt`New thread suggested`
+                          : gt`Compact suggested`}
                       </div>
                       <div className="text-xs leading-relaxed text-popover-foreground/90">
                         {metrics.compactionAdvice.reason}
@@ -259,7 +253,7 @@ export function ComposerMetrics(props: {
                   <>
                     <div className="h-px bg-border" />
                     <div className="text-2xs text-muted-foreground">
-                      {gt("Wait for the current turn to finish before compacting")}
+                      {gt`Wait for the current turn to finish before compacting`}
                     </div>
                   </>
                 ) : null}
@@ -278,7 +272,7 @@ export function ComposerMetrics(props: {
               detail !== null
                 ? `${label} · ${detail}`
                 : isQuotaRefresh
-                  ? `${label} · ${gt("Refresh")}`
+                  ? `${label} · ${gt`Refresh`}`
                   : label;
             tooltipLabel = textLabel;
             tooltipKey = textLabel;
@@ -339,34 +333,27 @@ export function ComposerMetrics(props: {
       <AlertDialog open={compactDialogOpen} onOpenChange={setCompactDialogOpen}>
         <AlertDialogPopup>
           <AlertDialogHeader>
-            <AlertDialogTitle>{gt("Compact conversation context?")}</AlertDialogTitle>
+            <AlertDialogTitle>{gt`Compact conversation context?`}</AlertDialogTitle>
             <AlertDialogDescription>
               <span className="block">
                 {contextRange !== null
-                  ? gt(
-                      "Current context usage is {range}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
-                      { range: contextRange },
-                    )
-                  : gt(
-                      "Compaction summarizes earlier turns and clears old tool outputs and images from the active window.",
-                    )}
+                  ? gt`Current context usage is ${{ range: contextRange }}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`
+                  : gt`Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`}
               </span>
               {activeImagesSummary !== null ? (
                 <span className="mt-2 block text-foreground">{activeImagesSummary}</span>
               ) : null}
               {metrics.compactionAdvice !== null ? (
                 <span className="mt-2 block text-foreground">
-                  {gt("Evaluation note: {reason}", { reason: metrics.compactionAdvice.reason })}
+                  {gt`Evaluation note: ${{ reason: metrics.compactionAdvice.reason }}`}
                 </span>
               ) : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>
-              {gt("Cancel")}
-            </AlertDialogClose>
+            <AlertDialogClose render={<Button variant="outline" />}>{gt`Cancel`}</AlertDialogClose>
             <Button variant="destructive" onClick={handleConfirmCompact}>
-              {gt("Compact")}
+              {gt`Compact`}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>
