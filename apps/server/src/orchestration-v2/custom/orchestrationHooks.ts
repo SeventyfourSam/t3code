@@ -1,20 +1,11 @@
+import type * as C from "@t3tools/contracts";
 import {
-  AuthOrchestrationOperateScope,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
-  type OrchestrationV2ContextHandoff,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2IdleCompaction,
-  type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ThreadProjection,
-  type ProviderSessionId,
-  type ThreadId,
 } from "@t3tools/contracts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type * as PA from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Clock from "effect/Clock";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -24,6 +15,12 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+
+type PT = C.OrchestrationV2ProviderThread;
+type Caps = C.OrchestrationV2ProviderCapabilities;
+type Proj = C.OrchestrationV2ThreadProjection;
+type Ev = C.OrchestrationV2DomainEvent;
+type Runtime = PA.ProviderAdapterSessionRuntime;
 
 export const CROSS_PROVIDER_HANDOFF_REJECTION =
   "Claude Code cannot receive conversation history from another provider. Start a new Claude Code thread to continue.";
@@ -35,111 +32,74 @@ export const CROSS_PROVIDER_HANDOFF_FAILURE = {
   message: CROSS_PROVIDER_HANDOFF_REJECTION,
 } as const;
 
-export const UPSTREAM_CONNECTION_RECHECK_MS = 30 * 1000;
+export const UPSTREAM_CONNECTION_RECHECK_MS = 30_000;
 
-export function blocksCrossProviderHandoff(
-  capabilities: OrchestrationV2ProviderCapabilities,
-  target: ProviderInstanceId,
-  source: ProviderInstanceId | null | undefined,
-): boolean {
-  return (
-    capabilities.context.acceptsCrossProviderHandoff === false &&
-    source != null &&
-    source !== target
-  );
-}
-
-export function pendingContextHandoffs(
-  handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
-  nativeThreadId: string | undefined,
-) {
-  return handoffs.filter(
-    (handoff) =>
-      nativeThreadId === undefined ||
-      handoff.delivery?.nativeThreadId !== nativeThreadId ||
-      handoff.delivery.status === "pending",
-  );
-}
+export const blocksCrossProviderHandoff = (
+  capabilities: Caps,
+  target: C.ProviderInstanceId,
+  source: C.ProviderInstanceId | null | undefined,
+): boolean =>
+  capabilities.context.acceptsCrossProviderHandoff === false && source != null && source !== target;
 
 export function hasForeignHandoffSource(
-  projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "contextTransfers" | "providerThreads" | "runs"
-  >,
-  handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
-  target: ProviderInstanceId,
+  projection: Pick<Proj, "contextTransfers" | "providerThreads" | "runs">,
+  handoffs: ReadonlyArray<C.OrchestrationV2ContextHandoff>,
+  target: C.ProviderInstanceId,
 ): boolean {
   if (handoffs.length === 0) return false;
   const transfers = new Map(
-    projection.contextTransfers.map((transfer) => [transfer.id, transfer.sourceProviderInstanceId]),
+    projection.contextTransfers.map((t) => [t.id, t.sourceProviderInstanceId]),
   );
-  const providers = new Map(
-    projection.providerThreads.map((thread) => [thread.id, thread.providerInstanceId]),
-  );
-  const runs = new Map(projection.runs.map((run) => [run.id, run.providerInstanceId]));
-  const foreign = (source: ProviderInstanceId | null | undefined) =>
-    source != null && source !== target;
+  const providers = new Map(projection.providerThreads.map((t) => [t.id, t.providerInstanceId]));
+  const runs = new Map(projection.runs.map((r) => [r.id, r.providerInstanceId]));
+  const foreign = (s: C.ProviderInstanceId | null | undefined) => s != null && s !== target;
   return handoffs.some(
-    (handoff) =>
-      (handoff.transferId != null && foreign(transfers.get(handoff.transferId))) ||
-      handoff.fromProviderThreadIds.some((id) => foreign(providers.get(id))) ||
-      handoff.history?.messages.some(
-        (message) =>
-          (message.runId !== null && foreign(runs.get(message.runId))) ||
-          (message.providerThreadId !== null && foreign(providers.get(message.providerThreadId))),
+    (h) =>
+      (h.transferId != null && foreign(transfers.get(h.transferId))) ||
+      h.fromProviderThreadIds.some((id) => foreign(providers.get(id))) ||
+      h.history?.messages.some(
+        (m) =>
+          (m.runId !== null && foreign(runs.get(m.runId))) ||
+          (m.providerThreadId !== null && foreign(providers.get(m.providerThreadId))),
       ),
   );
 }
 
-export function blocksCrossProviderSwitch(input: {
+export function blocksCrossProviderSwitch(i: {
   readonly freshContext: boolean | undefined;
   readonly transitionType: string;
-  readonly targetCapabilities: OrchestrationV2ProviderCapabilities | undefined;
-  readonly targetInstanceId: ProviderInstanceId;
-  readonly projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "thread" | "providerSessions" | "providerThreads"
-  >;
-  readonly currentSession: OrchestrationV2ProviderSession | undefined;
+  readonly targetCapabilities: Caps | undefined;
+  readonly targetInstanceId: C.ProviderInstanceId;
+  readonly projection: Pick<Proj, "thread" | "providerSessions" | "providerThreads">;
+  readonly currentSession: C.OrchestrationV2ProviderSession | undefined;
 }): boolean {
-  if (
-    input.freshContext ||
-    input.transitionType !== "create_with_handoff" ||
-    input.targetCapabilities === undefined
-  ) {
+  if (i.freshContext || i.transitionType !== "create_with_handoff" || !i.targetCapabilities)
     return false;
-  }
-  const sourceThread = input.projection.providerThreads.find(
-    (thread) => thread.id === input.projection.thread.activeProviderThreadId,
-  );
-  const sourceInstanceId =
-    sourceThread?.providerInstanceId ??
-    input.currentSession?.providerInstanceId ??
-    (input.projection.thread.historyOrigin === "v1_import"
-      ? input.projection.thread.modelSelection.instanceId
-      : undefined);
-  return blocksCrossProviderHandoff(
-    input.targetCapabilities,
-    input.targetInstanceId,
-    sourceInstanceId,
-  );
+  const { thread, providerThreads } = i.projection;
+  const srcId =
+    providerThreads.find((t) => t.id === thread.activeProviderThreadId)?.providerInstanceId ??
+    i.currentSession?.providerInstanceId ??
+    (thread.historyOrigin === "v1_import" ? thread.modelSelection.instanceId : undefined);
+  return blocksCrossProviderHandoff(i.targetCapabilities, i.targetInstanceId, srcId);
 }
 
-export function hasBlockedCrossProviderHandoffs(input: {
-  readonly capabilities: OrchestrationV2ProviderCapabilities;
+export function hasBlockedCrossProviderHandoffs(i: {
+  readonly capabilities: Caps;
   readonly nativeThreadId: string | undefined;
-  readonly handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
-  readonly sideChatHandoff: OrchestrationV2ContextHandoff | undefined;
-  readonly projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "contextTransfers" | "providerThreads" | "runs"
-  >;
-  readonly targetInstanceId: ProviderInstanceId;
+  readonly handoffs: ReadonlyArray<C.OrchestrationV2ContextHandoff>;
+  readonly sideChatHandoff: C.OrchestrationV2ContextHandoff | undefined;
+  readonly projection: Pick<Proj, "contextTransfers" | "providerThreads" | "runs">;
+  readonly targetInstanceId: C.ProviderInstanceId;
 }): boolean {
-  if (input.capabilities.context.acceptsCrossProviderHandoff !== false) return false;
-  const pending = pendingContextHandoffs(input.handoffs, input.nativeThreadId);
-  if (input.sideChatHandoff) pending.push(input.sideChatHandoff);
-  return hasForeignHandoffSource(input.projection, pending, input.targetInstanceId);
+  if (i.capabilities.context.acceptsCrossProviderHandoff !== false) return false;
+  const pending = i.handoffs.filter(
+    (h) =>
+      i.nativeThreadId === undefined ||
+      h.delivery?.nativeThreadId !== i.nativeThreadId ||
+      h.delivery.status === "pending",
+  );
+  if (i.sideChatHandoff) pending.push(i.sideChatHandoff);
+  return hasForeignHandoffSource(i.projection, pending, i.targetInstanceId);
 }
 
 export const CUSTOM_ORCHESTRATION_EFFECT_REQUEST_SCHEMAS = [
@@ -176,97 +136,74 @@ export const CUSTOM_REPLAY_SAFE_EFFECT_TYPES = [
 ] as const;
 
 export function stripContextGuardianIdleCompaction<
-  T extends { readonly idleCompaction?: OrchestrationV2IdleCompaction | undefined },
+  T extends { readonly idleCompaction?: C.OrchestrationV2IdleCompaction | undefined },
 >(value: T): T {
   if (value.idleCompaction !== "contextGuardian") return value;
-  const { idleCompaction: _idleCompaction, ...rest } = value;
+  const { idleCompaction: _, ...rest } = value;
   return rest as T;
 }
 
 export function projectCustomMessageEventForWire(
-  event: Extract<OrchestrationV2DomainEvent, { readonly type: "message.updated" }>,
-): OrchestrationV2DomainEvent {
+  event: Extract<Ev, { readonly type: "message.updated" }>,
+): Ev {
   const payload = stripContextGuardianIdleCompaction(event.payload);
   return payload === event.payload ? event : { ...event, payload };
 }
 
-export function canLoadRollbackContext(
-  thread: Pick<
-    OrchestrationV2ThreadProjection["thread"],
-    "activeProviderThreadId" | "modelSelection"
-  >,
-  providerThread: OrchestrationV2ProviderThread | undefined,
-): boolean {
-  if (providerThread === undefined) return false;
-  const hasHandle =
-    providerThread.providerSessionId !== null ||
-    providerThread.nativeThreadRef?.strength === "strong";
-  if (!hasHandle) return false;
-  return (
-    providerThread.id === thread.activeProviderThreadId ||
-    (providerThread.nativeHistoryPrunedAt == null &&
-      providerThread.status !== "closed" &&
-      providerThread.providerInstanceId === thread.modelSelection.instanceId)
-  );
-}
+const hasHandle = (pt: PT) =>
+  pt.providerSessionId !== null || pt.nativeThreadRef?.strength === "strong";
 
-export function isInvalidRollbackProviderThread(
-  providerThread: OrchestrationV2ProviderThread | undefined,
-  providerSession: OrchestrationV2ProviderSession | undefined,
-): boolean {
-  return (
-    providerThread === undefined ||
-    providerThread.driver === "antigravity" ||
-    (providerSession !== undefined &&
-      (!providerSession.capabilities.checkpointing.providerCanRollbackConversation ||
-        !providerSession.capabilities.threads.canRollbackThread)) ||
-    (providerThread.providerSessionId === null &&
-      providerThread.nativeThreadRef?.strength !== "strong")
-  );
-}
+export const canLoadRollbackContext = (
+  thread: Pick<Proj["thread"], "activeProviderThreadId" | "modelSelection">,
+  pt: PT | undefined,
+): boolean =>
+  pt !== undefined &&
+  hasHandle(pt) &&
+  (pt.id === thread.activeProviderThreadId ||
+    (pt.nativeHistoryPrunedAt == null &&
+      pt.status !== "closed" &&
+      pt.providerInstanceId === thread.modelSelection.instanceId));
 
-export function isCrossCoreRollbackUnavailable(
-  providerThread: OrchestrationV2ProviderThread,
-  activeProviderThreadId: ProviderThreadId | null,
-): boolean {
-  return (
-    providerThread.id !== activeProviderThreadId &&
-    (providerThread.nativeHistoryPrunedAt != null || providerThread.status === "closed")
-  );
-}
+export const isInvalidRollbackProviderThread = (
+  pt: PT | undefined,
+  session: C.OrchestrationV2ProviderSession | undefined,
+): boolean =>
+  pt === undefined ||
+  pt.driver === "antigravity" ||
+  (session !== undefined &&
+    (!session.capabilities.checkpointing.providerCanRollbackConversation ||
+      !session.capabilities.threads.canRollbackThread)) ||
+  !hasHandle(pt);
 
-export const detachSupersededActiveCore = <E1, E2>(input: {
+export const isCrossCoreRollbackUnavailable = (
+  pt: PT,
+  activeId: C.ProviderThreadId | null,
+): boolean => pt.id !== activeId && (pt.nativeHistoryPrunedAt != null || pt.status === "closed");
+
+export const detachSupersededActiveCore = <E1, E2>(i: {
   readonly isCrossCoreRollback: boolean;
-  readonly threadId: ThreadId;
-  readonly activeProviderThreadId: ProviderThreadId | null;
-  readonly targetProviderSessionId: ProviderSessionId | null;
-  readonly getProviderThreads: Effect.Effect<
-    { readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread> },
-    E1
-  >;
+  readonly threadId: C.ThreadId;
+  readonly activeProviderThreadId: C.ProviderThreadId | null;
+  readonly targetProviderSessionId: C.ProviderSessionId | null;
+  readonly getProviderThreads: Effect.Effect<{ readonly providerThreads: ReadonlyArray<PT> }, E1>;
   readonly detachSession: (args: {
-    readonly providerSessionId: ProviderSessionId;
-    readonly threadId: ThreadId;
+    readonly providerSessionId: C.ProviderSessionId;
+    readonly threadId: C.ThreadId;
     readonly detail: string;
   }) => Effect.Effect<unknown, E2>;
 }): Effect.Effect<void> =>
-  !input.isCrossCoreRollback || input.activeProviderThreadId === null
+  !i.isCrossCoreRollback || i.activeProviderThreadId === null
     ? Effect.void
     : Effect.gen(function* () {
-        const { providerThreads } = yield* input.getProviderThreads.pipe(
-          Effect.orElseSucceed(() => ({
-            providerThreads: [] as ReadonlyArray<OrchestrationV2ProviderThread>,
-          })),
+        const { providerThreads } = yield* i.getProviderThreads.pipe(
+          Effect.orElseSucceed(() => ({ providerThreads: [] as ReadonlyArray<PT> })),
         );
-        const superseded = providerThreads.find((c) => c.id === input.activeProviderThreadId);
-        if (
-          superseded?.providerSessionId != null &&
-          superseded.providerSessionId !== input.targetProviderSessionId
-        ) {
-          yield* input
+        const sup = providerThreads.find((c) => c.id === i.activeProviderThreadId);
+        if (sup?.providerSessionId != null && sup.providerSessionId !== i.targetProviderSessionId) {
+          yield* i
             .detachSession({
-              providerSessionId: superseded.providerSessionId,
-              threadId: input.threadId,
+              providerSessionId: sup.providerSessionId,
+              threadId: i.threadId,
               detail: "Rolled back to an earlier conversation core.",
             })
             .pipe(Effect.ignore);
@@ -275,39 +212,32 @@ export const detachSupersededActiveCore = <E1, E2>(input: {
 
 export const collectSupersededCoreCloseEvents = Effect.fn(
   "OrchestrationHooks.collectSupersededCoreCloseEvents",
-)(function* <E1, E2>(input: {
-  readonly threadId: ThreadId;
-  readonly targetProviderThreadId: ProviderThreadId;
+)(function* <E1, E2>(i: {
+  readonly threadId: C.ThreadId;
+  readonly targetProviderThreadId: C.ProviderThreadId;
   readonly targetOrdinal: number;
   readonly now: DateTime.Utc;
-  readonly getProviderThreads: Effect.Effect<
-    { readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread> },
-    E1
-  >;
+  readonly getProviderThreads: Effect.Effect<{ readonly providerThreads: ReadonlyArray<PT> }, E1>;
   readonly makeEvent: (
-    event: Omit<
-      Extract<OrchestrationV2DomainEvent, { readonly type: "provider-thread.updated" }>,
-      "id"
-    >,
-  ) => Effect.Effect<OrchestrationV2DomainEvent, E2>;
-}): Effect.fn.Return<ReadonlyArray<OrchestrationV2DomainEvent>, E1 | E2> {
-  const { providerThreads } = yield* input.getProviderThreads;
-  const events: Array<OrchestrationV2DomainEvent> = [];
-  for (const core of providerThreads) {
+    event: Omit<Extract<Ev, { readonly type: "provider-thread.updated" }>, "id">,
+  ) => Effect.Effect<Ev, E2>;
+}): Effect.fn.Return<ReadonlyArray<Ev>, E1 | E2> {
+  const events: Ev[] = [];
+  for (const core of (yield* i.getProviderThreads).providerThreads) {
     if (
-      core.id !== input.targetProviderThreadId &&
+      core.id !== i.targetProviderThreadId &&
       core.ownerNodeId === null &&
-      (core.firstRunOrdinal ?? 0) > input.targetOrdinal &&
+      (core.firstRunOrdinal ?? 0) > i.targetOrdinal &&
       core.status !== "closed"
     ) {
       events.push(
-        yield* input.makeEvent({
+        yield* i.makeEvent({
           type: "provider-thread.updated",
-          threadId: input.threadId,
+          threadId: i.threadId,
           driver: core.driver,
           providerInstanceId: core.providerInstanceId,
-          occurredAt: input.now,
-          payload: { ...core, status: "closed", pendingRollover: false, updatedAt: input.now },
+          occurredAt: i.now,
+          payload: { ...core, status: "closed", pendingRollover: false, updatedAt: i.now },
         }),
       );
     }
@@ -316,48 +246,50 @@ export const collectSupersededCoreCloseEvents = Effect.fn(
 });
 
 export const probeActiveUpstreamConnection = (
-  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
+  runtime: Runtime,
   skip: boolean,
 ): Effect.Effect<boolean> =>
-  skip || runtime.hasActiveUpstreamConnection === undefined
+  skip || !runtime.hasActiveUpstreamConnection
     ? Effect.succeed(false)
     : runtime.hasActiveUpstreamConnection.pipe(Effect.catchCause(() => Effect.succeed(false)));
 
 export const shouldDeferThreadUnloadForUpstream = Effect.fn(
   "OrchestrationHooks.shouldDeferThreadUnloadForUpstream",
-)(function* (input: {
+)(function* (i: {
   readonly archive: boolean;
-  readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
+  readonly runtime: Runtime;
   readonly pinnedSinceMs: number | null;
   readonly maxIdlePinMs: number;
 }) {
-  if (input.archive || input.runtime.hasActiveUpstreamConnection === undefined) return false;
-  const now = yield* Clock.currentTimeMillis;
-  const pinnedForMs = input.pinnedSinceMs === null ? 0 : now - input.pinnedSinceMs;
-  if (pinnedForMs >= input.maxIdlePinMs) return false;
-  return yield* probeActiveUpstreamConnection(input.runtime, false);
+  if (i.archive || !i.runtime.hasActiveUpstreamConnection) return false;
+  if (
+    i.pinnedSinceMs !== null &&
+    (yield* Clock.currentTimeMillis) - i.pinnedSinceMs >= i.maxIdlePinMs
+  )
+    return false;
+  return yield* probeActiveUpstreamConnection(i.runtime, false);
 });
 
 export function makeInstanceReplacementGuard<
   TEntry extends {
     readonly openedInstanceIdentity: object | undefined;
     readonly runtime: {
-      readonly instanceId: ProviderInstanceId;
-      readonly providerSessionId: ProviderSessionId;
+      readonly instanceId: C.ProviderInstanceId;
+      readonly providerSessionId: C.ProviderSessionId;
     };
   },
->(input: {
+>(i: {
   readonly sessions: Ref.Ref<Map<string, TEntry>>;
-  readonly sessionKey: (providerSessionId: ProviderSessionId) => string;
+  readonly sessionKey: (sid: C.ProviderSessionId) => string;
   readonly instanceIdentity:
-    | ((instanceId: ProviderInstanceId) => Effect.Effect<object | undefined>)
+    | ((id: C.ProviderInstanceId) => Effect.Effect<object | undefined>)
     | undefined;
   readonly subscribeChanges:
     | Effect.Effect<PubSub.Subscription<void>, never, Scope.Scope>
     | undefined;
   readonly layerScope: Scope.Scope;
   readonly releaseReplaced: (args: {
-    readonly providerSessionId: ProviderSessionId;
+    readonly providerSessionId: C.ProviderSessionId;
     readonly detail: string;
     readonly keepIf: Effect.Effect<boolean>;
   }) => Effect.Effect<void>;
@@ -365,33 +297,31 @@ export function makeInstanceReplacementGuard<
   const releaseIfReplaced = Effect.fn("OrchestrationHooks.releaseIfInstanceReplaced")(function* (
     entry: TEntry,
   ) {
-    if (entry.openedInstanceIdentity === undefined || input.instanceIdentity === undefined) {
-      return false;
-    }
     if (
-      (yield* input.instanceIdentity(entry.runtime.instanceId)) === entry.openedInstanceIdentity
-    ) {
+      !entry.openedInstanceIdentity ||
+      !i.instanceIdentity ||
+      (yield* i.instanceIdentity(entry.runtime.instanceId)) === entry.openedInstanceIdentity
+    )
       return false;
-    }
-    const providerSessionId = entry.runtime.providerSessionId;
-    yield* input.releaseReplaced({
+    const { providerSessionId, instanceId } = entry.runtime;
+    yield* i.releaseReplaced({
       providerSessionId,
-      detail: `Provider instance ${entry.runtime.instanceId} configuration changed; reopening the provider session.`,
-      keepIf: Ref.get(input.sessions).pipe(
-        Effect.map((current) => current.get(input.sessionKey(providerSessionId)) !== entry),
+      detail: `Provider instance ${instanceId} configuration changed; reopening the provider session.`,
+      keepIf: Ref.get(i.sessions).pipe(
+        Effect.map((cur) => cur.get(i.sessionKey(providerSessionId)) !== entry),
       ),
     });
     return true;
   });
   const watch: Effect.Effect<void> =
-    input.subscribeChanges === undefined || input.instanceIdentity === undefined
+    !i.subscribeChanges || !i.instanceIdentity
       ? Effect.void
       : Effect.scoped(
-          input.subscribeChanges.pipe(
+          i.subscribeChanges.pipe(
             Effect.flatMap((changes) =>
               Stream.runForEach(Stream.fromSubscription(changes), () =>
-                Effect.flatMap(Ref.get(input.sessions), (current) =>
-                  Effect.forEach([...current.values()], releaseIfReplaced, {
+                Effect.flatMap(Ref.get(i.sessions), (cur) =>
+                  Effect.forEach([...cur.values()], releaseIfReplaced, {
                     concurrency: "unbounded",
                     discard: true,
                   }),
@@ -399,36 +329,24 @@ export function makeInstanceReplacementGuard<
               ),
             ),
           ),
-        ).pipe(Effect.forkIn(input.layerScope, { startImmediately: true }), Effect.asVoid);
+        ).pipe(Effect.forkIn(i.layerScope, { startImmediately: true }), Effect.asVoid);
   return { releaseIfReplaced, watch };
 }
 
-export function hasOperateScope(session: { readonly scopes: ReadonlySet<string> }): boolean {
-  return session.scopes.has(AuthOrchestrationOperateScope);
-}
-
-export function isRetryOutcome(
+export const isRetryOutcome = (
   outcome: void | string | { readonly retryAfterMs: number },
-): outcome is "retry" | { readonly retryAfterMs: number } {
-  return outcome === "retry" || (typeof outcome === "object" && outcome !== null);
-}
+): outcome is "retry" | { readonly retryAfterMs: number } =>
+  outcome === "retry" || (typeof outcome === "object" && outcome !== null);
 
-export function providerThreadNeedsExistingRow(
-  payload: OrchestrationV2ProviderThread,
-  pendingBackgroundTasksNeedStamps: (
-    tasks: NonNullable<OrchestrationV2ProviderThread["pendingBackgroundTasks"]>,
-  ) => boolean,
-): boolean {
-  return (
-    payload.pendingRollover === undefined ||
-    payload.nativeHistoryPrunedAt === undefined ||
-    payload.freedNativeBytes === undefined ||
-    pendingBackgroundTasksNeedStamps(payload.pendingBackgroundTasks ?? [])
-  );
-}
+export const providerThreadNeedsExistingRow = (
+  p: PT,
+  pendingBackgroundTasksNeedStamps: (tasks: NonNullable<PT["pendingBackgroundTasks"]>) => boolean,
+): boolean =>
+  p.pendingRollover === undefined ||
+  p.nativeHistoryPrunedAt === undefined ||
+  p.freedNativeBytes === undefined ||
+  pendingBackgroundTasksNeedStamps(p.pendingBackgroundTasks ?? []);
 
-export function optionCapabilities<
-  T extends { readonly capabilities: OrchestrationV2ProviderCapabilities },
->(opt: Option.Option<T>): OrchestrationV2ProviderCapabilities | undefined {
-  return Option.isSome(opt) ? opt.value.capabilities : undefined;
-}
+export const optionCapabilities = <T extends { readonly capabilities: Caps }>(
+  opt: Option.Option<T>,
+): Caps | undefined => (Option.isSome(opt) ? opt.value.capabilities : undefined);

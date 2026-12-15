@@ -1,11 +1,5 @@
-import {
-  CommandId,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  ProviderSessionId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import type * as C from "@t3tools/contracts";
+import { CommandId, ProviderSessionId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -33,43 +27,48 @@ export class NativeHistoryDeletionError extends Schema.TaggedError<NativeHistory
   "NativeHistoryDeletionError",
   { message: Schema.String },
 ) {}
-const isNativeHistoryDeletionError = Schema.is(NativeHistoryDeletionError);
-const failure = (message: string) => new NativeHistoryDeletionError({ message });
-const toDeletionError = (cause: unknown) =>
-  isNativeHistoryDeletionError(cause)
-    ? cause
-    : failure(cause instanceof Error ? cause.message : String(cause));
+
+type Err = NativeHistoryDeletionError;
+const isErr = Schema.is(NativeHistoryDeletionError);
+const failMsg = (message: string) => new NativeHistoryDeletionError({ message });
+const toErr = (e: unknown) => (isErr(e) ? e : failMsg(e instanceof Error ? e.message : String(e)));
 const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const SESSION_DELETE_DRIVERS = new Set(["codex", "opencode", "claudeAgent"]);
-
-export interface RetiredNativeSessionDeleteInput {
-  readonly threadId: ThreadId;
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly driver: ProviderDriverKind;
-  readonly nativeId: string;
-  readonly historyProfile?: string;
-  readonly storeCwd?: string;
-}
+const FINALIZE_TABLES = [
+  "providerThreads",
+  "providerTurns",
+  "providerSessions",
+  "runs",
+  "nodes",
+  "attempts",
+  "runtimeRequests",
+  "subagents",
+] as const;
 
 export class NativeHistoryDeletion extends Context.Reference<{
   readonly remove: (
-    threadId: ThreadId,
-    commandId: CommandId,
+    threadId: C.ThreadId,
+    commandId: C.CommandId,
     target: Target,
-  ) => Effect.Effect<void, NativeHistoryDeletionError>;
-  readonly removeRetiredNativeSession: (
-    input: RetiredNativeSessionDeleteInput,
-  ) => Effect.Effect<boolean, NativeHistoryDeletionError>;
+  ) => Effect.Effect<void, Err>;
+  readonly removeRetiredNativeSession: (input: {
+    readonly threadId: C.ThreadId;
+    readonly providerInstanceId: C.ProviderInstanceId;
+    readonly driver: C.ProviderDriverKind;
+    readonly nativeId: string;
+    readonly historyProfile?: string;
+    readonly storeCwd?: string;
+  }) => Effect.Effect<boolean, Err>;
   readonly finalize: (
-    threadId: ThreadId,
-    commandId: CommandId,
+    threadId: C.ThreadId,
+    commandId: C.CommandId,
     target: Finalize,
-  ) => Effect.Effect<void, NativeHistoryDeletionError>;
+  ) => Effect.Effect<void, Err>;
 }>("t3/NativeHistoryDeletion", {
   defaultValue: () => ({
-    remove: () => Effect.fail(failure("Native history service is unavailable.")),
+    remove: () => Effect.fail(failMsg("Native history service is unavailable.")),
     removeRetiredNativeSession: () => Effect.succeed(false),
-    finalize: () => Effect.fail(failure("Native history service is unavailable.")),
+    finalize: () => Effect.fail(failMsg("Native history service is unavailable.")),
   }),
 }) {}
 
@@ -87,20 +86,20 @@ export const layer = Layer.effect(
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const outbox = yield* Outbox.EffectOutboxV2;
 
-    const findOtherOwners = (
-      threadId: ThreadId,
-      providerInstanceId: ProviderInstanceId,
-      driver: ProviderDriverKind,
+    const findOwners = (
+      threadId: C.ThreadId,
+      instId: C.ProviderInstanceId,
+      driver: C.ProviderDriverKind,
       nativeIdsJson: string,
       excludePending: boolean,
     ) => sql<{ thread_id: string }>`
       WITH owners(thread_id) AS (
         SELECT provider.thread_id FROM orchestration_v2_projection_provider_threads provider
-        WHERE provider.provider_instance_id = ${providerInstanceId} AND provider.driver = ${driver}
+        WHERE provider.provider_instance_id = ${instId} AND provider.driver = ${driver}
           AND json_extract(provider.payload_json, '$.nativeThreadRef.nativeId') IN (SELECT value FROM json_each(${nativeIdsJson}))
         UNION
         SELECT attempt.thread_id FROM orchestration_v2_projection_run_attempts attempt
-        WHERE attempt.provider_instance_id = ${providerInstanceId}
+        WHERE attempt.provider_instance_id = ${instId}
           AND json_extract(attempt.payload_json, '$.nativeThreadId') IN (SELECT value FROM json_each(${nativeIdsJson}))
       )
       SELECT thread.thread_id FROM owners JOIN orchestration_v2_projection_threads thread USING(thread_id)
@@ -109,188 +108,148 @@ export const layer = Layer.effect(
     `;
 
     const deleteCore = Effect.fn("NativeHistoryDeletion.deleteCore")(function* (input: {
-      readonly mode: "thread_delete" | "retired_core";
-      readonly threadId: ThreadId;
-      readonly providerInstanceId: ProviderInstanceId;
-      readonly driver: ProviderDriverKind;
+      readonly strict: boolean;
+      readonly threadId: C.ThreadId;
+      readonly providerInstanceId: C.ProviderInstanceId;
+      readonly driver: C.ProviderDriverKind;
       readonly nativeId: string;
       readonly historyProfile?: string | undefined;
       readonly storeCwd?: string | undefined;
-      readonly commandId?: CommandId | undefined;
+      readonly commandId?: C.CommandId | undefined;
       readonly unverified?: true | undefined;
     }) {
-      const strict = input.mode === "thread_delete";
-      const reject = (message: string) =>
-        strict ? Effect.fail(failure(message)) : Effect.succeed(false);
-
-      const instance = yield* instances.getInstance(input.providerInstanceId);
-      if (!instance || instance.driverKind !== input.driver) {
-        return yield* reject(`Native history provider ${input.providerInstanceId} is unavailable.`);
-      }
-      const { thread } = yield* threads.getThreadRecords(input.threadId, []);
+      const { strict, threadId, providerInstanceId: instId, driver, nativeId } = input;
+      const reject = (msg: string) => (strict ? Effect.fail(failMsg(msg)) : Effect.succeed(false));
+      const instance = yield* instances.getInstance(instId);
+      if (!instance || instance.driverKind !== driver)
+        return yield* reject(`Native history provider ${instId} is unavailable.`);
+      const { thread } = yield* threads.getThreadRecords(threadId, []);
       if (strict) {
         if (thread.nativeDeletionPending !== input.commandId) return true;
-        if (input.unverified) {
-          return yield* failure("The provider has not confirmed this native session's identity.");
-        }
-      } else if (thread.deletedAt !== null) {
-        return false;
-      }
+        if (input.unverified)
+          return yield* failMsg("The provider has not confirmed this native session's identity.");
+      } else if (thread.deletedAt !== null) return false;
 
-      if (!strict || input.driver !== "codex") {
-        const others = yield* findOtherOwners(
-          input.threadId,
-          input.providerInstanceId,
-          input.driver,
-          encodeIds([input.nativeId]),
-          false,
-        );
-        if (others.length > 0) {
-          return yield* reject("Another T3 thread still owns this native session.");
-        }
-      }
-
-      const project = yield* projects.get(thread.projectId, { includeDeleted: true });
+      if (
+        (!strict || driver !== "codex") &&
+        (yield* findOwners(threadId, instId, driver, encodeIds([nativeId]), false)).length > 0
+      )
+        return yield* reject("Another T3 thread still owns this native session.");
       const cwd =
-        input.storeCwd ?? thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
+        input.storeCwd ??
+        thread.worktreePath ??
+        Option.getOrUndefined(yield* projects.get(thread.projectId, { includeDeleted: true }))
+          ?.workspaceRoot;
       if (!cwd) return yield* reject("Missing native session workspace.");
       if (
         input.historyProfile &&
         instance.orchestrationAdapter.historyFilesFor &&
-        instance.orchestrationAdapter.historyFilesFor(input.nativeId)?.transcript !==
-          input.historyProfile
-      ) {
+        instance.orchestrationAdapter.historyFilesFor(nativeId)?.transcript !== input.historyProfile
+      )
         return yield* reject("The provider's history profile changed.");
-      }
       if (instance.deleteNativeHistory) {
-        yield* instance.deleteNativeHistory({ cwd, nativeId: input.nativeId });
+        yield* instance.deleteNativeHistory({ cwd, nativeId });
         return true;
       }
       if (instance.acpSessionManagement) {
-        yield* instance.acpSessionManagement.deleteSession({ cwd, sessionId: input.nativeId });
+        yield* instance.acpSessionManagement.deleteSession({ cwd, sessionId: nativeId });
         return true;
       }
       if (instance.orchestrationAdapter.deleteStoredSession) {
-        yield* instance.orchestrationAdapter.deleteStoredSession(cwd, input.nativeId);
+        yield* instance.orchestrationAdapter.deleteStoredSession(cwd, nativeId);
         return true;
       }
-      if (!SESSION_DELETE_DRIVERS.has(input.driver)) {
-        return yield* reject(`${input.driver} does not support deleting saved sessions.`);
-      }
+      if (!SESSION_DELETE_DRIVERS.has(driver))
+        return yield* reject(`${driver} does not support deleting saved sessions.`);
 
-      const adapter = yield* adapters.get(input.providerInstanceId);
-      const session = yield* adapter.openSession({
-        threadId: input.threadId,
+      const session = yield* (yield* adapters.get(instId)).openSession({
+        threadId,
         providerSessionId: ProviderSessionId.make(
           strict
-            ? `history-delete:${input.commandId}:${input.providerInstanceId}`
-            : `retired-delete:${input.providerInstanceId}:${input.nativeId}`,
+            ? `history-delete:${input.commandId}:${instId}`
+            : `retired-delete:${instId}:${nativeId}`,
         ),
-        initialNativeThreadId: input.nativeId,
+        initialNativeThreadId: nativeId,
         ...(input.historyProfile ? { expectedHistoryProfile: input.historyProfile } : {}),
-        modelSelection: { ...thread.modelSelection, instanceId: input.providerInstanceId },
+        modelSelection: { ...thread.modelSelection, instanceId: instId },
         runtimePolicy: { cwd, runtimeMode: "approval-required", interactionMode: "default" },
       });
-      if (!session.deleteNativeHistory) {
-        return yield* reject(`${input.driver} does not support deleting saved sessions.`);
-      }
+      if (!session.deleteNativeHistory)
+        return yield* reject(`${driver} does not support deleting saved sessions.`);
       if (session.listNativeDescendants) {
-        const nativeIds = encodeIds([
-          input.nativeId,
-          ...(yield* session.listNativeDescendants(input.nativeId)),
-        ]);
-        const owners = yield* findOtherOwners(
-          input.threadId,
-          input.providerInstanceId,
-          input.driver,
-          nativeIds,
+        const owners = yield* findOwners(
+          threadId,
+          instId,
+          driver,
+          encodeIds([nativeId, ...(yield* session.listNativeDescendants(nativeId))]),
           strict,
         );
         if (!strict) {
           if (owners.length > 0) return false;
         } else {
-          for (const owner of owners) {
+          for (const o of owners) {
             yield* threads.dispatch({
               type: "thread.delete",
-              threadId: ThreadId.make(owner.thread_id),
-              commandId: CommandId.make(`${input.commandId}:cascade:${owner.thread_id}`),
+              threadId: ThreadId.make(o.thread_id),
+              commandId: CommandId.make(`${input.commandId}:cascade:${o.thread_id}`),
             });
           }
         }
       }
-      yield* session.deleteNativeHistory(input.nativeId);
+      yield* session.deleteNativeHistory(nativeId);
       return true;
     });
 
     return {
       remove: Effect.fn("NativeHistoryDeletion.remove")(
         (threadId, commandId, target) =>
-          deleteCore({
-            mode: "thread_delete",
-            threadId,
-            commandId,
-            providerInstanceId: target.providerInstanceId,
-            driver: target.driver,
-            nativeId: target.nativeId,
-            historyProfile: target.historyProfile,
-            storeCwd: target.storeCwd,
-            unverified: target.unverified,
-          }).pipe(Effect.asVoid, Effect.mapError(toDeletionError)),
+          deleteCore({ strict: true, threadId, commandId, ...target }).pipe(
+            Effect.asVoid,
+            Effect.mapError(toErr),
+          ),
         Effect.scoped,
       ),
       removeRetiredNativeSession: Effect.fn("NativeHistoryDeletion.removeRetiredNativeSession")(
-        (input) =>
-          deleteCore({ mode: "retired_core", ...input }).pipe(Effect.mapError(toDeletionError)),
+        (input) => deleteCore({ strict: false, ...input }).pipe(Effect.mapError(toErr)),
         Effect.scoped,
       ),
       finalize: Effect.fn("NativeHistoryDeletion.finalize")(
-        (threadId: ThreadId, commandId: CommandId, request: Finalize) =>
+        (threadId: C.ThreadId, commandId: C.CommandId, request: Finalize) =>
           commands
             .withLock(
               threadId,
               Effect.gen(function* () {
-                const projection = yield* store.getThreadRecords(threadId, [
-                  "providerThreads",
-                  "providerTurns",
-                  "providerSessions",
-                  "runs",
-                  "nodes",
-                  "attempts",
-                  "runtimeRequests",
-                  "subagents",
-                ]);
-                if (
-                  projection.thread.nativeDeletionPending !== commandId ||
-                  projection.thread.deletedAt
-                ) {
+                const proj = yield* store.getThreadRecords(threadId, FINALIZE_TABLES);
+                if (proj.thread.nativeDeletionPending !== commandId || proj.thread.deletedAt)
                   return;
-                }
                 const now = yield* DateTime.now;
-                const { nativeDeletionPending: _pending, ...thread } = projection.thread;
+                const { nativeDeletionPending: _, ...thread } = proj.thread;
                 const confirmed = new Set<string>();
-                for (const deletion of request.deletions) {
-                  const row = yield* outbox.get(deletion.effectId);
+                for (const del of request.deletions) {
+                  const row = yield* outbox.get(del.effectId);
                   if (Option.isNone(row) || row.value.status !== "succeeded") {
-                    const detail = Option.isSome(row) ? row.value.lastError : null;
-                    yield* sink.write({
+                    const msg =
+                      (Option.isSome(row) ? row.value.lastError : null)
+                        ?.split("\n")[0]
+                        ?.slice(0, 320) || "Retry the deletion.";
+                    const evBase = { threadId, occurredAt: now };
+                    return yield* sink.write({
                       events: [
                         {
+                          ...evBase,
                           id: yield* ids.allocate.event({ threadId }),
                           type: "thread.metadata-updated",
-                          threadId,
-                          occurredAt: now,
                           payload: { ...thread, updatedAt: now },
                         },
                         {
+                          ...evBase,
                           id: yield* ids.allocate.event({ threadId }),
                           type: "turn-item.updated",
-                          threadId,
-                          occurredAt: now,
                           payload: {
                             id: TurnItemId.make(`native-delete-failed:${commandId}`),
                             threadId,
                             nodeId: null,
-                            runId: projection.runs.at(-1)?.id ?? null,
+                            runId: proj.runs.at(-1)?.id ?? null,
                             providerThreadId: null,
                             providerTurnId: null,
                             nativeItemRef: null,
@@ -302,14 +261,13 @@ export const layer = Layer.effect(
                             startedAt: now,
                             completedAt: now,
                             updatedAt: now,
-                            message: `Native history deletion failed for ${deletion.providerInstanceId}. ${detail?.split("\n")[0]?.slice(0, 320) || "Retry the deletion."}`,
+                            message: `Native history deletion failed for ${del.providerInstanceId}. ${msg}`,
                           },
                         },
                       ],
                     });
-                    return;
                   }
-                  confirmed.add(`${deletion.providerInstanceId}\0${deletion.nativeId}`);
+                  confirmed.add(`${del.providerInstanceId}\0${del.nativeId}`);
                 }
                 const command = {
                   type: "thread.delete" as const,
@@ -318,7 +276,7 @@ export const layer = Layer.effect(
                 };
                 const plan = yield* planThreadDeletion({
                   command,
-                  projection: { ...projection, thread },
+                  projection: { ...proj, thread },
                   now,
                   idAllocator: ids,
                   attachmentIds: yield* store.getThreadAttachmentIds(threadId),
@@ -334,7 +292,7 @@ export const layer = Layer.effect(
                 });
               }),
             )
-            .pipe(Effect.mapError(toDeletionError)),
+            .pipe(Effect.mapError(toErr)),
       ),
     };
   }),

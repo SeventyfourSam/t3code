@@ -1,10 +1,5 @@
-import {
-  AuthOrchestrationOperateScope,
-  type CommandId,
-  type OrchestrationV2ThreadHistoryPage,
-  type OrchestrationV2ThreadProjection,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type * as C from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,7 +36,7 @@ export function makeCustomRuntimeLayers<E1, R1, E2, R2, E3, R3, E4, R4, E5, R5>(
   >;
   readonly layerProjectService: Layer.Layer<ProjectService.ProjectService, E5, R5>;
 }) {
-  const layerNativeHistoryDeletionProvided = NativeHistoryDeletion.layer.pipe(
+  const layerNativeHistory = NativeHistoryDeletion.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         ProjectStore.layer,
@@ -53,28 +48,21 @@ export function makeCustomRuntimeLayers<E1, R1, E2, R2, E3, R3, E4, R4, E5, R5>(
       ),
     ),
   );
-  const layerThreadRetentionProvided = ThreadRetentionService.layer.pipe(
+  const layerRetention = ThreadRetentionService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         deps.layerOrchestratorProvided,
-        layerNativeHistoryDeletionProvided,
+        layerNativeHistory,
         deps.layerCheckpointServiceProvided,
       ),
     ),
   );
-  const layerContextRolloverProvided = ContextRolloverService.layer.pipe(
-    Layer.provide(Layer.mergeAll(deps.layerOrchestratorProvided, layerThreadRetentionProvided)),
+  const layerRollover = ContextRolloverService.layer.pipe(
+    Layer.provide(Layer.mergeAll(deps.layerOrchestratorProvided, layerRetention)),
   );
   return {
-    layerEffectExecutorDeps: Layer.merge(
-      layerNativeHistoryDeletionProvided,
-      layerContextRolloverProvided,
-    ),
-    layerCoreExtras: Layer.mergeAll(
-      layerThreadRetentionProvided,
-      layerContextRolloverProvided,
-      ThreadSessionMetricsQuery.layer,
-    ),
+    layerEffectExecutorDeps: Layer.merge(layerNativeHistory, layerRollover),
+    layerCoreExtras: Layer.mergeAll(layerRetention, layerRollover, ThreadSessionMetricsQuery.layer),
     layerProductionExtras: Layer.merge(
       EffectOutbox.layer,
       ThreadContextDetailsQuery.layer.pipe(Layer.provide(deps.layerProjectService)),
@@ -86,8 +74,8 @@ export const makeCustomEffectExecutor = Effect.gen(function* () {
   const nativeHistory = yield* NativeHistoryDeletion.NativeHistoryDeletion;
   const contextRollover = yield* ContextRolloverService.ContextRolloverService;
   return (
-    threadId: ThreadId,
-    commandId: CommandId,
+    threadId: C.ThreadId,
+    commandId: C.CommandId,
     request: Extract<
       EffectOutbox.OrchestrationEffectRequestV2,
       {
@@ -109,30 +97,24 @@ export const makeCustomEffectExecutor = Effect.gen(function* () {
         : nativeHistory.finalize(threadId, commandId, request);
 });
 
+type ScopeSession = { readonly scopes: ReadonlySet<string> };
+
 export const makeHttpCustomHooks = Effect.gen(function* () {
   const translation = Option.getOrUndefined(yield* Effect.serviceOption(ThreadTranslation));
   const importer = Option.getOrUndefined(yield* Effect.serviceOption(AgentSessionImporter));
-  const canOperate = (session: { readonly scopes: ReadonlySet<string> }) =>
-    session.scopes.has(AuthOrchestrationOperateScope);
+  const canOp = (s: ScopeSession) => s.scopes.has(AuthOrchestrationOperateScope);
   return {
-    syncBound: (session: { readonly scopes: ReadonlySet<string> }, threadId: ThreadId) =>
-      importer && canOperate(session)
-        ? importer.syncBoundThread(threadId).pipe(Effect.ignore)
-        : Effect.void,
-    translateProjection: (
-      session: { readonly scopes: ReadonlySet<string> },
-      projection: OrchestrationV2ThreadProjection,
-    ) =>
+    syncBound: (s: ScopeSession, threadId: C.ThreadId) =>
+      importer && canOp(s) ? importer.syncBoundThread(threadId).pipe(Effect.ignore) : Effect.void,
+    translateProjection: (s: ScopeSession, projection: C.OrchestrationV2ThreadProjection) =>
       translation
-        ? translation.remote.projection(projection, canOperate(session))
+        ? translation.remote.projection(projection, canOp(s))
         : Effect.succeed(projection),
     translateHistory: (
-      session: { readonly scopes: ReadonlySet<string> },
-      threadId: ThreadId,
-      page: OrchestrationV2ThreadHistoryPage,
+      s: ScopeSession,
+      threadId: C.ThreadId,
+      page: C.OrchestrationV2ThreadHistoryPage,
     ) =>
-      translation
-        ? translation.remote.history(threadId, page, canOperate(session))
-        : Effect.succeed(page),
+      translation ? translation.remote.history(threadId, page, canOp(s)) : Effect.succeed(page),
   };
 });

@@ -14,13 +14,13 @@ import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ThreadManagement from "../ThreadManagementService.ts";
 import { limitRecoveryCommand } from "../usageLimitRecovery.ts";
 
-const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
-  event.type.startsWith("thread.") ||
-  event.type === "run.created" ||
-  event.type === "run.updated" ||
-  event.type === "runtime-request.updated" ||
-  event.type.startsWith("provider-session.") ||
-  (event.type === "turn-item.updated" && event.payload.type === "error");
+const affectsLimitRecovery = (e: OrchestrationV2DomainEvent) =>
+  e.type.startsWith("thread.") ||
+  e.type.startsWith("provider-session.") ||
+  e.type === "run.created" ||
+  e.type === "run.updated" ||
+  e.type === "runtime-request.updated" ||
+  (e.type === "turn-item.updated" && e.payload.type === "error");
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -32,8 +32,8 @@ export const layer = Layer.effectDiscard(
     const due = yield* DueHint.make;
 
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        affectsLimitRecovery(event) ? due.invalidate : Effect.void,
+      Stream.runForEach(orchestrator.streamDomainEvents, (e) =>
+        affectsLimitRecovery(e) ? due.invalidate : Effect.void,
       ),
     );
     yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
@@ -44,46 +44,40 @@ export const layer = Layer.effectDiscard(
         const nowMs = DateTime.toEpochMillis(now);
         if (yield* due.isIdle(nowMs)) return;
         const readVersion = yield* due.version;
-        const preferences = yield* settings.getSettings;
+        const { autoResumeLimitedThreads: autoResume, snoozeLimitedThreads: snooze } =
+          yield* settings.getSettings;
         const candidates = yield* projections.getLimitRecoveryCandidates({
           now,
-          autoResume: preferences.autoResumeLimitedThreads,
-          snooze: preferences.snoozeLimitedThreads,
+          autoResume,
+          snooze,
         });
         let acted = false;
         for (const thread of candidates) {
-          const command = limitRecoveryCommand(
-            thread,
-            preferences.autoResumeLimitedThreads,
-            nowMs,
-            preferences.snoozeLimitedThreads,
-          );
+          const command = limitRecoveryCommand(thread, autoResume, nowMs, snooze);
           if (command === null) continue;
           acted = true;
-          const logFailure = Effect.catchCause((cause) =>
+          const onErr = Effect.catchCause((cause) =>
             Effect.logWarning("orchestration-v2.limit-recovery.dispatch-failed", {
               threadId: thread.id,
               cause,
             }),
           );
-          if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
-            yield* orchestrator
-              .autoArmLimitRecovery({
-                commandId: command.commandId,
-                threadId: command.threadId,
-                limitRecovery: command.limitRecovery,
-              })
-              .pipe(logFailure);
-          } else {
-            yield* threads.dispatch(command).pipe(Effect.asVoid, logFailure);
-          }
+          yield* command.type === "thread.metadata.update" && command.limitRecovery != null
+            ? orchestrator
+                .autoArmLimitRecovery({
+                  commandId: command.commandId,
+                  threadId: command.threadId,
+                  limitRecovery: command.limitRecovery,
+                })
+                .pipe(onErr)
+            : threads.dispatch(command).pipe(Effect.asVoid, onErr);
         }
-        if (acted) return;
-        yield* due.record(
-          readVersion,
-          (yield* projections.getLimitRecoveryWakeAt(now)) ?? Infinity,
-          nowMs,
-        );
+        if (!acted)
+          yield* due.record(
+            readVersion,
+            (yield* projections.getLimitRecoveryWakeAt(now)) ?? Infinity,
+            nowMs,
+          );
       },
     );
 
