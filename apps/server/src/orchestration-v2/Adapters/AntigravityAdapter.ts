@@ -44,10 +44,8 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
-import {
-  readAntigravityLatestStepTokenUsage,
-  watchAntigravityPromptOutcome,
-} from "../../provider/acp/AntigravityTurnOutcome.ts";
+import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import { readAntigravityLatestStepTokenUsage } from "../../provider/custom/antigravityStepUsage.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
