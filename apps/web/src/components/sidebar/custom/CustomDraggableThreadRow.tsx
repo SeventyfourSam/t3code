@@ -4,8 +4,8 @@ import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import type { ComponentProps } from "react";
 
-import { useThreadShell } from "../../../state/entities";
-import { useEnvironmentScope } from "../../../state/session";
+import { useThreadShell } from "~/state/entities";
+import { useEnvironmentScope } from "~/state/session";
 import { SidebarThreadRow } from "../SidebarThreadRow";
 
 type CustomDraggableThreadRowProps = Omit<
@@ -16,8 +16,11 @@ type CustomDraggableThreadRowProps = Omit<
   dragDisabled: boolean;
 };
 
-export function CustomDraggableThreadRow(props: CustomDraggableThreadRowProps) {
-  const { dragId, dragDisabled, ...rowProps } = props;
+export function CustomDraggableThreadRow({
+  dragId,
+  dragDisabled,
+  ...rowProps
+}: CustomDraggableThreadRowProps) {
   const canOperateThread = useEnvironmentScope(
     rowProps.thread.environmentId,
     AuthOrchestrationOperateScope,
@@ -26,13 +29,6 @@ export function CustomDraggableThreadRow(props: CustomDraggableThreadRowProps) {
     id: dragId,
     disabled: dragDisabled || !canOperateThread,
   });
-  const sortable = {
-    listeners,
-    setNodeRef,
-    transform: null,
-    transition: undefined,
-    isDragging: false,
-  };
   const liveThread = useThreadShell(
     scopeThreadRef(rowProps.thread.environmentId, rowProps.thread.id),
   );
@@ -47,7 +43,13 @@ export function CustomDraggableThreadRow(props: CustomDraggableThreadRowProps) {
       key={rowProps.variant}
       {...rowProps}
       thread={thread}
-      sortable={sortable}
+      sortable={{
+        listeners,
+        setNodeRef,
+        transform: null,
+        transition: undefined,
+        isDragging: false,
+      }}
       dropVerb={null}
       dragOverPinned={false}
     />

@@ -22,13 +22,6 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { cn } from "../../lib/utils";
-import { environmentPresentations } from "../../state/presentation";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
-import { readEnvironmentScope } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { Badge } from "../ui/badge";
@@ -38,17 +31,20 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Skeleton } from "../ui/skeleton";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { cn } from "~/lib/utils";
+import { environmentPresentations } from "~/state/presentation";
+import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
+import { readEnvironmentScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
 
 const WINDOW_CHOICES = [1, 6, 24, 168] as const;
 type WindowHoursChoice = (typeof WINDOW_CHOICES)[number];
 
 const ALERT_SEVERITY_VARIANT: Readonly<
   Record<TrafficAlertRecord["severity"], "error" | "warning" | "info">
-> = {
-  critical: "error",
-  warn: "warning",
-  info: "info",
-};
+> = { critical: "error", warn: "warning", info: "info" };
 
 const TRAFFIC_SERIES = [
   { key: "t3ActiveBytes", dotClass: "bg-primary", label: <T>T3 active</T> },
@@ -69,32 +65,63 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function formatClockTime(epochMs: number): string {
-  const date = new Date(epochMs);
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+function formatEpoch(epochMs: number, mode: "clock" | "short" | "bucketDay" | "bucketWeek") {
+  const d = new Date(epochMs);
+  const hh = pad2(d.getHours());
+  const mm = pad2(d.getMinutes());
+  if (mode === "clock") return `${hh}:${mm}:${pad2(d.getSeconds())}`;
+  if (mode === "bucketDay") return `${hh}:${mm}`;
+  const md = `${pad2(d.getMonth() + 1)}${mode === "short" ? "-" : "/"}${pad2(d.getDate())}`;
+  return mode === "short" ? `${md} ${hh}:${mm}` : `${md} ${hh}:00`;
 }
 
-function formatBucketLabel(epochMs: number, windowHours: number): string {
-  const date = new Date(epochMs);
-  const hh = pad2(date.getHours());
-  if (windowHours <= 24) return `${hh}:${pad2(date.getMinutes())}`;
-  return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${hh}:00`;
-}
-
-function formatShortDateTime(epochMs: number): string {
-  const date = new Date(epochMs);
-  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
-function reasonBadgeVariant(
+const reasonBadgeVariant = (
   reason: TrafficColdStartReason,
   isIdle: boolean,
   whitelisted: boolean,
-): "error" | "success" | "info" | "secondary" {
-  if (isIdle && !whitelisted) return "error";
-  if (reason === "quota_renew") return "info";
-  if (reason === "turn") return "success";
-  return "secondary";
+): "error" | "success" | "info" | "secondary" =>
+  isIdle && !whitelisted
+    ? "error"
+    : reason === "quota_renew"
+      ? "info"
+      : reason === "turn"
+        ? "success"
+        : "secondary";
+
+function KpiCard(props: {
+  readonly title: ReactNode;
+  readonly right: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>{props.title}</span>
+        {props.right}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+function PanelCard(props: {
+  readonly icon: ReactNode;
+  readonly title: ReactNode;
+  readonly right?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+          {props.icon}
+          <span>{props.title}</span>
+        </div>
+        {props.right ?? null}
+      </div>
+      {props.children}
+    </section>
+  );
 }
 
 function TrafficRankingList(props: {
@@ -153,9 +180,7 @@ export function TrafficPage() {
   const [windowHours, setWindowHours] = useState<WindowHoursChoice>(24);
   const [rankingTab, setRankingTab] = useState<"domains" | "processes">("domains");
   const [hoveredBucketIndex, setHoveredBucketIndex] = useState<number | null>(null);
-  const [isDiagnosing, setIsDiagnosing] = useState(false);
-  const [isAcknowledging, setIsAcknowledging] = useState(false);
-  const [isResetting, setIsResetting] = useState(false);
+  const [busyAction, setBusyAction] = useState<"diagnose" | "ack" | "reset" | null>(null);
 
   const environmentEntries = [...presentations.entries()];
   const activeEnvironmentId =
@@ -180,7 +205,6 @@ export function TrafficPage() {
       : null,
   );
   const snapshot = snapshotQuery.data;
-  const isRefreshing = snapshotQuery.isPending;
   const refreshSnapshot = snapshotQuery.refresh;
 
   const diagnoseTraffic = useAtomCommand(serverEnvironment.diagnoseTraffic);
@@ -195,32 +219,16 @@ export function TrafficPage() {
   }, [activeEnvironmentId, canReadDiagnostics, refreshSnapshot]);
 
   const runAction = (
-    busy: boolean,
-    setBusy: (value: boolean) => void,
+    kind: "diagnose" | "ack" | "reset",
     run: (environmentId: EnvironmentId) => Promise<unknown>,
   ) => {
-    if (activeEnvironmentId === null || !canOperate || busy) return;
-    setBusy(true);
+    if (activeEnvironmentId === null || !canOperate || busyAction === kind) return;
+    setBusyAction(kind);
     void run(activeEnvironmentId).finally(() => {
-      setBusy(false);
+      setBusyAction((current) => (current === kind ? null : current));
       refreshSnapshot();
     });
   };
-
-  const handleDiagnose = () =>
-    runAction(isDiagnosing, setIsDiagnosing, (environmentId) =>
-      diagnoseTraffic({ environmentId, input: { windowHours } }),
-    );
-
-  const handleAcknowledge = (alertId?: number) =>
-    runAction(isAcknowledging, setIsAcknowledging, (environmentId) =>
-      acknowledgeAlerts({ environmentId, input: alertId === undefined ? {} : { alertId } }),
-    );
-
-  const handleResetBreaker = (threadId?: string) =>
-    runAction(isResetting, setIsResetting, (environmentId) =>
-      resetCircuitBreaker({ environmentId, input: threadId === undefined ? {} : { threadId } }),
-    );
 
   const windowLabels: Readonly<Record<WindowHoursChoice, string>> = {
     1: gt`1h`,
@@ -228,7 +236,6 @@ export function TrafficPage() {
     24: gt`24h`,
     168: gt`7d`,
   };
-
   const reasonLabels: Readonly<Record<TrafficColdStartReason, string>> = {
     turn: gt`Turn`,
     quota_renew: gt`Quota renew`,
@@ -239,7 +246,6 @@ export function TrafficPage() {
     title: gt`Title`,
     other: gt`Other`,
   };
-
   const meteredPercent =
     snapshot && snapshot.kpis.meteredBudgetBytes > 0
       ? Math.min(
@@ -324,11 +330,15 @@ export function TrafficPage() {
             <Button
               size="sm"
               variant="outline"
-              disabled={!canOperate || isDiagnosing}
-              onClick={handleDiagnose}
+              disabled={!canOperate || busyAction === "diagnose"}
+              onClick={() =>
+                runAction("diagnose", (environmentId) =>
+                  diagnoseTraffic({ environmentId, input: { windowHours } }),
+                )
+              }
             >
               <BotIcon />
-              {isDiagnosing ? <T>Analyzing...</T> : <T>58597 Diagnose</T>}
+              {busyAction === "diagnose" ? <T>Analyzing...</T> : <T>58597 Diagnose</T>}
             </Button>
 
             <Button
@@ -337,7 +347,7 @@ export function TrafficPage() {
               aria-label={gt`Refresh traffic data`}
               onClick={refreshSnapshot}
             >
-              <RefreshIcon refreshing={isRefreshing} />
+              <RefreshIcon refreshing={snapshotQuery.isPending} />
             </Button>
 
             <AppRouteModalClose />
@@ -351,7 +361,18 @@ export function TrafficPage() {
                 <T>Diagnostics access is required to view traffic statistics.</T>
               </div>
             ) : snapshot === null ? (
-              <TrafficSkeleton />
+              <div className="flex flex-col gap-4">
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  {[0, 1, 2, 3].map((i) => (
+                    <Skeleton key={i} className="h-24" />
+                  ))}
+                </div>
+                <Skeleton className="h-40" />
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <Skeleton className="h-64" />
+                  <Skeleton className="h-64" />
+                </div>
+              </div>
             ) : (
               <>
                 {snapshot.trippedThreads.length > 0 ? (
@@ -371,8 +392,15 @@ export function TrafficPage() {
                           key={entry.threadId}
                           size="xs"
                           variant="outline"
-                          disabled={!canOperate || isResetting}
-                          onClick={() => handleResetBreaker(entry.threadId)}
+                          disabled={!canOperate || busyAction === "reset"}
+                          onClick={() =>
+                            runAction("reset", (environmentId) =>
+                              resetCircuitBreaker({
+                                environmentId,
+                                input: { threadId: entry.threadId },
+                              }),
+                            )
+                          }
                         >
                           <RotateCcwIcon />
                           <span>{entry.threadId.slice(0, 8)}</span>
@@ -382,8 +410,12 @@ export function TrafficPage() {
                         <Button
                           size="xs"
                           variant="destructive"
-                          disabled={!canOperate || isResetting}
-                          onClick={() => handleResetBreaker()}
+                          disabled={!canOperate || busyAction === "reset"}
+                          onClick={() =>
+                            runAction("reset", (environmentId) =>
+                              resetCircuitBreaker({ environmentId, input: {} }),
+                            )
+                          }
                         >
                           <T>Reset all</T>
                         </Button>
@@ -402,15 +434,16 @@ export function TrafficPage() {
                 ) : null}
 
                 <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        <T>
-                          Metered (<Var>{snapshot.policy.meteredProxies.join("/") || "USB"}</Var>)
-                        </T>
-                      </span>
+                  <KpiCard
+                    title={
+                      <T>
+                        Metered (<Var>{snapshot.policy.meteredProxies.join("/") || "USB"}</Var>)
+                      </T>
+                    }
+                    right={
                       <span className="font-mono text-xs tabular-nums">{meteredPercent}%</span>
-                    </div>
+                    }
+                  >
                     <div className="font-mono text-xl font-semibold tracking-tight text-foreground tabular-nums">
                       {formatBytes(snapshot.kpis.meteredBytes)}
                     </div>
@@ -433,17 +466,16 @@ export function TrafficPage() {
                         {formatBytes(snapshot.kpis.meteredDownloadBytes)}
                       </span>
                     </div>
-                  </div>
+                  </KpiCard>
 
-                  <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        <T>Traffic attribution</T>
-                      </span>
+                  <KpiCard
+                    title={<T>Traffic attribution</T>}
+                    right={
                       <span className="font-mono tabular-nums">
                         {formatBytes(snapshot.kpis.totalBytes)}
                       </span>
-                    </div>
+                    }
+                  >
                     <div className="flex flex-col gap-1 pt-0.5 text-xs">
                       {TRAFFIC_SERIES.map((series) => (
                         <div key={series.key} className="flex items-center justify-between">
@@ -457,15 +489,9 @@ export function TrafficPage() {
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </KpiCard>
 
-                  <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        <T>T3 cold starts</T>
-                      </span>
-                      <ZapIcon className="size-3.5" />
-                    </div>
+                  <KpiCard title={<T>T3 cold starts</T>} right={<ZapIcon className="size-3.5" />}>
                     <div className="flex items-baseline gap-2">
                       <span className="font-mono text-xl font-semibold tracking-tight text-foreground tabular-nums">
                         {snapshot.kpis.coldStartCount}
@@ -486,15 +512,9 @@ export function TrafficPage() {
                     <div className="text-xs text-muted-foreground">
                       <T>Strict 0-tolerance for non-whitelisted idle starts</T>
                     </div>
-                  </div>
+                  </KpiCard>
 
-                  <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        <T>58597 alerts</T>
-                      </span>
-                      <BellIcon className="size-3.5" />
-                    </div>
+                  <KpiCard title={<T>58597 alerts</T>} right={<BellIcon className="size-3.5" />}>
                     <div className="flex items-baseline gap-2">
                       <span className="font-mono text-xl font-semibold tracking-tight text-foreground tabular-nums">
                         {snapshot.kpis.openAlertCount}
@@ -508,7 +528,7 @@ export function TrafficPage() {
                         Tripped breakers: <Var>{snapshot.trippedThreads.length}</Var>
                       </T>
                     </div>
-                  </div>
+                  </KpiCard>
                 </section>
 
                 <TrafficTimelineCard
@@ -519,26 +539,22 @@ export function TrafficPage() {
                 />
 
                 <section className="grid gap-4 lg:grid-cols-2">
-                  <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        {rankingTab === "domains" ? (
-                          <GlobeIcon className="size-3.5 text-muted-foreground" />
-                        ) : (
-                          <CpuIcon className="size-3.5 text-muted-foreground" />
-                        )}
-                        <span>
-                          {rankingTab === "domains" ? <T>Top domains</T> : <T>Top processes</T>}
-                        </span>
-                      </div>
+                  <PanelCard
+                    icon={
+                      rankingTab === "domains" ? (
+                        <GlobeIcon className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <CpuIcon className="size-3.5 text-muted-foreground" />
+                      )
+                    }
+                    title={rankingTab === "domains" ? <T>Top domains</T> : <T>Top processes</T>}
+                    right={
                       <ToggleGroup
                         size="sm"
                         value={[rankingTab]}
                         onValueChange={(values) => {
                           const next = values[0];
-                          if (next === "domains" || next === "processes") {
-                            setRankingTab(next);
-                          }
+                          if (next === "domains" || next === "processes") setRankingTab(next);
                         }}
                       >
                         <Toggle value="domains">
@@ -548,8 +564,8 @@ export function TrafficPage() {
                           <T>Processes</T>
                         </Toggle>
                       </ToggleGroup>
-                    </div>
-
+                    }
+                  >
                     {rankingTab === "domains" ? (
                       <TrafficRankingList
                         empty={<T>No domain traffic recorded in this window.</T>}
@@ -593,21 +609,17 @@ export function TrafficPage() {
                         }))}
                       />
                     )}
-                  </div>
+                  </PanelCard>
 
-                  <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <ZapIcon className="size-3.5 text-muted-foreground" />
-                        <span>
-                          <T>Recent T3 cold starts</T>
-                        </span>
-                      </div>
+                  <PanelCard
+                    icon={<ZapIcon className="size-3.5 text-muted-foreground" />}
+                    title={<T>Recent T3 cold starts</T>}
+                    right={
                       <span className="font-mono text-xs text-muted-foreground tabular-nums">
                         {snapshot.coldStarts.length}
                       </span>
-                    </div>
-
+                    }
+                  >
                     {snapshot.coldStarts.length === 0 ? (
                       <div className="py-8 text-center text-xs text-muted-foreground">
                         <T>No T3 cold starts recorded in this window.</T>
@@ -621,7 +633,7 @@ export function TrafficPage() {
                           >
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
-                                {formatClockTime(row.at)}
+                                {formatEpoch(row.at, "clock")}
                               </span>
                               <span className="shrink-0 font-medium text-foreground">
                                 {row.provider}
@@ -654,32 +666,30 @@ export function TrafficPage() {
                         ))}
                       </div>
                     )}
-                  </div>
+                  </PanelCard>
                 </section>
 
-                <section className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                      <BotIcon className="size-3.5 text-primary" />
-                      <span>
-                        <T>58597 Analysis & Alert History</T>
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {snapshot.kpis.openAlertCount > 0 ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={!canOperate || isAcknowledging}
-                          onClick={() => handleAcknowledge()}
-                        >
-                          <CheckCheckIcon />
-                          <T>Acknowledge all</T>
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-
+                <PanelCard
+                  icon={<BotIcon className="size-3.5 text-primary" />}
+                  title={<T>58597 Analysis & Alert History</T>}
+                  right={
+                    snapshot.kpis.openAlertCount > 0 ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!canOperate || busyAction === "ack"}
+                        onClick={() =>
+                          runAction("ack", (environmentId) =>
+                            acknowledgeAlerts({ environmentId, input: {} }),
+                          )
+                        }
+                      >
+                        <CheckCheckIcon />
+                        <T>Acknowledge all</T>
+                      </Button>
+                    ) : null
+                  }
+                >
                   {snapshot.alerts.length === 0 ? (
                     <div className="py-6 text-center text-xs text-muted-foreground">
                       <T>
@@ -718,14 +728,21 @@ export function TrafficPage() {
                             </div>
                             <div className="flex items-center gap-2">
                               <span className="font-mono text-muted-foreground tabular-nums">
-                                {formatShortDateTime(alert.createdAt)}
+                                {formatEpoch(alert.createdAt, "short")}
                               </span>
                               {alert.acknowledgedAt === null ? (
                                 <Button
                                   size="xs"
                                   variant="ghost"
-                                  disabled={!canOperate || isAcknowledging}
-                                  onClick={() => handleAcknowledge(alert.id)}
+                                  disabled={!canOperate || busyAction === "ack"}
+                                  onClick={() =>
+                                    runAction("ack", (environmentId) =>
+                                      acknowledgeAlerts({
+                                        environmentId,
+                                        input: { alertId: alert.id },
+                                      }),
+                                    )
+                                  }
                                 >
                                   <T>Ack</T>
                                 </Button>
@@ -751,7 +768,7 @@ export function TrafficPage() {
                       ))}
                     </div>
                   )}
-                </section>
+                </PanelCard>
               </>
             )}
           </WorkspacePageContainer>
@@ -774,7 +791,7 @@ function TrafficTimelineCard({
 }) {
   const gt = useGT();
   const maxBytes = buckets.reduce((max, bucket) => Math.max(max, bucketTotalBytes(bucket)), 1);
-
+  const bucketMode = windowHours <= 24 ? "bucketDay" : "bucketWeek";
   const hovered =
     hoveredIndex !== null && hoveredIndex >= 0 && hoveredIndex < buckets.length
       ? buckets[hoveredIndex]
@@ -799,7 +816,7 @@ function TrafficTimelineCard({
         <div className="font-mono text-muted-foreground tabular-nums">
           {hovered ? (
             <span>
-              {formatBucketLabel(hovered.bucketStartMs, windowHours)} ·{" "}
+              {formatEpoch(hovered.bucketStartMs, bucketMode)} ·{" "}
               {formatBytes(bucketTotalBytes(hovered))}
               {hovered.coldStarts > 0
                 ? ` · ${gt`${{ count: hovered.coldStarts }} cold starts`}`
@@ -859,30 +876,13 @@ function TrafficTimelineCard({
 
       {buckets.length >= 2 ? (
         <div className="flex items-center justify-between font-mono text-xs text-muted-foreground tabular-nums">
-          <span>{formatBucketLabel(buckets[0]!.bucketStartMs, windowHours)}</span>
+          <span>{formatEpoch(buckets[0]!.bucketStartMs, bucketMode)}</span>
           <span>
-            {formatBucketLabel(buckets[Math.floor(buckets.length / 2)]!.bucketStartMs, windowHours)}
+            {formatEpoch(buckets[Math.floor(buckets.length / 2)]!.bucketStartMs, bucketMode)}
           </span>
-          <span>{formatBucketLabel(buckets[buckets.length - 1]!.bucketStartMs, windowHours)}</span>
+          <span>{formatEpoch(buckets[buckets.length - 1]!.bucketStartMs, bucketMode)}</span>
         </div>
       ) : null}
     </section>
-  );
-}
-
-function TrafficSkeleton() {
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
-          <Skeleton key={i} className="h-24" />
-        ))}
-      </div>
-      <Skeleton className="h-40" />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Skeleton className="h-64" />
-        <Skeleton className="h-64" />
-      </div>
-    </div>
   );
 }

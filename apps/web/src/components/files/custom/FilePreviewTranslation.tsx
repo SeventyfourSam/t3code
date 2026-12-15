@@ -4,14 +4,15 @@ import { useGT } from "gt-react";
 import { LanguagesIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { useAtomCommand } from "~/state/use-atom-command";
+import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
-import { cn } from "~/lib/utils";
+import { useAtomCommand } from "~/state/use-atom-command";
 
 export function encodeSvgDataUrl(svg: string | null | undefined): string | null {
-  if (svg === null || svg === undefined) return null;
-  return `data:image/svg+xml;base64,${Base64.encode(new TextEncoder().encode(svg))}`;
+  return svg == null
+    ? null
+    : `data:image/svg+xml;base64,${Base64.encode(new TextEncoder().encode(svg))}`;
 }
 
 export function useFilePreviewTranslation(input: {
@@ -27,22 +28,11 @@ export function useFilePreviewTranslation(input: {
   readonly isPdf: boolean;
   readonly isDocument: boolean;
 }) {
-  const {
-    environmentId,
-    threadId,
-    relativePath,
-    hasAttachment,
-    fileData,
-    hasReadError,
-    isFolder,
-    isMedia,
-    isSvg,
-    isPdf,
-    isDocument,
-  } = input;
+  const { environmentId, threadId, relativePath, hasAttachment, fileData, hasReadError, isSvg } =
+    input;
   const gt = useGT();
   const key = relativePath !== null && !hasAttachment ? fileTranslationId(relativePath) : null;
-  const state = useEnvironmentQuery(
+  const queryData = useEnvironmentQuery(
     key
       ? orchestrationEnvironment.v2.translation({
           environmentId,
@@ -50,6 +40,7 @@ export function useFilePreviewTranslation(input: {
         })
       : null,
   ).data;
+  const state = queryData?.entries ? queryData : undefined;
   const control = useAtomCommand(orchestrationEnvironment.v2.controlTranslation);
   const entry = key ? state?.entries.find((candidate) => candidate.id === key) : undefined;
   const [preferredByKey, setPreferredByKey] = useState<Readonly<Record<string, string>>>({});
@@ -72,51 +63,46 @@ export function useFilePreviewTranslation(input: {
     entry &&
     (entry.status === "queued" || entry.status === "working" || entry.status === "retrying"),
   );
-  const retrying = Boolean(matches && entry?.status === "retrying");
   const available = Boolean(
     !hasAttachment &&
     relativePath !== null &&
     fileData !== null &&
     !fileData.truncated &&
-    !isFolder &&
-    (!isMedia || isSvg) &&
-    !isPdf &&
-    !isDocument &&
+    !input.isFolder &&
+    (!input.isMedia || isSvg) &&
+    !input.isPdf &&
+    !input.isDocument &&
     state?.available === true,
   );
   const lastInvalidatedRef = useRef<string | null>(null);
-  const triggerTranslate = useEffectEvent((path: string, content: string) => {
-    void control({
-      environmentId,
-      input: { threadId, action: { type: "translateFile", path, content } },
-    });
-  });
-  const triggerRemove = useEffectEvent((path: string) => {
-    void control({
-      environmentId,
-      input: { threadId, action: { type: "removeFile", path } },
-    });
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deletes cached file translations when source contents change or become truncated
+  const sendControl = useEffectEvent(
+    (
+      action:
+        | { type: "translateFile"; path: string; content: string }
+        | { type: "removeFile"; path: string },
+    ) => {
+      void control({ environmentId, input: { threadId, action } });
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes cached file translations when source contents change, truncate, or disappear
   useEffect(() => {
-    if (!relativePath || hasAttachment || !fileData || !entry) {
+    if (!relativePath || hasAttachment || !entry) {
       lastInvalidatedRef.current = null;
       return;
     }
-    if (mismatches) {
-      const invalidKey = `${threadId}\0${relativePath}\0${entry.original ?? ""}`;
-      if (lastInvalidatedRef.current === invalidKey) return;
-      lastInvalidatedRef.current = invalidKey;
-      triggerRemove(relativePath);
-    } else {
-      lastInvalidatedRef.current = null;
+    if (hasReadError) {
+      sendControl({ type: "removeFile", path: relativePath });
+      return;
     }
-  }, [entry, fileData, hasAttachment, mismatches, relativePath, threadId]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up cached file translations when the source file disappears
-  useEffect(() => {
-    if (!relativePath || hasAttachment || !hasReadError || !entry) return;
-    triggerRemove(relativePath);
-  }, [entry, hasAttachment, hasReadError, relativePath]);
+    if (!fileData || !mismatches) {
+      lastInvalidatedRef.current = null;
+      return;
+    }
+    const invalidKey = `${threadId}\0${relativePath}\0${entry.original ?? ""}`;
+    if (lastInvalidatedRef.current === invalidKey) return;
+    lastInvalidatedRef.current = invalidKey;
+    sendControl({ type: "removeFile", path: relativePath });
+  }, [entry, fileData, hasAttachment, hasReadError, mismatches, relativePath, threadId]);
 
   const toggle = () => {
     if (!prefKey || !relativePath || !fileData) return;
@@ -131,7 +117,7 @@ export function useFilePreviewTranslation(input: {
     }
     setPreferredByKey((current) => ({ ...current, [prefKey]: fileData.contents }));
     if (!matches || entry?.status === "failed" || entry?.status === "cancelled") {
-      triggerTranslate(relativePath, fileData.contents);
+      sendControl({ type: "translateFile", path: relativePath, content: fileData.contents });
     }
   };
 
@@ -142,7 +128,7 @@ export function useFilePreviewTranslation(input: {
     translatedSvg: isSvg && showing && readyText !== undefined ? readyText : null,
     displayContents: showing && readyText !== undefined ? readyText : fileData?.contents,
     label: translating
-      ? retrying
+      ? matches && entry?.status === "retrying"
         ? gt`Retrying translation…`
         : gt`Translating…`
       : showing

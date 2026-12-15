@@ -250,18 +250,18 @@ function WorkspaceImagePreview(props: {
     revision === null
       ? ""
       : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}${fileRevision !== undefined ? "file" : "workspace"}-revision=${encodeURIComponent(revision)}`;
-  const imageUrl = assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
-  const translatedImageUrl = encodeSvgDataUrl(props.translatedSvg);
-  const displayImageUrl = translatedImageUrl ?? imageUrl;
+  const imageUrl =
+    encodeSvgDataUrl(props.translatedSvg) ??
+    (assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null);
   const actionsSource: MediaActionSource = {
     kind: "image",
     name: props.alt,
-    src: displayImageUrl,
+    src: imageUrl,
     reference,
     asset: { environmentId: props.environmentId, resource },
   };
 
-  if (translatedImageUrl === null && assetUrl._tag === "Failure") {
+  if (imageUrl === null && assetUrl._tag === "Failure") {
     return (
       <MediaActions source={actionsSource}>
         <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs leading-relaxed text-destructive">
@@ -271,15 +271,10 @@ function WorkspaceImagePreview(props: {
     );
   }
 
-  return displayImageUrl !== null ? (
+  return imageUrl !== null ? (
     <MediaActions source={actionsSource}>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <PreviewImage
-          key={displayImageUrl}
-          src={displayImageUrl}
-          name={props.alt}
-          isLocalFile={isLocalFile}
-        />
+        <PreviewImage key={imageUrl} src={imageUrl} name={props.alt} isLocalFile={isLocalFile} />
       </div>
     </MediaActions>
   ) : (

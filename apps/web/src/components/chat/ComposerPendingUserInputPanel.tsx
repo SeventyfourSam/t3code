@@ -24,7 +24,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import ChatMarkdown from "../ChatMarkdown";
-import { useTranslatedUserInputQuestions } from "./ThreadTranslation";
+import { useTranslatedUserInputQuestions } from "./custom/ThreadTranslation";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];

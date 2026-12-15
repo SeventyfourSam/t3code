@@ -1,0 +1,30 @@
+:root .chat-markdown a:not(.chat-markdown-file-link, :has([data-slot="context-chip-label"])) {
+  color: light-dark(
+    color-mix(in srgb, var(--thread-provider-color, var(--info-foreground)) 72%, black),
+    color-mix(in srgb, var(--thread-provider-color, var(--info-foreground)) 78%, white)
+  );
+}
+
+:root .chat-markdown blockquote {
+  border-inline-start-color: color-mix(
+    in srgb,
+    var(--thread-provider-color, currentcolor) 55%,
+    transparent
+  );
+}
+
+:root .chat-markdown :not(pre) > code {
+  background: color-mix(
+    in srgb,
+    var(--thread-provider-color, var(--contrast-foreground)) 12%,
+    transparent
+  );
+}
+
+:root .chat-markdown.user-message-markdown :not(pre) > code {
+  background: color-mix(
+    in srgb,
+    var(--thread-provider-color, var(--contrast-message-foreground)) 12%,
+    transparent
+  );
+}

@@ -5,15 +5,15 @@ import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
 
+import { Button } from "~/components/ui/button";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { contextMenuSourceOf } from "~/contextMenuSource";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
-import { contextMenuSourceOf } from "../../../contextMenuSource";
-import type { Project } from "../../../types";
-import { useUiStateStore } from "../../../uiStateStore";
-import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../../Sidebar.logic";
+import type { Project } from "~/types";
+import { useUiStateStore } from "~/uiStateStore";
 import { ProjectFavicon } from "../../ProjectFavicon";
-import { Button } from "../../ui/button";
-import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../../Sidebar.logic";
 
 const FOLDER_DOT_CLASS_NAME = {
   attention: "bg-warning",
@@ -28,11 +28,6 @@ const FOLDER_DOT_LABEL = {
   unread: msg({ context: "project folder status, read after its name" })`, done`,
   working: msg({ context: "project folder status, read after its name" })`, working`,
 } as const;
-
-/** The folder's sidebar tree row; its thread rows name it as their parent. */
-export function sidebarFolderRowId(projectKey: string) {
-  return `folder:${projectKey}`;
-}
 
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
   project: Project;
@@ -52,20 +47,20 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const m = useMessages();
   const { project, rowId, collapsed, hiddenThreads } = props;
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const hasHiddenThreads = hiddenThreads.length > 0;
-  const dot = hasHiddenThreads
-    ? resolveSidebarFolderDot(
-        hiddenThreads.map((thread) => ({
-          ...thread,
-          lastVisitedAt: resolveThreadLastVisitedAt(
-            thread.lastVisitedAt,
-            localLastVisitedAtById[
-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
-            ],
-          ),
-        })),
-      )
-    : null;
+  const dot =
+    hiddenThreads.length > 0
+      ? resolveSidebarFolderDot(
+          hiddenThreads.map((thread) => ({
+            ...thread,
+            lastVisitedAt: resolveThreadLastVisitedAt(
+              thread.lastVisitedAt,
+              localLastVisitedAtById[
+                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+              ],
+            ),
+          })),
+        )
+      : null;
   return (
     <li
       data-testid="sidebar-project-folder"
@@ -129,11 +124,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             />
           }
           label={
-            <>
-              <T>
-                New thread in <Var>{project.title}</Var>
-              </T>
-            </>
+            <T>
+              New thread in <Var>{project.title}</Var>
+            </T>
           }
         >
           <PlusIcon aria-hidden />

@@ -17,7 +17,7 @@ import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
-import { useTranslatedHtmlRender } from "./ThreadTranslation";
+import { useTranslatedHtmlRender } from "./custom/ThreadTranslation";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -72,22 +72,19 @@ export function HtmlRenderFrame(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  // The frame keeps the first URL it loads for an attachment, so later mints do not reload the page.
-  const [loaded, setLoaded] = useState<{
+  // The frame keeps the first URL it loads, so later mints do not reload the page.
+  const [loadedState, setLoadedState] = useState<{
     attachmentId: string;
     src: string;
     expiresAt: number;
   } | null>(null);
-  const currentLoaded = loaded?.attachmentId === attachmentId ? loaded : null;
-  const assetUrl = useLongLivedAssetUrl(
-    currentLoaded === null ? props.environmentId : null,
-    resource,
-  );
-  if (currentLoaded === null && assetUrl._tag === "Success") {
-    setLoaded({ attachmentId, src: assetUrl.url, expiresAt: assetUrl.expiresAt });
+  const loaded = loadedState?.attachmentId === attachmentId ? loadedState : null;
+  const assetUrl = useLongLivedAssetUrl(loaded === null ? props.environmentId : null, resource);
+  if (loaded === null && assetUrl._tag === "Success") {
+    setLoadedState({ attachmentId, src: assetUrl.url, expiresAt: assetUrl.expiresAt });
   }
-  const src = currentLoaded?.src ?? null;
-  const failed = currentLoaded === null && assetUrl._tag === "Failure";
+  const src = loaded?.src ?? null;
+  const failed = loaded === null && assetUrl._tag === "Failure";
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null);
   const { onFullscreenChange } = props;
@@ -133,8 +130,7 @@ export function HtmlRenderFrame(props: {
                   variant="glass"
                   onClick={async () => {
                     const url =
-                      currentLoaded !== null &&
-                      currentLoaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+                      loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
                         ? src
                         : await refresh().catch(() => null);
                     if (url !== null) {

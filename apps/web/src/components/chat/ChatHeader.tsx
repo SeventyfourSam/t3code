@@ -1,4 +1,4 @@
-import { useThreadTranslationToggle } from "./ThreadTranslation";
+import { useThreadTranslationToggle } from "./custom/ThreadTranslation";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,

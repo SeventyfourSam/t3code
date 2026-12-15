@@ -9,6 +9,7 @@ import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useSyncLayout } from "@legendapp/list/react";
@@ -35,8 +36,7 @@ import {
   workLogEntryIsToolLike,
 } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
-import { TurnItemId } from "@t3tools/contracts";
-import { useTranslatedQuestionAnswer } from "./ThreadTranslation";
+import { useTranslatedQuestionAnswer } from "./custom/ThreadTranslation";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { workGroupImageGallery } from "./markdownImageGallery";
@@ -911,7 +911,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 }
 
 function QuestionAnswerHistory({
-  answer,
+  answer: rawAnswer,
   itemId,
   questions,
 }: {
@@ -920,10 +920,13 @@ function QuestionAnswerHistory({
   questions: ReturnType<typeof userInputRequestQuestions>;
 }) {
   const { activeThreadEnvironmentId, threadRef, turnItemSource } = use(TimelineRowCtx);
-  const translated = useTranslatedQuestionAnswer(turnItemSource ? null : threadRef, itemId, answer);
-  const shown = translated.answer;
-  const { entries } = getQuestionAnswerHistory(shown, questions, useMessages());
-  const attachments = Object.values(shown.attachmentsByQuestionId).flat();
+  const { answer, action: translationAction } = useTranslatedQuestionAnswer(
+    turnItemSource ? null : threadRef,
+    itemId,
+    rawAnswer,
+  );
+  const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
+  const attachments = Object.values(answer.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
     attachmentId: attachment.id,
@@ -934,9 +937,9 @@ function QuestionAnswerHistory({
       {entries.map((entry) => {
         return (
           <div key={entry.id} className="space-y-1">
-            {shown.questionTextById?.[entry.id] ? (
+            {answer.questionTextById?.[entry.id] ? (
               <p className="whitespace-pre-wrap text-sm text-muted-foreground">
-                {shown.questionTextById[entry.id]}
+                {answer.questionTextById[entry.id]}
               </p>
             ) : null}
             {entry.text ? (
@@ -969,7 +972,7 @@ function QuestionAnswerHistory({
           </div>
         );
       })}
-      {translated.action}
+      {translationAction}
     </div>
   );
 }

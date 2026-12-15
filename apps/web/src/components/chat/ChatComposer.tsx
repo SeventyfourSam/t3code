@@ -5028,7 +5028,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   className="absolute bottom-2 inset-x-4 grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,max-content)_minmax(min-content,1fr)] items-center gap-1"
                 >
                   {restingControlsVisible && (
-                    <div className="col-start-2 min-w-0 overflow-x-auto [scrollbar-width:none]">
+                    <div
+                      data-chat-composer-resting-controls="true"
+                      className="col-start-2 min-w-0 overflow-x-auto [scrollbar-width:none]"
+                    >
                       {props.metrics}
                     </div>
                   )}

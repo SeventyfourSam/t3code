@@ -100,8 +100,8 @@ vi.mock(import("~/state/presentation"), async (original) => {
 });
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: ((query: unknown) => ({
-    data: query ? environmentQuery.data : undefined,
+  useEnvironmentQuery: (() => ({
+    data: environmentQuery.data,
     dataUpdatedAt: 0,
     error: environmentQuery.error,
     failure: null,
@@ -333,7 +333,6 @@ it("opens Edit on the first destination prompt and only offers a conversation re
         projection={projection}
         worktreePath="/worktree"
         taskFolderPath={null}
-        allowConversationOnly
         onConfirm={onConfirm}
       />
     </RegistryContext>,

@@ -19,36 +19,17 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { usePrimarySettings } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
-import { orchestrationEnvironment } from "../../state/orchestration";
-import { useEnvironmentQuery } from "../../state/query";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { formatFullTimestamp } from "../../timestampFormat";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { ScrollArea } from "../ui/scroll-area";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { formatSessionBytes as formatBytes } from "./sessionStorageFormat";
-
-function formatRunRange(first: number | null, last: number | null): string | null {
-  if (first === null && last === null) return null;
-  if (first !== null && last !== null && first !== last) return `${first}-${last}`;
-  return String(first ?? last);
-}
-
-function formatCompactTokens(tokens: number): string {
-  const abs = Math.abs(tokens);
-  const sign = tokens < 0 ? "-" : "";
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}K`;
-  return `${sign}${abs}`;
-}
-
-function formatSignedTokens(delta: number): string {
-  if (delta === 0) return "0";
-  return delta > 0 ? `+${formatCompactTokens(delta)}` : formatCompactTokens(delta);
-}
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import { ScrollArea } from "~/components/ui/scroll-area";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { usePrimarySettings } from "~/hooks/useSettings";
+import { cn } from "~/lib/utils";
+import { orchestrationEnvironment } from "~/state/orchestration";
+import { useEnvironmentQuery } from "~/state/query";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { formatFullTimestamp } from "~/timestampFormat";
+import { formatSessionBytes as formatBytes } from "./ThreadDetailsSession";
 
 const DRIVER_LABELS: Readonly<Record<string, string>> = {
   claudeAgent: "Claude",
@@ -63,6 +44,42 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   fx: "fx",
 };
 
+const SEGMENT_BAR_CLASS: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
+  base_overhead: "bg-muted-foreground/60",
+  tool_outputs: "bg-warning",
+  tool_calls: "bg-info",
+  reasoning: "bg-primary",
+  conversation: "bg-success",
+  other: "bg-border",
+};
+
+const SUGGESTION_SEVERITY_VARIANT = { high: "warning", warn: "secondary" } as const;
+
+const CORE_STATUS_DOT_CLASS = {
+  active: "bg-success",
+  hot_retained: "bg-info",
+  retired: "bg-muted-foreground",
+  pruned: "bg-muted-foreground",
+} as const;
+
+const formatRunRange = (first: number | null, last: number | null) =>
+  first === null && last === null
+    ? null
+    : first !== null && last !== null && first !== last
+      ? `${first}-${last}`
+      : String(first ?? last);
+
+function formatCompactTokens(tokens: number): string {
+  const abs = Math.abs(tokens);
+  const sign = tokens < 0 ? "-" : "";
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}K`;
+  return `${sign}${abs}`;
+}
+
+const formatSignedTokens = (delta: number) =>
+  delta === 0 ? "0" : delta > 0 ? `+${formatCompactTokens(delta)}` : formatCompactTokens(delta);
+
 const formatDriverModel = (
   driver: string | null | undefined,
   model: string | null | undefined,
@@ -73,26 +90,43 @@ const formatDriverModel = (
   return model ? `${label} · ${model}` : label;
 };
 
-const SEGMENT_BAR_CLASS: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
-  base_overhead: "bg-muted-foreground/60",
-  tool_outputs: "bg-warning",
-  tool_calls: "bg-info",
-  reasoning: "bg-primary",
-  conversation: "bg-success",
-  other: "bg-border",
-};
+function SectionHeader(props: { readonly title: ReactNode; readonly meta?: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+      {props.title}
+      {props.meta ?? null}
+    </div>
+  );
+}
 
-const SUGGESTION_SEVERITY_VARIANT = {
-  high: "warning",
-  warn: "secondary",
-} as const;
+function PanelCard(props: { readonly className?: string; readonly children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2",
+        props.className,
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
 
-const CORE_STATUS_DOT_CLASS = {
-  active: "bg-success",
-  hot_retained: "bg-info",
-  retired: "bg-muted-foreground",
-  pruned: "bg-muted-foreground",
-} as const;
+function LegendRow(props: {
+  readonly dotClass: string;
+  readonly label: ReactNode;
+  readonly value: ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-1.5">
+      <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-xs", props.dotClass)} />
+        <span className="truncate">{props.label}</span>
+      </span>
+      <span className="shrink-0 font-mono tabular-nums text-foreground">{props.value}</span>
+    </div>
+  );
+}
 
 function KpiCard(props: {
   readonly label: ReactNode;
@@ -173,18 +207,7 @@ function FileGroupSection(props: {
   );
 }
 
-interface PrunedCoresSummary {
-  readonly count: number;
-  readonly freedNativeBytes: number;
-  readonly compactionCount: number;
-  readonly firstRunOrdinal: number | null;
-  readonly lastRunOrdinal: number | null;
-  readonly latestPrunedAtIso: string | null;
-}
-
-function summarizePrunedCores(
-  prunedCores: ReadonlyArray<OrchestrationV2ThreadSessionCoreMetrics>,
-): PrunedCoresSummary | null {
+function summarizePrunedCores(prunedCores: ReadonlyArray<OrchestrationV2ThreadSessionCoreMetrics>) {
   if (prunedCores.length === 0) return null;
   let freedNativeBytes = 0;
   let compactionCount = 0;
@@ -216,7 +239,6 @@ function summarizePrunedCores(
       }
     }
   }
-
   return {
     count: prunedCores.length,
     freedNativeBytes,
@@ -269,14 +291,7 @@ export function SessionDetailsPanel(props: {
   const handleCopy = (key: string, value: string) => {
     void navigator.clipboard?.writeText(value);
     setCopiedKey(key);
-    window.setTimeout(() => {
-      setCopiedKey((current) => (current === key ? null : current));
-    }, 1_500);
-  };
-
-  const handleRefreshAll = () => {
-    metricsQuery.refresh();
-    contextQuery.refresh();
+    window.setTimeout(() => setCopiedKey((current) => (current === key ? null : current)), 1_500);
   };
 
   const runPanelCommand = (
@@ -305,7 +320,7 @@ export function SessionDetailsPanel(props: {
     );
   };
 
-  const handleReanalyze = () => {
+  const handleReanalyze = () =>
     runPanelCommand(
       setReanalyzing,
       runReanalyze({
@@ -314,7 +329,6 @@ export function SessionDetailsPanel(props: {
       }),
       contextQuery.refresh,
     );
-  };
 
   const segmentLabels: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
     base_overhead: gt`Base & rules`,
@@ -325,38 +339,20 @@ export function SessionDetailsPanel(props: {
     other: gt`Other`,
   };
 
-  const renderCoreStatusBadge = (core: OrchestrationV2ThreadSessionCoreMetrics) => {
-    if (core.status === "active") {
-      return (
-        <Badge variant="success" size="sm">
-          {gt`Active`}
-        </Badge>
-      );
-    }
-    if (core.status === "hot_retained") {
-      return (
-        <Badge variant="info" size="sm">
-          {core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
-        </Badge>
-      );
-    }
-    return (
+  const renderCoreStatusBadge = (core: OrchestrationV2ThreadSessionCoreMetrics) =>
+    core.status === "active" ? (
+      <Badge variant="success" size="sm">
+        {gt`Active`}
+      </Badge>
+    ) : core.status === "hot_retained" ? (
+      <Badge variant="info" size="sm">
+        {core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
+      </Badge>
+    ) : (
       <Badge variant="secondary" size="sm">
         {gt`Retired`}
       </Badge>
     );
-  };
-
-  const renderFileHealthBadge = (file: OrchestrationV2ContextFileEntry) =>
-    file.health === "bloat" ? (
-      <Badge variant="warning" size="sm">
-        {gt`Bloated`}
-      </Badge>
-    ) : file.health === "warn" ? (
-      <Badge variant="secondary" size="sm">
-        {gt`Large`}
-      </Badge>
-    ) : null;
 
   const renderFileRow = (file: OrchestrationV2ContextFileEntry) => (
     <div
@@ -375,7 +371,15 @@ export function SessionDetailsPanel(props: {
             {gt`Upstream`}
           </Badge>
         ) : null}
-        {renderFileHealthBadge(file)}
+        {file.health === "bloat" ? (
+          <Badge variant="warning" size="sm">
+            {gt`Bloated`}
+          </Badge>
+        ) : file.health === "warn" ? (
+          <Badge variant="secondary" size="sm">
+            {gt`Large`}
+          </Badge>
+        ) : null}
       </div>
       <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
         {formatBytes(file.bytes)} · {gt`${{ lines: file.lines }}L`} · ~
@@ -384,19 +388,17 @@ export function SessionDetailsPanel(props: {
     </div>
   );
 
-  const buildCopyableAdvice = (): string => {
+  const buildCopyableAdvice = () => {
     if (!contextDetails) return "";
     const { audit } = contextDetails;
-    const lines: Array<string> = [];
-    if (audit.globalSummary) lines.push(`全局：${audit.globalSummary}`);
-    if (audit.projectSummary) lines.push(`项目：${audit.projectSummary}`);
-    for (const s of audit.suggestions) {
-      const savings = s.estimatedSavings ? `（${s.estimatedSavings}）` : "";
-      lines.push(
-        `- [${s.scope === "global" ? "全局" : "项目"}] ${s.file}: ${s.action} - ${s.reason}${savings}`,
-      );
-    }
-    return lines.join("\n");
+    return [
+      ...(audit.globalSummary ? [`全局：${audit.globalSummary}`] : []),
+      ...(audit.projectSummary ? [`项目：${audit.projectSummary}`] : []),
+      ...audit.suggestions.map(
+        (s) =>
+          `- [${s.scope === "global" ? "全局" : "项目"}] ${s.file}: ${s.action} - ${s.reason}${s.estimatedSavings ? `（${s.estimatedSavings}）` : ""}`,
+      ),
+    ].join("\n");
   };
 
   const qaPct =
@@ -406,7 +408,6 @@ export function SessionDetailsPanel(props: {
           Math.min(96, Math.round((metrics.sqlite.qaBytes / metrics.sqlite.totalBytes) * 100)),
         )
       : 0;
-
   const liveCores = metrics?.cores.filter((core) => core.status !== "pruned") ?? [];
   const prunedSummary = metrics
     ? summarizePrunedCores(metrics.cores.filter((core) => core.status === "pruned"))
@@ -414,15 +415,12 @@ export function SessionDetailsPanel(props: {
   const prunedRunRange = prunedSummary
     ? formatRunRange(prunedSummary.firstRunOrdinal, prunedSummary.lastRunOrdinal)
     : null;
-
   const isRefreshing = metricsQuery.isPending || contextQuery.isPending;
-
   const ctx = contextDetails?.context ?? null;
   const ctxPct =
-    ctx && ctx.maxTokens && ctx.maxTokens > 0
+    ctx?.maxTokens && ctx.maxTokens > 0
       ? Math.min(100, Math.round((ctx.usedTokens / ctx.maxTokens) * 1000) / 10)
       : null;
-
   const copiedLabel = gt`Copied`;
   const copyLabel = gt`Copy`;
 
@@ -451,7 +449,15 @@ export function SessionDetailsPanel(props: {
               {metrics.pendingRollover ? gt`Cancel rollover` : gt`Rollover next turn`}
             </Button>
           ) : null}
-          <Button size="xs" variant="outline" disabled={isRefreshing} onClick={handleRefreshAll}>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={isRefreshing}
+            onClick={() => {
+              metricsQuery.refresh();
+              contextQuery.refresh();
+            }}
+          >
             <RefreshCwIcon className={cn("size-3", isRefreshing && "animate-spin")} aria-hidden />
             {gt`Refresh`}
           </Button>
@@ -460,21 +466,24 @@ export function SessionDetailsPanel(props: {
 
       <ScrollArea scrollFade className="min-h-0 flex-1">
         <div className="flex flex-col gap-3 p-2.5 text-xs">
-          {/* 1. Current Context Composition */}
           <section className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-              <span className="inline-flex items-center gap-1">
-                <LayersIcon className="size-3" aria-hidden />
-                {gt`Current context`}
-              </span>
-              {ctx ? (
-                <span className="font-mono tabular-nums text-foreground">
-                  {ctx.maxTokens
-                    ? `${formatCompactTokens(ctx.usedTokens)} / ${formatCompactTokens(ctx.maxTokens)}${ctxPct !== null ? ` (${ctxPct}%)` : ""}`
-                    : `${formatCompactTokens(ctx.usedTokens)} tok`}
+            <SectionHeader
+              title={
+                <span className="inline-flex items-center gap-1">
+                  <LayersIcon className="size-3" aria-hidden />
+                  {gt`Current context`}
                 </span>
-              ) : null}
-            </div>
+              }
+              meta={
+                ctx ? (
+                  <span className="font-mono tabular-nums text-foreground">
+                    {ctx.maxTokens
+                      ? `${formatCompactTokens(ctx.usedTokens)} / ${formatCompactTokens(ctx.maxTokens)}${ctxPct !== null ? ` (${ctxPct}%)` : ""}`
+                      : `${formatCompactTokens(ctx.usedTokens)} tok`}
+                  </span>
+                ) : null
+              }
+            />
 
             {!ctx ? (
               <QueryStateBanner
@@ -483,8 +492,7 @@ export function SessionDetailsPanel(props: {
                 pendingLabel={gt`Inspecting context composition...`}
               />
             ) : (
-              <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2">
-                {/* Summary line */}
+              <PanelCard>
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
                   <span>{formatDriverModel(ctx.driver, ctx.model, gt`Active core`)}</span>
                   <div className="flex items-center gap-2 font-mono">
@@ -499,7 +507,6 @@ export function SessionDetailsPanel(props: {
                   </div>
                 </div>
 
-                {/* Stacked composition bar */}
                 {ctx.segments.length > 0 ? (
                   <>
                     <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
@@ -513,21 +520,12 @@ export function SessionDetailsPanel(props: {
                     </div>
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-2xs">
                       {ctx.segments.map((seg) => (
-                        <div key={seg.key} className="flex items-center justify-between gap-1.5">
-                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
-                            <span
-                              aria-hidden
-                              className={cn(
-                                "size-1.5 shrink-0 rounded-xs",
-                                SEGMENT_BAR_CLASS[seg.key],
-                              )}
-                            />
-                            <span className="truncate">{segmentLabels[seg.key]}</span>
-                          </span>
-                          <span className="shrink-0 font-mono tabular-nums text-foreground">
-                            {formatCompactTokens(seg.tokens)} ({seg.sharePct}%)
-                          </span>
-                        </div>
+                        <LegendRow
+                          key={seg.key}
+                          dotClass={SEGMENT_BAR_CLASS[seg.key]}
+                          label={segmentLabels[seg.key]}
+                          value={`${formatCompactTokens(seg.tokens)} (${seg.sharePct}%)`}
+                        />
                       ))}
                     </div>
                   </>
@@ -537,7 +535,6 @@ export function SessionDetailsPanel(props: {
                   </span>
                 )}
 
-                {/* Top consuming tools */}
                 {ctx.topTools.length > 0 ? (
                   <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
                     <span className="text-2xs text-muted-foreground">{gt`Top tools`}</span>
@@ -557,7 +554,6 @@ export function SessionDetailsPanel(props: {
                   </div>
                 ) : null}
 
-                {/* Recent per-step growth */}
                 {ctx.recentGrowth.length > 1 ? (
                   <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
                     <div className="flex items-center justify-between text-2xs text-muted-foreground">
@@ -591,29 +587,32 @@ export function SessionDetailsPanel(props: {
                     </div>
                   </div>
                 ) : null}
-              </div>
+              </PanelCard>
             )}
           </section>
 
-          {/* 2. Global & Project Rules / Memory Files + 58597 Advice */}
           {contextDetails ? (
             <section className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-                <span className="inline-flex items-center gap-1">
-                  <FileTextIcon className="size-3" aria-hidden />
-                  {gt`Rules & memory files`}
-                </span>
-                <span className="font-mono tabular-nums">
-                  {gt`Injected ~${{
-                    tokens: formatCompactTokens(
-                      contextDetails.files.globalInjectedTokens +
-                        contextDetails.files.projectInjectedTokens,
-                    ),
-                  }}`}
-                </span>
-              </div>
+              <SectionHeader
+                title={
+                  <span className="inline-flex items-center gap-1">
+                    <FileTextIcon className="size-3" aria-hidden />
+                    {gt`Rules & memory files`}
+                  </span>
+                }
+                meta={
+                  <span className="font-mono tabular-nums">
+                    {gt`Injected ~${{
+                      tokens: formatCompactTokens(
+                        contextDetails.files.globalInjectedTokens +
+                          contextDetails.files.projectInjectedTokens,
+                      ),
+                    }}`}
+                  </span>
+                }
+              />
 
-              <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2">
+              <PanelCard>
                 <FileGroupSection
                   title={gt`Global`}
                   meta={`${formatBytes(contextDetails.files.globalTotalBytes)} · ~${formatCompactTokens(contextDetails.files.globalInjectedTokens)} tok`}
@@ -637,7 +636,6 @@ export function SessionDetailsPanel(props: {
                   renderRow={renderFileRow}
                 />
 
-                {/* 58597 Summary & Suggestions */}
                 <div className="flex flex-col gap-1.5 border-t border-border/60 pt-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
@@ -705,13 +703,11 @@ export function SessionDetailsPanel(props: {
                         </div>
                       ) : null}
                     </div>
-                  ) : auditRunning ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {gt`Files changed; generating summary and suggestions...`}
-                    </span>
                   ) : (
                     <span className="text-2xs text-muted-foreground">
-                      {gt`No rule or memory files to analyze.`}
+                      {auditRunning
+                        ? gt`Files changed; generating summary and suggestions...`
+                        : gt`No rule or memory files to analyze.`}
                     </span>
                   )}
 
@@ -753,20 +749,21 @@ export function SessionDetailsPanel(props: {
                     </div>
                   ) : null}
                 </div>
-              </div>
+              </PanelCard>
             </section>
           ) : null}
 
-          {/* 3. Session Storage & Provider Cores */}
           <section className="flex flex-col gap-2">
-            <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-              <span>{gt`Session storage & cores`}</span>
-              {metrics ? (
-                <span className="font-mono tabular-nums">
-                  {formatBytes(metrics.totals.totalBytes)}
-                </span>
-              ) : null}
-            </div>
+            <SectionHeader
+              title={<span>{gt`Session storage & cores`}</span>}
+              meta={
+                metrics ? (
+                  <span className="font-mono tabular-nums">
+                    {formatBytes(metrics.totals.totalBytes)}
+                  </span>
+                ) : null
+              }
+            />
 
             {!metrics ? (
               <QueryStateBanner
@@ -776,7 +773,6 @@ export function SessionDetailsPanel(props: {
               />
             ) : (
               <>
-                {/* Compact 2x2 Summary KPIs */}
                 <div className="grid grid-cols-2 gap-1.5">
                   <KpiCard
                     label={gt`Current storage`}
@@ -814,27 +810,25 @@ export function SessionDetailsPanel(props: {
                   />
                 </div>
 
-                {/* Provider Cores (live cores + single aggregated summary card for pruned cores) */}
                 <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                    <span>{gt`Provider cores`}</span>
-                    <span>{gt`Newest first`}</span>
-                  </div>
+                  <SectionHeader
+                    title={<span>{gt`Provider cores`}</span>}
+                    meta={<span>{gt`Newest first`}</span>}
+                  />
 
                   {liveCores.length === 0 && prunedSummary === null ? (
-                    <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-2xs text-muted-foreground">
+                    <PanelCard className="p-2.5 text-2xs text-muted-foreground">
                       {gt`No provider core created yet.`}
-                    </div>
+                    </PanelCard>
                   ) : (
                     <div className="flex flex-col gap-1.5">
                       {liveCores.map((core) => {
                         const runRange = formatRunRange(core.firstRunOrdinal, core.lastRunOrdinal);
-                        const createdIso = DateTime.formatIso(core.createdAt);
                         return (
-                          <div
+                          <PanelCard
                             key={core.providerThreadId}
                             className={cn(
-                              "flex flex-col gap-1 rounded-lg border border-border bg-secondary/30 p-2",
+                              "gap-1",
                               core.status === "active" && "border-success/40 bg-success/5",
                             )}
                           >
@@ -863,7 +857,12 @@ export function SessionDetailsPanel(props: {
                                 <span>{gt`Turns ${{ range: runRange }}`}</span>
                               ) : null}
                               <span>{gt`${{ count: core.compactionCount }} compactions`}</span>
-                              <span>{formatFullTimestamp(createdIso, timestampFormat)}</span>
+                              <span>
+                                {formatFullTimestamp(
+                                  DateTime.formatIso(core.createdAt),
+                                  timestampFormat,
+                                )}
+                              </span>
                             </div>
 
                             {core.nativeSessionId !== null ? (
@@ -881,12 +880,12 @@ export function SessionDetailsPanel(props: {
                                 />
                               </div>
                             ) : null}
-                          </div>
+                          </PanelCard>
                         );
                       })}
 
                       {prunedSummary !== null ? (
-                        <div className="flex flex-col gap-1 rounded-lg border border-border bg-secondary/20 p-2 opacity-80">
+                        <PanelCard className="gap-1 bg-secondary/20 opacity-80">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span
@@ -924,20 +923,19 @@ export function SessionDetailsPanel(props: {
                               </span>
                             ) : null}
                           </div>
-                        </div>
+                        </PanelCard>
                       ) : null}
                     </div>
                   )}
                 </div>
 
-                {/* Hot Rollback Zone Anchors */}
                 {metrics.activeProviderSupportsRollback ? (
                   <div className="flex flex-col gap-1">
-                    <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                      <span>{gt`Hot rollback anchors`}</span>
-                      <span>{gt`Formal user turns only`}</span>
-                    </div>
-                    <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-secondary/30 p-2">
+                    <SectionHeader
+                      title={<span>{gt`Hot rollback anchors`}</span>}
+                      meta={<span>{gt`Formal user turns only`}</span>}
+                    />
+                    <PanelCard className="gap-1.5">
                       {metrics.hotZoneTurns.length === 0 ? (
                         <span className="text-2xs text-muted-foreground">
                           {gt`No formal rollbackable turns recorded yet.`}
@@ -973,19 +971,20 @@ export function SessionDetailsPanel(props: {
                             : gt`${{ turns: metrics.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: metrics.nextRetireCoreIndex }} leaves the hot zone.`}
                         </p>
                       ) : null}
-                    </div>
+                    </PanelCard>
                   </div>
                 ) : null}
 
-                {/* SQLite Breakdown */}
                 <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
-                    <span>{gt`Local database (SQLite)`}</span>
-                    <span className="font-mono tabular-nums">
-                      {formatBytes(metrics.sqlite.totalBytes)}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-secondary/30 p-2">
+                  <SectionHeader
+                    title={<span>{gt`Local database (SQLite)`}</span>}
+                    meta={
+                      <span className="font-mono tabular-nums">
+                        {formatBytes(metrics.sqlite.totalBytes)}
+                      </span>
+                    }
+                  />
+                  <PanelCard className="gap-1.5">
                     <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
                       {metrics.sqlite.totalBytes > 0 ? (
                         <>
@@ -995,38 +994,23 @@ export function SessionDetailsPanel(props: {
                       ) : null}
                     </div>
                     <div className="flex flex-col gap-0.5 text-2xs">
-                      {[
-                        {
-                          key: "qa",
-                          dotClass: "bg-success",
-                          label: gt`Conversation Q&A (kept permanently)`,
-                          value: gt`${{ runs: metrics.sqlite.qaRunCount }} turns · ${{ size: formatBytes(metrics.sqlite.qaBytes) }}`,
-                        },
-                        {
-                          key: "work",
-                          dotClass: "bg-info",
-                          label: gt`Work items (tools, commands, reasoning)`,
-                          value: gt`${{ items: metrics.sqlite.workItemCount }} items · ${{ size: formatBytes(metrics.sqlite.workItemBytes) }}`,
-                        },
-                        {
-                          key: "pruned",
-                          dotClass: "bg-border",
-                          label: gt`Pruned historical runs (Q&A only)`,
-                          value: gt`${{ runs: metrics.sqlite.prunedRunCount }} turns`,
-                        },
-                      ].map((row) => (
-                        <div key={row.key} className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                            <span aria-hidden className={cn("size-1.5 rounded-xs", row.dotClass)} />
-                            {row.label}
-                          </span>
-                          <span className="font-mono tabular-nums text-foreground">
-                            {row.value}
-                          </span>
-                        </div>
-                      ))}
+                      <LegendRow
+                        dotClass="bg-success"
+                        label={gt`Conversation Q&A (kept permanently)`}
+                        value={gt`${{ runs: metrics.sqlite.qaRunCount }} turns · ${{ size: formatBytes(metrics.sqlite.qaBytes) }}`}
+                      />
+                      <LegendRow
+                        dotClass="bg-info"
+                        label={gt`Work items (tools, commands, reasoning)`}
+                        value={gt`${{ items: metrics.sqlite.workItemCount }} items · ${{ size: formatBytes(metrics.sqlite.workItemBytes) }}`}
+                      />
+                      <LegendRow
+                        dotClass="bg-border"
+                        label={gt`Pruned historical runs (Q&A only)`}
+                        value={gt`${{ runs: metrics.sqlite.prunedRunCount }} turns`}
+                      />
                     </div>
-                  </div>
+                  </PanelCard>
                 </div>
               </>
             )}

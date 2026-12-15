@@ -2,11 +2,9 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
-  ProviderInstanceId,
   ThreadId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
-  type ThreadTranslationObserveInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -28,7 +26,6 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
-  CLAUDE_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -39,7 +36,6 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../test/render";
-import stylesheet from "../index.css?inline";
 
 const PNG = Uint8Array.from(
   atob(
@@ -368,80 +364,6 @@ it.each(["new", "existing"] as const)(
     launch.release();
   },
 );
-
-it("switches Claude prompt text from the action row below the bubble", async () => {
-  const style = document.createElement("style");
-  style.textContent = stylesheet;
-  document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
-  await page.viewport(1280, 800);
-  const thread = threadWithHistory("translated", 1, {
-    instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId),
-    model: "claude-opus-4-6",
-  });
-  using _environment = installFakeEnvironment([thread], {
-    providers: [CLAUDE_PROVIDER],
-    translation: { endpoint: "https://example.invalid/translate", model: "test" },
-  });
-  using _translation = answerRpc(
-    WS_METHODS.threadTranslationObserve,
-    ({ messageIds }: ThreadTranslationObserveInput) =>
-      Stream.make({
-        available: true,
-        enabled: true,
-        entries: messageIds.includes(thread.runs[0]!.userMessageId)
-          ? [
-              {
-                id: thread.runs[0]!.userMessageId,
-                status: "ready",
-                delivery: "sent",
-                original: "测试",
-                text: "translated: question 0",
-                revision: 1,
-              },
-            ]
-          : [],
-      }),
-  );
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, { router: false });
-  const toggle = page.getByRole("button", { name: "Show translation", exact: true });
-  await expect.element(toggle).toBeInTheDocument();
-  const metrics = document.querySelector<HTMLElement>(
-    "[data-chat-composer-footer] [data-composer-metrics]",
-  )!;
-  const footer = metrics.closest("[data-chat-composer-footer]")!.getBoundingClientRect();
-  const row = metrics.getBoundingClientRect();
-  const actions = document
-    .querySelector("[data-chat-composer-actions=right]")!
-    .getBoundingClientRect();
-  expect(Math.abs(row.x + row.width / 2 - footer.x - footer.width / 2)).toBeLessThan(2);
-  expect(Math.abs(row.y + row.height / 2 - actions.y - actions.height / 2)).toBeLessThan(2);
-  expect(getComputedStyle(metrics).getPropertyValue("--thread-provider-color").trim()).toBe(
-    "#d97757",
-  );
-  const bubble = document.querySelector("[data-user-message-bubble]")!;
-  expect(bubble.textContent).toContain("测试");
-  expect(toggle.element().closest("[data-user-message-bubble]")).toBeNull();
-  expect(toggle.element().previousElementSibling?.getAttribute("aria-label")).toBe("Copy message");
-  expect(toggle.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
-    bubble.getBoundingClientRect().bottom,
-  );
-  await expect
-    .element(page.getByRole("button", { name: "Copy prompt link" }))
-    .not.toBeInTheDocument();
-  await userEvent.click(toggle);
-  expect(bubble.textContent).toContain("translated: question 0");
-  await userEvent.click(page.getByRole("button", { name: "Show original", exact: true }));
-  expect(bubble.textContent).toContain("测试");
-});
 
 it("a file picked after the phone composer collapses still attaches", async () => {
   const thread = threadWithHistory("thread-40993", 1);

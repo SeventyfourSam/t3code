@@ -112,7 +112,6 @@ const makeServerConfig = (
   supportsIssues = false,
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
-  translation?: ServerConfig["settings"]["translation"],
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -133,7 +132,7 @@ const makeServerConfig = (
       otlpTracesEnabled: false,
       otlpMetricsEnabled: false,
     },
-    settings: translation ? { ...settings, translation } : settings,
+    settings,
     threadSnapshotPagination: true,
     threadResumeCompletionMarker: true,
     shellResumeCompletionMarker: true,
@@ -249,7 +248,6 @@ export interface FakeThread {
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
-  readonly providerTurns?: OrchestrationV2ThreadProjection["providerTurns"];
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
@@ -380,7 +378,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
     subagents: [],
     providerSessions: [],
     providerThreads: [...(thread.providerThreads ?? [])],
-    providerTurns: thread.providerTurns ?? [],
+    providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
     messages: [],
     plans: [],
@@ -614,7 +612,6 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
-    readonly translation?: ServerConfig["settings"]["translation"];
   },
 ): Disposable {
   threads = fixtures;
@@ -624,7 +621,6 @@ export function installFakeEnvironment(
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.settings,
       options?.scratchWorkspaceRoot,
-      options?.translation,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

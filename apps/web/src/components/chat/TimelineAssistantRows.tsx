@@ -31,7 +31,7 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { useTranslatedText } from "./ThreadTranslation";
+import { AssistantCitationOrTranslated, useTranslatedText } from "./custom/ThreadTranslation";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -41,46 +41,19 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.message.streaming ? ctx.threadRef : null,
     row.projectedItem?.item.id,
   );
-  const text = liveText ?? row.message.text;
+  const rawText = liveText ?? row.message.text;
   const translation = useTranslatedText(
     row.message.streaming || ctx.turnItemSource ? null : ctx.threadRef,
     { messageId: row.message.id },
-    text,
+    rawText,
+    { bypass: ctx.citationRequest?.citation.messageId === row.message.id },
   );
-  const revealingCitation = ctx.citationRequest?.citation.messageId === row.message.id;
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
-  const displayText = revealingCitation ? text : translation.text;
+  const text = translation.text;
   const messageText =
-    !row.message.streaming && !row.suppressEmptyResponse && displayText.trim().length === 0
+    !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
-      : displayText;
-  const markdown = (
-    <ChatMarkdown
-      text={messageText}
-      renderInsights
-      previewMarkdownFences
-      cwd={ctx.markdownCwd}
-      agentDirectories={() =>
-        ctx.threadRef && row.projectedItem && ctx.markdownCwd
-          ? agentWorkingDirectories(
-              readThreadTurnItems(ctx.threadRef),
-              row.projectedItem,
-              ctx.markdownCwd,
-            )
-          : []
-      }
-      threadRef={ctx.threadRef ?? undefined}
-      isStreaming={Boolean(row.message.streaming)}
-      streamingId={row.message.id}
-      lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-      skills={ctx.skills}
-      headingLevelOffset={MESSAGE_HEADING_LEVEL}
-      onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-      onRunShellCommand={ctx.onRunShellCommand}
-      onImageExpand={ctx.onImageExpand}
-      mediaSizes={row.message.mediaSizes}
-    />
-  );
+      : text;
 
   return (
     <>
@@ -92,24 +65,45 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
           onMouseLeave={() => clearReadAloudHover(readAloudId)}
           onClick={(event) => {
-            const reading = jumpReadAloudOnClick(readAloudId, text, event.nativeEvent);
+            const reading = jumpReadAloudOnClick(readAloudId, rawText, event.nativeEvent);
             if (reading)
               void reading.then(() => toastReadAloudError(readAloudId, gt`Could not read aloud`));
           }}
         >
-          {translation.showingTranslation && !revealingCitation ? (
-            markdown
-          ) : (
-            <AssistantCitationSource
-              messageId={row.message.id}
-              {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-              itemKey={row.id}
-              request={ctx.citationRequest}
-              listRef={ctx.listRef}
-            >
-              {markdown}
-            </AssistantCitationSource>
-          )}
+          <AssistantCitationOrTranslated
+            translated={translation.showingTranslation}
+            messageId={row.message.id}
+            {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+            itemKey={row.id}
+            request={ctx.citationRequest}
+            listRef={ctx.listRef}
+          >
+            <ChatMarkdown
+              text={messageText}
+              renderInsights
+              previewMarkdownFences
+              cwd={ctx.markdownCwd}
+              agentDirectories={() =>
+                ctx.threadRef && row.projectedItem && ctx.markdownCwd
+                  ? agentWorkingDirectories(
+                      readThreadTurnItems(ctx.threadRef),
+                      row.projectedItem,
+                      ctx.markdownCwd,
+                    )
+                  : []
+              }
+              threadRef={ctx.threadRef ?? undefined}
+              isStreaming={Boolean(row.message.streaming)}
+              streamingId={row.message.id}
+              lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
+              skills={ctx.skills}
+              headingLevelOffset={MESSAGE_HEADING_LEVEL}
+              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+              onRunShellCommand={ctx.onRunShellCommand}
+              onImageExpand={ctx.onImageExpand}
+              mediaSizes={row.message.mediaSizes}
+            />
+          </AssistantCitationOrTranslated>
         </div>
         {!row.showAssistantMeta &&
         !row.assistantMetaBelow &&
@@ -121,14 +115,14 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         {row.showAssistantMeta ? (
           <AssistantMessageMeta
             className="mt-1.5"
-            translationAction={revealingCitation ? null : translation.action}
-            alwaysVisible={!revealingCitation && translation.isTranslating}
+            translationAction={translation.action}
+            alwaysVisible={translation.isTranslating}
             projectedItem={row.projectedItem}
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}
             copyStreaming={row.assistantCopyStreaming}
           />
-        ) : revealingCitation ? null : (
+        ) : (
           translation.action
         )}
       </div>

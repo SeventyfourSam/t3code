@@ -26,7 +26,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
-import { ThreadDetailsSession } from "./ThreadDetailsSession";
+import { ThreadDetailsSession } from "./custom/ThreadDetailsSession";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,

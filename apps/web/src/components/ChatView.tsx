@@ -1,5 +1,4 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { providerTextColor } from "@t3tools/client-runtime/custom/provider-text-color";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -170,7 +169,10 @@ import {
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
-import { usePendingTranslationMessageIds } from "./chat/ThreadTranslation";
+import {
+  threadProviderStyle,
+  useChatViewTranslationOptimistic,
+} from "./chat/custom/ThreadTranslation";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -404,7 +406,7 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
-import { ComposerMetrics } from "./chat/ComposerMetrics";
+import { ComposerMetrics } from "./chat/custom/ComposerMetrics";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { resolveThreadSyncPhase } from "../threadSync";
@@ -1775,16 +1777,13 @@ export default function ChatView(props: ChatViewProps) {
     activePendingUserInput: activePendingUserInput?.requestId ?? null,
     threadError,
   });
-  const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
-  const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
-  const pendingTranslationMessageIds = usePendingTranslationMessageIds(displayedThreadRef);
-  const visibleOptimisticUserMessages =
-    pendingTranslationMessageIds.size === 0
-      ? optimisticUserMessages
-      : optimisticUserMessages.filter((message) => !pendingTranslationMessageIds.has(message.id));
-  const awaitingTranslationDispatch =
-    isSendBusy && optimisticUserMessages.length > 0 && visibleOptimisticUserMessages.length === 0;
-  const isTimelineSendBusy = isSendBusy && !awaitingTranslationDispatch;
+  const { visibleOptimisticUserMessages, isTimelineSendBusy, timelineDispatchStartedAt } =
+    useChatViewTranslationOptimistic(
+      activeThreadKey ?? routeThreadKey,
+      optimisticUserMessages,
+      isSendBusy,
+      localDispatchStartedAt,
+    );
   const optimisticCompactionMessage = optimisticUserMessages.at(-1);
   const latestServerUserItem = serverVisibleTurnItems.findLast(
     (row) => row.item.type === "user_message",
@@ -1839,11 +1838,8 @@ export default function ChatView(props: ChatViewProps) {
     serverThreadShell,
   );
   const activeWorkStartedAt =
-    deriveActiveWorkStartedAt(
-      activeActivityRun,
-      activeRuntime,
-      awaitingTranslationDispatch ? null : localDispatchStartedAt,
-    ) ?? runlessWorkStartedAt;
+    deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, timelineDispatchStartedAt) ??
+    runlessWorkStartedAt;
   // Until the server has the run, a send shows the provider it is starting, not the thinking brain.
   const dispatchedProviderEntry =
     providerInstanceEntries.find((entry) => entry.instanceId === localDispatchProviderInstanceId) ??
@@ -1965,6 +1961,8 @@ export default function ChatView(props: ChatViewProps) {
   const timelineMessages = timelineEntries.flatMap((entry) =>
     entry.kind === "message" ? [entry.message] : [],
   );
+  const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
+  const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
   const {
     worktreeSetup,
     isPreparingWorktree,
@@ -4052,7 +4050,7 @@ export default function ChatView(props: ChatViewProps) {
         style={
           {
             "--chat-header-height": embedded ? "0px" : "var(--workspace-topbar-height)",
-            "--thread-provider-color": providerTextColor(
+            ...threadProviderStyle(
               conversationProviderStatus?.driver ?? selectedProvider,
               conversationProviderStatus?.accentColor,
             ),
@@ -4869,7 +4867,7 @@ export default function ChatView(props: ChatViewProps) {
         taskFolderPath={activeThreadWorktreePath}
         projection={checkpoints && checkpointScopes ? { checkpoints, checkpointScopes } : null}
         worktreePath={activeThread?.worktreePath ?? null}
-        allowConversationOnly={activeProviderThread?.driver !== "antigravity"}
+        conversationOnlyDisabled={activeProviderThread?.driver === "antigravity"}
         onConfirm={onConfirmRevertStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}

@@ -1,4 +1,8 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import {
+  deriveRollbackableProviderCores,
+  hasStrongRollbackTarget,
+} from "./chat/custom/rolloverTimeline";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { mSource, getMessages, msg, plural, part } from "gt-react";
@@ -1791,36 +1795,15 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
   );
   if (
     !providerThread ||
-    (providerThread.providerSessionId === null &&
-      providerThread.nativeThreadRef?.strength !== "strong") ||
+    !hasStrongRollbackTarget(providerThread) ||
     providerThread.providerInstanceId !== projection?.thread.modelSelection.instanceId
   )
     return available;
-  // Allow same-instance rollback across unpruned retired cores in the hot rollback zone.
-  const rollbackableCoreIds = new Set<string>([providerThread.id]);
-  for (const candidate of projection.providerThreads) {
-    if (
-      candidate.ownerNodeId === null &&
-      candidate.providerInstanceId === providerThread.providerInstanceId &&
-      candidate.driver === providerThread.driver &&
-      candidate.nativeHistoryPrunedAt == null &&
-      candidate.status !== "closed" &&
-      (candidate.providerSessionId !== null || candidate.nativeThreadRef?.strength === "strong")
-    ) {
-      rollbackableCoreIds.add(candidate.id);
-    }
-  }
-  const earliestCore = projection.providerThreads
-    .filter(
-      (candidate) =>
-        candidate.ownerNodeId === null &&
-        candidate.providerInstanceId === providerThread.providerInstanceId &&
-        candidate.firstRunOrdinal !== null,
-    )
-    .toSorted((a, b) => (a.firstRunOrdinal ?? 0) - (b.firstRunOrdinal ?? 0))[0];
-  if (earliestCore === undefined || earliestCore.nativeHistoryPrunedAt == null) {
-    available.set(null, 0);
-  }
+  const { coreIds: rollbackableCoreIds, allowInitialRevert } = deriveRollbackableProviderCores(
+    projection,
+    providerThread,
+  );
+  if (allowInitialRevert) available.set(null, 0);
   const captured = new Set(
     projection.checkpoints.flatMap((checkpoint) =>
       checkpoint.runId !== null &&

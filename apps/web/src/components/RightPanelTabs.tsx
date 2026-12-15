@@ -40,6 +40,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { sessionEmptyStateItems, sessionMenuItems } from "./chat/custom/ThreadDetailsSession";
 import {
   Bot,
   CircleDotIcon,
@@ -228,7 +229,6 @@ const SURFACE_DISABLED_REASONS = {
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
   sideChat: msg("Side chats start after the first message."),
-  session: msg("Session details are only available for server threads."),
 } as const;
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
@@ -256,7 +256,6 @@ const SURFACE_UNAVAILABLE_HINTS = {
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
   sideChat: msg("Available after the first message."),
-  session: msg("Available for server threads."),
 } as const;
 
 type TabContextMenuAction =
@@ -461,19 +460,7 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
       onClick: props.onAddDevice,
     },
-    ...(props.onAddSession
-      ? [
-          {
-            label: msg("Session"),
-            description: msg("Inspect session cores, hot rollback zone, and local storage."),
-            icon: Database,
-            shortcut: "I",
-            available: props.sessionAvailable,
-            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.session),
-            onClick: props.onAddSession,
-          },
-        ]
-      : []),
+    ...sessionEmptyStateItems(props.onAddSession, props.sessionAvailable, messages),
     ...(props.onAddSubagents
       ? [
           {
@@ -1427,18 +1414,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
       onClick: props.onAddDevice,
     },
-    ...(props.onAddSession
-      ? [
-          {
-            label: msg("Session"),
-            icon: Database,
-            shortcut: "I",
-            available: props.sessionAvailable === true,
-            disabledReason: messages(SURFACE_DISABLED_REASONS.session),
-            onClick: props.onAddSession,
-          },
-        ]
-      : []),
+    ...sessionMenuItems(props.onAddSession, props.sessionAvailable, messages),
     ...(props.onAddSubagents
       ? [
           {

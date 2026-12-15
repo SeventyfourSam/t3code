@@ -1,21 +1,14 @@
 import "~/index.css";
 
+import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
+import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { render } from "../../../test/render";
-import { SharedTooltipProvider } from "../ui/shared-tooltip";
-
-vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => false,
-}));
-
-vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => vi.fn(),
-}));
-
+import { render } from "../../../../test/render";
+import { SharedTooltipProvider } from "~/components/ui/shared-tooltip";
 import { ComposerMetrics } from "./ComposerMetrics";
 
 function makeProjection(
@@ -59,19 +52,21 @@ function makeProjection(
 it("shows the multi-line context tooltip while working even when compacting is disabled", async () => {
   const onCompact = vi.fn();
   await using screen = await render(
-    <SharedTooltipProvider>
-      <ComposerMetrics
-        environmentId={EnvironmentId.make("env-1")}
-        projection={makeProjection(120_000)}
-        instanceId={ProviderInstanceId.make("claudeAgent")}
-        model="claude-sonnet-4-5"
-        providers={[]}
-        sources={[]}
-        canCompact={false}
-        isWorking={true}
-        onCompact={onCompact}
-      />
-    </SharedTooltipProvider>,
+    <RegistryContext.Provider value={AtomRegistry.make()}>
+      <SharedTooltipProvider>
+        <ComposerMetrics
+          environmentId={EnvironmentId.make("env-1")}
+          projection={makeProjection(120_000)}
+          instanceId={ProviderInstanceId.make("claudeAgent")}
+          model="claude-sonnet-4-5"
+          providers={[]}
+          sources={[]}
+          canCompact={false}
+          isWorking={true}
+          onCompact={onCompact}
+        />
+      </SharedTooltipProvider>
+    </RegistryContext.Provider>,
   );
 
   const contextButton = screen.getByRole("button", { name: /Context/i });
@@ -95,23 +90,25 @@ it("shows the multi-line context tooltip while working even when compacting is d
 it("keeps suggest button concise without suffix and shows structured advice in tooltip", async () => {
   const onCompact = vi.fn();
   await using screen = await render(
-    <SharedTooltipProvider>
-      <ComposerMetrics
-        environmentId={EnvironmentId.make("env-1")}
-        projection={makeProjection(239_700, {
-          decision: "suggest_compact",
-          reason: "Current task milestone completed and safe to compact",
-          evaluatedAt: "2026-12-04T00:00:00.000Z",
-        })}
-        instanceId={ProviderInstanceId.make("claudeAgent")}
-        model="claude-sonnet-4-5"
-        providers={[]}
-        sources={[]}
-        canCompact={true}
-        isWorking={false}
-        onCompact={onCompact}
-      />
-    </SharedTooltipProvider>,
+    <RegistryContext.Provider value={AtomRegistry.make()}>
+      <SharedTooltipProvider>
+        <ComposerMetrics
+          environmentId={EnvironmentId.make("env-1")}
+          projection={makeProjection(239_700, {
+            decision: "suggest_compact",
+            reason: "Current task milestone completed and safe to compact",
+            evaluatedAt: "2026-12-04T00:00:00.000Z",
+          })}
+          instanceId={ProviderInstanceId.make("claudeAgent")}
+          model="claude-sonnet-4-5"
+          providers={[]}
+          sources={[]}
+          canCompact={true}
+          isWorking={false}
+          onCompact={onCompact}
+        />
+      </SharedTooltipProvider>
+    </RegistryContext.Provider>,
   );
 
   const contextButton = screen.getByRole("button", { name: /Context/i });

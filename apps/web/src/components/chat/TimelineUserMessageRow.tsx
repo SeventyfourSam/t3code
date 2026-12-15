@@ -105,7 +105,7 @@ import {
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { useTranslatedText } from "./ThreadTranslation";
+import { useTranslatedText } from "./custom/ThreadTranslation";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =

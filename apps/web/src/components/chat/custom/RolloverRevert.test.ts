@@ -20,8 +20,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveRevertTurnCountByUserMessageId } from "../../session-logic";
-import { deriveAvailableRevertTurnCounts } from "../ChatView.logic";
+import { deriveRevertTurnCountByUserMessageId } from "~/session-logic";
+import { deriveAvailableRevertTurnCounts } from "../../ChatView.logic";
 
 const NOW = DateTime.makeUnsafe("2026-12-04T12:00:00.000Z");
 const THREAD_ID = ThreadId.make("thread:rollover-ui");

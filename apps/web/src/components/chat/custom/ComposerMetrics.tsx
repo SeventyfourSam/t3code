@@ -17,14 +17,10 @@ import type {
   ServerProvider,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
-import { useGT, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
-import { useState, type ReactNode } from "react";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
+import { useGT, useMessages } from "gt-react";
 import { CalendarDaysIcon, ChartPieIcon, Clock5Icon, DatabaseIcon, GaugeIcon } from "lucide-react";
-import { useNowMinute } from "../../hooks/useNowMinute";
-import { cn } from "../../lib/utils";
+import { useState, type ReactNode } from "react";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -33,11 +29,15 @@ import {
   AlertDialogHeader,
   AlertDialogPopup,
   AlertDialogTitle,
-} from "../ui/alert-dialog";
-import { Button } from "../ui/button";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+} from "~/components/ui/alert-dialog";
+import { Button } from "~/components/ui/button";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useNowMinute } from "~/hooks/useNowMinute";
+import { cn } from "~/lib/utils";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
 
-const icons = {
+const ICONS = {
   context: ChartPieIcon,
   cache: DatabaseIcon,
   speed: GaugeIcon,
@@ -45,21 +45,24 @@ const icons = {
   weekly: CalendarDaysIcon,
 };
 
-function toneClassName(tone: ComposerMetricTone, interactive = true): string | undefined {
-  switch (tone) {
-    case "warning":
-      return "text-warning-foreground";
-    case "danger":
-      return "text-destructive-foreground font-medium";
-    case "suggest":
-      return cn(
-        "rounded-full bg-destructive px-2 py-0.5 font-medium text-white shadow-xs dark:bg-destructive/80",
-        interactive && "hover:bg-destructive/90 dark:hover:bg-destructive/90",
-      );
-    default:
-      return undefined;
-  }
-}
+const toneClassName = (tone: ComposerMetricTone, interactive = true) =>
+  tone === "warning"
+    ? "text-warning-foreground"
+    : tone === "danger"
+      ? "text-destructive-foreground font-medium"
+      : tone === "suggest"
+        ? cn(
+            "rounded-full bg-destructive px-2 py-0.5 font-medium text-white shadow-xs dark:bg-destructive/80",
+            interactive && "hover:bg-destructive/90 dark:hover:bg-destructive/90",
+          )
+        : undefined;
+
+const toneColors = (tone: ComposerMetricTone) =>
+  tone === "danger" || tone === "suggest"
+    ? { text: "text-destructive-foreground", bar: "bg-destructive" }
+    : tone === "warning"
+      ? { text: "text-warning-foreground", bar: "bg-warning" }
+      : { text: "text-muted-foreground", bar: "bg-muted-foreground" };
 
 export function ComposerMetrics(props: {
   environmentId: EnvironmentId;
@@ -83,14 +86,11 @@ export function ComposerMetrics(props: {
   const onRefresh = async () => {
     if (!canRefresh || !props.instanceId || pending) return;
     setPending(true);
-    try {
-      await refresh({
-        environmentId: props.environmentId,
-        input: { instanceId: props.instanceId, usageOnly: true },
-      });
-    } finally {
-      setPending(false);
-    }
+    await refresh({
+      environmentId: props.environmentId,
+      input: { instanceId: props.instanceId, usageOnly: true },
+    });
+    setPending(false);
   };
   const minute = useNowMinute();
   const metrics = {
@@ -103,7 +103,6 @@ export function ComposerMetrics(props: {
       Date.parse(minute + ":00Z"),
     ),
   };
-
   const contextRange = formatComposerContextRange(
     metrics.contextUsedTokens,
     metrics.contextLimitTokens,
@@ -115,15 +114,9 @@ export function ComposerMetrics(props: {
         ? gt`Active images: ${{ count: metrics.activeImageCount }} (~${{ size: imageSizeLabel }}/turn)`
         : gt`Active images: ${{ count: metrics.activeImageCount }}`
       : null;
-
   const contextClickable =
     Boolean(props.onCompact) && Boolean(props.canCompact) && !props.isWorking;
   const contextDisabledWhileRunning = Boolean(props.onCompact) && Boolean(props.isWorking);
-
-  const handleConfirmCompact = () => {
-    setCompactDialogOpen(false);
-    props.onCompact?.();
-  };
 
   return (
     <>
@@ -132,7 +125,7 @@ export function ComposerMetrics(props: {
         className="mx-auto flex w-max flex-nowrap items-center gap-x-3 px-1 text-2xs leading-4 tabular-nums text-muted-foreground sm:gap-x-4 sm:text-xs"
       >
         {composerMetricOrder.map((metric) => {
-          const Icon = icons[metric];
+          const Icon = ICONS[metric];
           const tone = resolveComposerMetricTone(metric, metrics);
           const isQuotaRefresh =
             (metric === "fiveHour" || metric === "weekly") && canRefresh && !!props.instanceId;
@@ -147,43 +140,19 @@ export function ComposerMetrics(props: {
             const pct = metrics.context !== null ? Math.round(metrics.context) : null;
             const imageCount = metrics.activeImageCount ?? 0;
             const imageBytes = metrics.activeImageBytes ?? 0;
-            const imageTone =
+            const imageDanger =
               imageCount >= metrics.thresholds.imageCountDanger ||
-              imageBytes >= metrics.thresholds.imageBytesDanger
-                ? "danger"
-                : imageCount >= metrics.thresholds.imageCountWarn ||
-                    imageBytes >= metrics.thresholds.imageBytesWarn
-                  ? "warning"
-                  : "normal";
-            const pctClass =
-              tone === "danger" || tone === "suggest"
-                ? "text-destructive-foreground"
-                : tone === "warning"
-                  ? "text-warning-foreground"
-                  : "text-muted-foreground";
-            const barClass =
-              tone === "danger" || tone === "suggest"
-                ? "bg-destructive"
-                : tone === "warning"
-                  ? "bg-warning"
-                  : "bg-muted-foreground";
+              imageBytes >= metrics.thresholds.imageBytesDanger;
+            const imageWarn =
+              imageCount >= metrics.thresholds.imageCountWarn ||
+              imageBytes >= metrics.thresholds.imageBytesWarn;
+            const colors = toneColors(tone);
             const hasRichDetails =
               contextRange !== null ||
               imageCount > 0 ||
               metrics.compactionAdvice !== null ||
               contextDisabledWhileRunning;
-
-            tooltipKey = [
-              contextRange ?? "",
-              pct ?? "",
-              imageCount,
-              imageSizeLabel ?? "",
-              metrics.compactionAdvice?.decision ?? "",
-              metrics.compactionAdvice?.reason ?? "",
-              contextDisabledWhileRunning ? "running" : "idle",
-              tone,
-            ].join("|");
-
+            tooltipKey = `${contextRange ?? ""}|${pct ?? ""}|${imageCount}|${imageSizeLabel ?? ""}|${metrics.compactionAdvice?.decision ?? ""}|${metrics.compactionAdvice?.reason ?? ""}|${contextDisabledWhileRunning ? "r" : "i"}|${tone}`;
             tooltipLabel = hasRichDetails ? (
               <div className="flex min-w-52 max-w-72 flex-col gap-1.5 py-0.5 text-left">
                 {contextRange !== null ? (
@@ -193,14 +162,14 @@ export function ComposerMetrics(props: {
                       <span className="inline-flex items-baseline gap-1.5 font-semibold tabular-nums text-popover-foreground">
                         <span>{contextRange}</span>
                         {pct !== null ? (
-                          <span className={cn("text-2xs font-medium", pctClass)}>{pct}%</span>
+                          <span className={cn("text-2xs font-medium", colors.text)}>{pct}%</span>
                         ) : null}
                       </span>
                     </div>
                     {pct !== null ? (
                       <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-foreground/10">
                         <div
-                          className={cn("h-full rounded-full", barClass)}
+                          className={cn("h-full rounded-full", colors.bar)}
                           style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
                         />
                       </div>
@@ -209,18 +178,17 @@ export function ComposerMetrics(props: {
                 ) : (
                   <div className="text-popover-foreground">{label}</div>
                 )}
-
                 {imageCount > 0 ? (
                   <div className="flex items-center justify-between gap-3 text-2xs tabular-nums">
                     <span className="text-muted-foreground">{gt`Active images`}</span>
                     <span
-                      className={cn(
-                        imageTone === "danger"
+                      className={
+                        imageDanger
                           ? "font-medium text-destructive-foreground"
-                          : imageTone === "warning"
+                          : imageWarn
                             ? "text-warning-foreground"
-                            : "text-popover-foreground",
-                      )}
+                            : "text-popover-foreground"
+                      }
                     >
                       {imageSizeLabel !== null
                         ? gt`${{ count: imageCount }} · ~${{ size: imageSizeLabel }}/turn`
@@ -228,14 +196,13 @@ export function ComposerMetrics(props: {
                     </span>
                   </div>
                 ) : null}
-
                 {metrics.compactionAdvice !== null ? (
                   <>
                     <div className="h-px bg-border" />
                     <div className="flex flex-col gap-0.5">
                       <div className="inline-flex items-center gap-1.5 text-2xs font-semibold text-destructive-foreground">
                         <span
-                          aria-hidden="true"
+                          aria-hidden
                           className="size-1.5 shrink-0 rounded-full bg-destructive"
                         />
                         {metrics.compactionAdvice.decision === "suggest_new_thread"
@@ -248,7 +215,6 @@ export function ComposerMetrics(props: {
                     </div>
                   </>
                 ) : null}
-
                 {contextDisabledWhileRunning ? (
                   <>
                     <div className="h-px bg-border" />
@@ -268,30 +234,20 @@ export function ComposerMetrics(props: {
                 : metric === "weekly"
                   ? formatQuotaResetTime(metrics.weeklyResetsAt)
                   : null;
-            const textLabel =
+            tooltipKey =
               detail !== null
                 ? `${label} · ${detail}`
                 : isQuotaRefresh
                   ? `${label} · ${gt`Refresh`}`
                   : label;
-            tooltipLabel = textLabel;
-            tooltipKey = textLabel;
+            tooltipLabel = tooltipKey;
           }
 
           const displayValue =
             metric === "context"
               ? formatComposerMetric("context", metrics.contextUsedTokens)
               : formatComposerMetric(metric, metrics[metric]);
-
           const isButtonDisabled = isContextButton ? !contextClickable : pending;
-          const handleButtonClick = () => {
-            if (isButtonDisabled) return;
-            if (isContextButton) {
-              setCompactDialogOpen(true);
-            } else {
-              void onRefresh();
-            }
-          };
 
           return (
             <SharedTooltipTrigger
@@ -304,7 +260,11 @@ export function ComposerMetrics(props: {
                     type="button"
                     aria-disabled={isButtonDisabled || undefined}
                     aria-busy={isQuotaRefresh && pending ? true : undefined}
-                    onClick={handleButtonClick}
+                    onClick={() => {
+                      if (isButtonDisabled) return;
+                      if (isContextButton) setCompactDialogOpen(true);
+                      else void onRefresh();
+                    }}
                     className={cn(
                       "inline-flex items-center gap-1 whitespace-nowrap rounded-sm focus-visible:outline-ring",
                       isButtonDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
@@ -352,7 +312,13 @@ export function ComposerMetrics(props: {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>{gt`Cancel`}</AlertDialogClose>
-            <Button variant="destructive" onClick={handleConfirmCompact}>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setCompactDialogOpen(false);
+                props.onCompact?.();
+              }}
+            >
               {gt`Compact`}
             </Button>
           </AlertDialogFooter>

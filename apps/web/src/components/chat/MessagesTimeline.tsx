@@ -148,7 +148,10 @@ import {
 } from "./TimelineWorkGroupRows";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
-import { PendingTranslationMessages, usePendingTranslationMessageIds } from "./ThreadTranslation";
+import {
+  PendingTranslationMessages,
+  usePendingTranslationMessageIds,
+} from "./custom/ThreadTranslation";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
