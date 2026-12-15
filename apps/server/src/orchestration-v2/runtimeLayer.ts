@@ -5,7 +5,7 @@ import * as ThreadContextDetailsQuery from "./ThreadContextDetailsQuery.ts";
 import * as ThreadSessionMetricsQuery from "./ThreadSessionMetricsQuery.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
-import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
+import * as UsageLimitRecoveryWorker from "./custom/UsageLimitRecoveryWorkerCustom.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";

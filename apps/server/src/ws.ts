@@ -354,6 +354,7 @@ import {
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import { refreshInstanceQuota } from "./usage/custom/UsageLimitSourcesCustom.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -2460,7 +2461,7 @@ export const layerServerConfigWsRpc = (options: {
               yield* Effect.forEach(
                 selected,
                 (instance) =>
-                  UsageLimitSources.refreshInstanceQuota(
+                  refreshInstanceQuota(
                     instance,
                     input.instanceId ? usageLimitSources.refreshForInstance : undefined,
                   ).pipe(
