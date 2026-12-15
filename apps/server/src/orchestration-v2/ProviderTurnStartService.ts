@@ -79,13 +79,14 @@ import {
 } from "@t3tools/provider-core/server/handoffBudget";
 import {
   deliverContextHandoffs,
-  hasForeignHandoffSource,
   isSlashCommandMessage,
-  pendingContextHandoffs,
   scheduledResponseContext,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
-import { CROSS_PROVIDER_HANDOFF_REJECTION } from "./ProviderSessionTransitionPolicy.ts";
+import {
+  CROSS_PROVIDER_HANDOFF_FAILURE,
+  hasBlockedCrossProviderHandoffs,
+} from "./custom/orchestrationHooks.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2807,22 +2808,18 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
-      if (session.providerSession.capabilities.context.acceptsCrossProviderHandoff === false) {
-        const nativeId = loadedProviderThread.nativeThreadRef?.nativeId ?? undefined;
-        const pending = pendingContextHandoffs(
-          [...effectiveHandoffs, ...retryHandoff.handoffs],
-          nativeId,
-        );
-        if (sideChatHandoff) pending.push(sideChatHandoff);
-        if (hasForeignHandoffSource(projection, pending, run.providerInstanceId)) {
-          yield* settleStartFailure({
-            signal: "cross-provider-handoff-blocked",
-            title: "Context handoff unavailable",
-            error: new Error(CROSS_PROVIDER_HANDOFF_REJECTION),
-            message: CROSS_PROVIDER_HANDOFF_REJECTION,
-          });
-          return;
-        }
+      if (
+        hasBlockedCrossProviderHandoffs({
+          capabilities: session.providerSession.capabilities,
+          nativeThreadId: loadedProviderThread.nativeThreadRef?.nativeId ?? undefined,
+          handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
+          sideChatHandoff,
+          projection,
+          targetInstanceId: run.providerInstanceId,
+        })
+      ) {
+        yield* settleStartFailure(CROSS_PROVIDER_HANDOFF_FAILURE);
+        return;
       }
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||

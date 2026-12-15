@@ -5,7 +5,6 @@ import type {
   OrchestrationV2ContextSegment,
   OrchestrationV2ContextSegmentKey,
   OrchestrationV2ContextStepGrowth,
-  OrchestrationV2ContextToolStat,
   OrchestrationV2ProviderTurn,
   OrchestrationV2ThreadContextBreakdown,
   OrchestrationV2TurnItem,
@@ -22,33 +21,22 @@ interface BucketAccum {
   bytes: number;
   tokens: number;
 }
-
 interface ToolAccum {
   calls: number;
   bytes: number;
   tokens: number;
 }
 
-interface ParsedTranscriptStats {
-  readonly source: "antigravity" | "claudeAgent" | "codex";
-  readonly firstStepInputTokens: number | null;
-  readonly firstUserTokens: number;
-  readonly latestInputTokens: number | null;
-  readonly latestCacheReadTokens: number | null;
-  readonly steps: ReadonlyArray<OrchestrationV2ContextStepGrowth>;
-  readonly conversation: BucketAccum;
-  readonly toolCalls: BucketAccum;
-  readonly toolOutputs: BucketAccum;
-  readonly reasoning: BucketAccum;
-  readonly tools: Map<string, ToolAccum>;
-}
-
 const toNonNeg = (value: number): number =>
   Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
-
 const toInt = (value: number): number => Math.round(Number.isFinite(value) ? value : 0);
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null;
+const asStr = (value: unknown, fallback = ""): string =>
+  typeof value === "string" ? value : fallback;
+const asFiniteNum = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? toNonNeg(value) : null;
 
-/** Estimates token count accurately for mixed ASCII and CJK content. */
 export function estimateTextTokens(text: string): number {
   if (text.length === 0) return 0;
   let ascii = 0;
@@ -62,9 +50,8 @@ export function estimateTextTokens(text: string): number {
 
 function addText(bucket: BucketAccum, text: string | null | undefined): number {
   if (!text) return 0;
-  const bytes = Buffer.byteLength(text, "utf8");
   const tokens = estimateTextTokens(text);
-  bucket.bytes += bytes;
+  bucket.bytes += Buffer.byteLength(text, "utf8");
   bucket.tokens += tokens;
   return tokens;
 }
@@ -75,7 +62,8 @@ function recordTool(
   text: string | null | undefined,
   incrementCall: boolean,
 ): void {
-  const name = normalizeToolName(rawName);
+  const trimmed = (rawName ?? "").trim();
+  const name = trimmed ? trimmed.replace(/^mcp__?t3-code__?/u, "t3:") : "unknown";
   const existing = tools.get(name) ?? { calls: 0, bytes: 0, tokens: 0 };
   if (incrementCall) existing.calls += 1;
   if (text) {
@@ -85,13 +73,8 @@ function recordTool(
   tools.set(name, existing);
 }
 
-function normalizeToolName(rawName: string | null | undefined): string {
-  const trimmed = (rawName ?? "").trim();
-  return trimmed ? trimmed.replace(/^mcp__?t3-code__?/u, "t3:") : "unknown";
-}
-
 function stringifyUnknown(value: unknown): string {
-  if (value === null || value === undefined) return "";
+  if (value == null) return "";
   if (typeof value === "string") return value;
   try {
     return JSON.stringify(value);
@@ -104,18 +87,14 @@ function readBoundedTextSync(filePath: string): string | null {
   try {
     const stat = NodeFS.statSync(filePath);
     if (!stat.isFile() || stat.size <= 0) return null;
-    if (stat.size <= MAX_FULL_READ_BYTES) {
-      return NodeFS.readFileSync(filePath, "utf8");
-    }
+    if (stat.size <= MAX_FULL_READ_BYTES) return NodeFS.readFileSync(filePath, "utf8");
     const fd = NodeFS.openSync(filePath, "r");
     try {
       const start = Math.max(0, stat.size - TAIL_READ_BYTES);
-      const length = stat.size - start;
-      const buf = Buffer.allocUnsafe(length);
-      const bytesRead = NodeFS.readSync(fd, buf, 0, length, start);
-      const text = buf.toString("utf8", 0, bytesRead);
-      const firstNewline = text.indexOf("\n");
-      return firstNewline >= 0 ? text.slice(firstNewline + 1) : text;
+      const buf = Buffer.allocUnsafe(stat.size - start);
+      const text = buf.toString("utf8", 0, NodeFS.readSync(fd, buf, 0, buf.length, start));
+      const nl = text.indexOf("\n");
+      return nl >= 0 ? text.slice(nl + 1) : text;
     } finally {
       NodeFS.closeSync(fd);
     }
@@ -124,45 +103,44 @@ function readBoundedTextSync(filePath: string): string | null {
   }
 }
 
-function resetAccum() {
-  return {
-    firstStepInputTokens: null as number | null,
-    firstUserTokens: 0,
-    conversation: { bytes: 0, tokens: 0 },
-    toolCalls: { bytes: 0, tokens: 0 },
-    toolOutputs: { bytes: 0, tokens: 0 },
-    reasoning: { bytes: 0, tokens: 0 },
-    tools: new Map<string, ToolAccum>(),
-    steps: [] as Array<OrchestrationV2ContextStepGrowth>,
-  };
-}
-
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null;
-const asStr = (value: unknown, fallback = ""): string =>
-  typeof value === "string" ? value : fallback;
-
 function forEachJsonLine(raw: string, visit: (obj: Record<string, unknown>) => void): void {
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
     try {
       visit(JSON.parse(line) as Record<string, unknown>);
-    } catch {
-      continue;
-    }
+    } catch {}
   }
 }
 
+const emptyState = () => ({
+  firstStepInputTokens: null as number | null,
+  firstUserTokens: 0,
+  conversation: { bytes: 0, tokens: 0 },
+  toolCalls: { bytes: 0, tokens: 0 },
+  toolOutputs: { bytes: 0, tokens: 0 },
+  reasoning: { bytes: 0, tokens: 0 },
+  tools: new Map<string, ToolAccum>(),
+  steps: [] as OrchestrationV2ContextStepGrowth[],
+});
+
 function createTranscriptTracker() {
   const tracker = {
-    state: resetAccum(),
+    state: emptyState(),
     latestInputTokens: null as number | null,
     latestCacheReadTokens: null as number | null,
     prevInputTokens: null as number | null,
     stepSeq: 0,
     reset(clearPrev = true) {
-      tracker.state = resetAccum();
+      tracker.state = emptyState();
       if (clearPrev) tracker.prevInputTokens = null;
+    },
+    addToolCall(name: string, argsText: string) {
+      addText(tracker.state.toolCalls, `${name} ${argsText}`);
+      recordTool(tracker.state.tools, name, argsText, true);
+    },
+    addToolOutput(name: string, outText: string) {
+      addText(tracker.state.toolOutputs, outText);
+      recordTool(tracker.state.tools, name, outText, false);
     },
     recordStep(inputTokens: number, cacheReadTokens: number | null, stepIndex?: number) {
       if (tracker.state.firstStepInputTokens === null) {
@@ -179,7 +157,7 @@ function createTranscriptTracker() {
       tracker.latestCacheReadTokens = cacheReadTokens;
       tracker.prevInputTokens = inputTokens;
     },
-    finish(source: ParsedTranscriptStats["source"]): ParsedTranscriptStats {
+    finish(source: OrchestrationV2ThreadContextBreakdown["source"]) {
       return {
         source,
         ...tracker.state,
@@ -191,87 +169,64 @@ function createTranscriptTracker() {
   return tracker;
 }
 
-function parseAntigravityTranscript(raw: string): ParsedTranscriptStats {
+function parseAntigravityTranscript(raw: string) {
   const t = createTranscriptTracker();
-  let pendingToolNames: Array<string> = [];
-
+  let pendingToolNames: string[] = [];
   forEachJsonLine(raw, (obj) => {
     const type = asStr(obj.type);
     if (type === "USER_INPUT") {
       pendingToolNames = [];
-      const userTok = addText(t.state.conversation, stringifyUnknown(obj.content));
-      if (t.state.firstStepInputTokens === null) t.state.firstUserTokens += userTok;
+      const tok = addText(t.state.conversation, stringifyUnknown(obj.content));
+      if (t.state.firstStepInputTokens === null) t.state.firstUserTokens += tok;
       return;
     }
-
     if (type === "PLANNER_RESPONSE") {
       t.stepSeq += 1;
-      const uncachedInput =
-        typeof obj.input_tokens === "number" && Number.isFinite(obj.input_tokens)
-          ? toNonNeg(obj.input_tokens)
+      const uncached = asFiniteNum(obj.input_tokens);
+      const cacheRead = asFiniteNum(obj.cache_read_tokens);
+      const total =
+        uncached !== null || cacheRead !== null
+          ? toNonNeg((uncached ?? 0) + (cacheRead ?? 0))
           : null;
-      const cacheReadTokens =
-        typeof obj.cache_read_tokens === "number" && Number.isFinite(obj.cache_read_tokens)
-          ? toNonNeg(obj.cache_read_tokens)
-          : null;
-      const totalInputTokens =
-        uncachedInput !== null || cacheReadTokens !== null
-          ? toNonNeg((uncachedInput ?? 0) + (cacheReadTokens ?? 0))
-          : null;
-
       if (
-        totalInputTokens !== null &&
+        total !== null &&
         t.prevInputTokens !== null &&
         t.prevInputTokens > 15_000 &&
-        totalInputTokens < t.prevInputTokens * 0.65
+        total < t.prevInputTokens * 0.65
       ) {
         t.reset(false);
         pendingToolNames = [];
       }
-      if (totalInputTokens !== null && totalInputTokens > 0) {
-        t.recordStep(
-          totalInputTokens,
-          cacheReadTokens,
-          typeof obj.step_index === "number" ? toNonNeg(obj.step_index) : t.stepSeq,
-        );
+      if (total !== null && total > 0) {
+        t.recordStep(total, cacheRead, asFiniteNum(obj.step_index) ?? t.stepSeq);
       }
-      if (typeof obj.content === "string" && obj.content.length > 0) {
-        addText(t.state.conversation, obj.content);
-      }
-      if (typeof obj.thinking === "string" && obj.thinking.length > 0) {
-        addText(t.state.reasoning, obj.thinking);
-      }
+      if (typeof obj.content === "string") addText(t.state.conversation, obj.content);
+      if (typeof obj.thinking === "string") addText(t.state.reasoning, obj.thinking);
       pendingToolNames = [];
       if (Array.isArray(obj.tool_calls)) {
         for (const call of obj.tool_calls) {
           const rec = asRecord(call);
           if (!rec) continue;
           const name = asStr(rec.name, "tool");
-          const argsText = stringifyUnknown(rec.args ?? rec.arguments);
-          addText(t.state.toolCalls, `${name} ${argsText}`);
-          recordTool(t.state.tools, name, argsText, true);
+          t.addToolCall(name, stringifyUnknown(rec.args ?? rec.arguments));
           pendingToolNames.push(name);
         }
       }
       return;
     }
-
     if (type === "GENERIC" || type.includes("TOOL") || type.includes("COMMAND")) {
-      const content = stringifyUnknown(obj.content);
-      const attributedName =
-        pendingToolNames.shift() ?? (type === "GENERIC" ? "tool_result" : type);
-      addText(t.state.toolOutputs, content);
-      recordTool(t.state.tools, attributedName, content, false);
+      t.addToolOutput(
+        pendingToolNames.shift() ?? (type === "GENERIC" ? "tool_result" : type),
+        stringifyUnknown(obj.content),
+      );
     }
   });
-
   return t.finish("antigravity");
 }
 
-function parseClaudeTranscript(raw: string): ParsedTranscriptStats {
+function parseClaudeTranscript(raw: string) {
   const t = createTranscriptTracker();
   const toolNameById = new Map<string, string>();
-
   forEachJsonLine(raw, (obj) => {
     const type = asStr(obj.type);
     if (type === "system" && asStr(obj.subtype) === "compact_boundary") {
@@ -281,22 +236,18 @@ function parseClaudeTranscript(raw: string): ParsedTranscriptStats {
     }
     const message = asRecord(obj.message);
     if (!message) return;
-
     if (type === "assistant") {
       const usage = asRecord(message.usage);
       if (usage) {
-        const inputBase = typeof usage.input_tokens === "number" ? usage.input_tokens : 0;
-        const cacheRead =
-          typeof usage.cache_read_input_tokens === "number" ? usage.cache_read_input_tokens : 0;
-        const cacheCreate =
-          typeof usage.cache_creation_input_tokens === "number"
-            ? usage.cache_creation_input_tokens
-            : 0;
-        const totalIn = toNonNeg(inputBase + cacheRead + cacheCreate);
-        if (totalIn > 0) t.recordStep(totalIn, toNonNeg(cacheRead));
+        const cacheRead = asFiniteNum(usage.cache_read_input_tokens) ?? 0;
+        const totalIn = toNonNeg(
+          (asFiniteNum(usage.input_tokens) ?? 0) +
+            cacheRead +
+            (asFiniteNum(usage.cache_creation_input_tokens) ?? 0),
+        );
+        if (totalIn > 0) t.recordStep(totalIn, cacheRead);
       }
     }
-
     const content = message.content;
     if (typeof content === "string") {
       const tok = addText(t.state.conversation, content);
@@ -304,87 +255,71 @@ function parseClaudeTranscript(raw: string): ParsedTranscriptStats {
       return;
     }
     if (!Array.isArray(content)) return;
-
     for (const block of content) {
       const b = asRecord(block);
       if (!b) continue;
       const blockType = asStr(b.type);
-      if (blockType === "text" && typeof b.text === "string") {
-        addText(t.state.conversation, b.text);
-      } else if (blockType === "thinking" && typeof b.thinking === "string") {
+      if (blockType === "text" && typeof b.text === "string") addText(t.state.conversation, b.text);
+      else if (blockType === "thinking" && typeof b.thinking === "string")
         addText(t.state.reasoning, b.thinking);
-      } else if (blockType === "tool_use") {
+      else if (blockType === "tool_use") {
         const name = asStr(b.name, "tool");
         if (typeof b.id === "string") toolNameById.set(b.id, name);
-        const argsText = stringifyUnknown(b.input);
-        addText(t.state.toolCalls, `${name} ${argsText}`);
-        recordTool(t.state.tools, name, argsText, true);
+        t.addToolCall(name, stringifyUnknown(b.input));
       } else if (blockType === "tool_result") {
-        const name = toolNameById.get(asStr(b.tool_use_id)) ?? "tool_result";
-        const resultText = stringifyUnknown(b.content);
-        addText(t.state.toolOutputs, resultText);
-        recordTool(t.state.tools, name, resultText, false);
+        t.addToolOutput(
+          toolNameById.get(asStr(b.tool_use_id)) ?? "tool_result",
+          stringifyUnknown(b.content),
+        );
       }
     }
   });
-
   return t.finish("claudeAgent");
 }
 
-function parseCodexTranscript(raw: string): ParsedTranscriptStats {
+function parseCodexTranscript(raw: string) {
   const t = createTranscriptTracker();
   const toolNameByCallId = new Map<string, string>();
-
   forEachJsonLine(raw, (obj) => {
     const type = asStr(obj.type);
     const payload = asRecord(obj.payload);
     if (!payload) return;
     const payloadType = asStr(payload.type);
-
     if (type === "event_msg" && payloadType === "context_compacted") {
       t.reset();
       toolNameByCallId.clear();
       return;
     }
-
     if (type === "event_msg" && payloadType === "token_count") {
-      const lastUsage = asRecord(asRecord(payload.info)?.last_token_usage);
-      if (lastUsage && typeof lastUsage.input_tokens === "number" && lastUsage.input_tokens > 0) {
-        const inputTokens = toNonNeg(lastUsage.input_tokens);
-        const cacheRead =
-          typeof lastUsage.cached_input_tokens === "number"
-            ? toNonNeg(lastUsage.cached_input_tokens)
-            : null;
-        if (inputTokens !== t.prevInputTokens) t.recordStep(inputTokens, cacheRead);
+      const last = asRecord(asRecord(payload.info)?.last_token_usage);
+      const inputTokens = asFiniteNum(last?.input_tokens);
+      if (inputTokens && inputTokens !== t.prevInputTokens) {
+        t.recordStep(inputTokens, asFiniteNum(last?.cached_input_tokens));
       }
       return;
     }
-
     if (type !== "response_item") return;
-
     if (payloadType === "message") {
       const role = asStr(payload.role);
-      if (role === "developer" || role === "system") return;
-      addText(t.state.conversation, stringifyUnknown(payload.content));
+      if (role !== "developer" && role !== "system") {
+        addText(t.state.conversation, stringifyUnknown(payload.content));
+      }
     } else if (payloadType === "reasoning") {
       addText(t.state.reasoning, stringifyUnknown(payload.summary ?? payload.content));
     } else if (payloadType === "function_call" || payloadType === "custom_tool_call") {
       const name = asStr(payload.name, "tool");
       if (typeof payload.call_id === "string") toolNameByCallId.set(payload.call_id, name);
-      const argsText = stringifyUnknown(payload.arguments ?? payload.input);
-      addText(t.state.toolCalls, `${name} ${argsText}`);
-      recordTool(t.state.tools, name, argsText, true);
+      t.addToolCall(name, stringifyUnknown(payload.arguments ?? payload.input));
     } else if (
       payloadType === "function_call_output" ||
       payloadType === "custom_tool_call_output"
     ) {
-      const name = toolNameByCallId.get(asStr(payload.call_id)) ?? "tool_output";
-      const outText = stringifyUnknown(payload.output);
-      addText(t.state.toolOutputs, outText);
-      recordTool(t.state.tools, name, outText, false);
+      t.addToolOutput(
+        toolNameByCallId.get(asStr(payload.call_id)) ?? "tool_output",
+        stringifyUnknown(payload.output),
+      );
     }
   });
-
   return t.finish("codex");
 }
 
@@ -396,78 +331,48 @@ function buildSegments(input: {
   readonly toolOutputs: BucketAccum;
   readonly reasoning: BucketAccum;
 }): ReadonlyArray<OrchestrationV2ContextSegment> {
-  const rawBuckets: Array<{
+  const buckets: Array<{
     readonly key: OrchestrationV2ContextSegmentKey;
     tokens: number;
     bytes: number;
   }> = [
-    { key: "tool_outputs", tokens: input.toolOutputs.tokens, bytes: input.toolOutputs.bytes },
-    { key: "tool_calls", tokens: input.toolCalls.tokens, bytes: input.toolCalls.bytes },
-    { key: "reasoning", tokens: input.reasoning.tokens, bytes: input.reasoning.bytes },
-    { key: "conversation", tokens: input.conversation.tokens, bytes: input.conversation.bytes },
+    { key: "tool_outputs", ...input.toolOutputs },
+    { key: "tool_calls", ...input.toolCalls },
+    { key: "reasoning", ...input.reasoning },
+    { key: "conversation", ...input.conversation },
   ];
-
-  const rawHistoryTokens = rawBuckets.reduce((sum, b) => sum + b.tokens, 0);
-
-  let baseOverheadTokens = 0;
-  let otherTokens = 0;
+  const rawHistory = buckets.reduce((sum, b) => sum + b.tokens, 0);
+  let baseOverhead = 0;
+  let other = 0;
   if (input.totalTokens > 0) {
-    if (rawHistoryTokens <= input.totalTokens) {
-      const residual = input.totalTokens - rawHistoryTokens;
-      if (
-        input.inferredBaseCapTokens != null &&
-        input.inferredBaseCapTokens > 0 &&
-        residual > input.inferredBaseCapTokens
-      ) {
-        // Cap fixed base overhead at first-step baseline; remaining gap is provider envelope / hidden thinking.
-        baseOverheadTokens = input.inferredBaseCapTokens;
-        otherTokens = residual - input.inferredBaseCapTokens;
+    if (rawHistory <= input.totalTokens) {
+      const residual = input.totalTokens - rawHistory;
+      if (input.inferredBaseCapTokens && residual > input.inferredBaseCapTokens) {
+        baseOverhead = input.inferredBaseCapTokens;
+        other = residual - input.inferredBaseCapTokens;
       } else {
-        baseOverheadTokens = residual;
+        baseOverhead = residual;
       }
     } else {
-      // History estimate exceeds reported context (e.g., provider-side tool clearing or tighter tokenizer).
-      // Scale history buckets proportionally to reported usedTokens while leaving zero inferred base overhead.
-      const scale = input.totalTokens / rawHistoryTokens;
-      for (const bucket of rawBuckets) {
-        bucket.tokens = toNonNeg(bucket.tokens * scale);
-      }
-      baseOverheadTokens = 0;
+      const scale = input.totalTokens / rawHistory;
+      for (const b of buckets) b.tokens = toNonNeg(b.tokens * scale);
     }
   }
-
-  const all: Array<{
-    readonly key: OrchestrationV2ContextSegmentKey;
-    readonly tokens: number;
-    readonly bytes: number;
-  }> = [
+  const all = [
     {
       key: "base_overhead" as const,
-      tokens: toNonNeg(baseOverheadTokens),
-      bytes: toNonNeg(baseOverheadTokens * 4),
+      tokens: toNonNeg(baseOverhead),
+      bytes: toNonNeg(baseOverhead * 4),
     },
-    ...rawBuckets.map((b) => ({
-      key: b.key,
-      tokens: toNonNeg(b.tokens),
-      bytes: toNonNeg(b.bytes),
-    })),
-    {
-      key: "other" as const,
-      tokens: toNonNeg(otherTokens),
-      bytes: toNonNeg(otherTokens * 4),
-    },
+    ...buckets.map((b) => ({ key: b.key, tokens: toNonNeg(b.tokens), bytes: toNonNeg(b.bytes) })),
+    { key: "other" as const, tokens: toNonNeg(other), bytes: toNonNeg(other * 4) },
   ].filter((item) => item.tokens > 0);
-
   const denom = Math.max(
     1,
     all.reduce((sum, item) => sum + item.tokens, 0),
   );
-
-  // Return sorted descending by tokens, except keep base_overhead first for consistent visual anchoring.
   return all.map((item) => ({
-    key: item.key,
-    tokens: item.tokens,
-    bytes: item.bytes,
+    ...item,
     sharePct: Math.min(100, Math.round((item.tokens / denom) * 100)),
   }));
 }
@@ -475,35 +380,16 @@ function buildSegments(input: {
 function computeAvgDeltaPerStep(
   steps: ReadonlyArray<OrchestrationV2ContextStepGrowth>,
 ): number | null {
-  if (steps.length < 2) return null;
   let sum = 0;
   let count = 0;
   for (let i = 1; i < steps.length; i += 1) {
-    const step = steps[i]!;
-    // Ignore large negative jumps (compaction/pruning boundaries) in average growth rate.
-    if (step.deltaTokens < -5_000) continue;
-    sum += step.deltaTokens;
+    if (steps[i]!.deltaTokens < -5_000) continue;
+    sum += steps[i]!.deltaTokens;
     count += 1;
   }
   return count > 0 ? toInt(sum / count) : null;
 }
 
-function buildTopTools(
-  tools: Map<string, ToolAccum>,
-): ReadonlyArray<OrchestrationV2ContextToolStat> {
-  return [...tools.entries()]
-    .map(([toolName, stat]) => ({
-      toolName,
-      calls: toNonNeg(stat.calls),
-      tokens: toNonNeg(stat.tokens),
-      bytes: toNonNeg(stat.bytes),
-    }))
-    .filter((stat) => stat.tokens > 0 || stat.calls > 0)
-    .toSorted((a, b) => b.tokens - a.tokens || b.calls - a.calls)
-    .slice(0, MAX_TOP_TOOLS);
-}
-
-/** Builds a detailed active context breakdown from a native transcript (preferred) or T3 projection fallback. */
 export function analyzeThreadContextBreakdown(input: {
   readonly driver: ProviderDriverKind | null;
   readonly model: string | null;
@@ -524,25 +410,15 @@ export function analyzeThreadContextBreakdown(input: {
     );
   const latestUsage = activeTurns.findLast((turn) => turn.tokenUsage)?.tokenUsage ?? null;
 
-  let stats:
-    | (Omit<ParsedTranscriptStats, "source"> & {
-        readonly source: OrchestrationV2ThreadContextBreakdown["source"];
-      })
-    | null = null;
-
-  if (input.transcriptPath) {
-    const raw = readBoundedTextSync(input.transcriptPath);
-    if (raw) {
-      stats =
-        input.driver === "antigravity"
-          ? parseAntigravityTranscript(raw)
-          : input.driver === "claudeAgent"
-            ? parseClaudeTranscript(raw)
-            : input.driver === "codex"
-              ? parseCodexTranscript(raw)
-              : null;
-    }
-  }
+  const raw = input.transcriptPath ? readBoundedTextSync(input.transcriptPath) : null;
+  let stats =
+    raw && input.driver === "antigravity"
+      ? parseAntigravityTranscript(raw)
+      : raw && input.driver === "claudeAgent"
+        ? parseClaudeTranscript(raw)
+        : raw && input.driver === "codex"
+          ? parseCodexTranscript(raw)
+          : null;
 
   if (!stats) {
     const t = createTranscriptTracker();
@@ -583,13 +459,14 @@ export function analyzeThreadContextBreakdown(input: {
     }
     for (const turn of activeTurns) {
       const tokens = turn.tokenUsage?.usedTokens ?? turn.tokenUsage?.inputTokens;
-      if (tokens === undefined || tokens <= 0) continue;
-      t.recordStep(
-        toNonNeg(tokens),
-        turn.tokenUsage?.cachedInputTokens !== undefined
-          ? toNonNeg(turn.tokenUsage.cachedInputTokens)
-          : null,
-      );
+      if (tokens && tokens > 0) {
+        t.recordStep(
+          toNonNeg(tokens),
+          turn.tokenUsage?.cachedInputTokens !== undefined
+            ? toNonNeg(turn.tokenUsage.cachedInputTokens)
+            : null,
+        );
+      }
     }
     stats = {
       source: "projection",
@@ -610,33 +487,39 @@ export function analyzeThreadContextBreakdown(input: {
         ? toNonNeg(latestUsage.effectiveLimitTokens)
         : null;
   const cacheRead = stats.latestCacheReadTokens ?? latestUsage?.cachedInputTokens ?? null;
-  const cacheHitPct =
-    usedTokens > 0 && cacheRead !== null
-      ? Math.min(100, Math.round((cacheRead / usedTokens) * 100))
-      : null;
-  const inferredBaseCapTokens =
-    stats.firstStepInputTokens !== null
-      ? Math.max(0, stats.firstStepInputTokens - stats.firstUserTokens)
-      : null;
-
   return {
     source: stats.source,
     driver: input.driver,
     model: input.model,
     usedTokens,
     maxTokens,
-    cacheHitPct,
+    cacheHitPct:
+      usedTokens > 0 && cacheRead !== null
+        ? Math.min(100, Math.round((cacheRead / usedTokens) * 100))
+        : null,
     avgDeltaPerStep: computeAvgDeltaPerStep(stats.steps),
     stepCount: toNonNeg(stats.steps.length),
     segments: buildSegments({
       totalTokens: usedTokens,
-      inferredBaseCapTokens,
+      inferredBaseCapTokens:
+        stats.firstStepInputTokens !== null
+          ? Math.max(0, stats.firstStepInputTokens - stats.firstUserTokens)
+          : null,
       conversation: stats.conversation,
       toolCalls: stats.toolCalls,
       toolOutputs: stats.toolOutputs,
       reasoning: stats.reasoning,
     }),
-    topTools: buildTopTools(stats.tools),
+    topTools: [...stats.tools.entries()]
+      .map(([toolName, stat]) => ({
+        toolName,
+        calls: toNonNeg(stat.calls),
+        tokens: toNonNeg(stat.tokens),
+        bytes: toNonNeg(stat.bytes),
+      }))
+      .filter((stat) => stat.tokens > 0 || stat.calls > 0)
+      .toSorted((a, b) => b.tokens - a.tokens || b.calls - a.calls)
+      .slice(0, MAX_TOP_TOOLS),
     recentGrowth: stats.steps.slice(-MAX_RECENT_GROWTH),
   };
 }

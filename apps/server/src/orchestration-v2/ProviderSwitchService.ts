@@ -14,11 +14,14 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import {
-  blocksCrossProviderHandoff,
-  CROSS_PROVIDER_HANDOFF_REJECTION,
   decideProviderSessionTransition,
   type ProviderSessionTransition,
 } from "./ProviderSessionTransitionPolicy.ts";
+import {
+  blocksCrossProviderSwitch,
+  CROSS_PROVIDER_HANDOFF_REJECTION,
+  optionCapabilities,
+} from "./custom/orchestrationHooks.ts";
 
 export interface ProviderSwitchPlanV2 {
   readonly instanceChanged: boolean;
@@ -158,20 +161,15 @@ export const layer: Layer.Layer<
                   },
                   ...(selectionTransition === undefined ? {} : { selectionTransition }),
                 });
-          const sourceThread = projection.providerThreads.find(
-            (thread) => thread.id === projection.thread.activeProviderThreadId,
-          );
           if (
-            !freshContext &&
-            transition.type === "create_with_handoff" &&
-            Option.isSome(targetInstance) &&
-            blocksCrossProviderHandoff(
-              targetInstance.value.capabilities,
-              targetModelSelection.instanceId,
-              sourceThread?.providerInstanceId ??
-                currentSession?.providerInstanceId ??
-                (projection.thread.historyOrigin === "v1_import" ? current.instanceId : undefined),
-            )
+            blocksCrossProviderSwitch({
+              freshContext,
+              transitionType: transition.type,
+              targetCapabilities: optionCapabilities(targetInstance),
+              targetInstanceId: targetModelSelection.instanceId,
+              projection,
+              currentSession,
+            })
           ) {
             return yield* new ProviderSwitchPlanError({
               threadId: projection.thread.id,

@@ -6,13 +6,40 @@ import * as Path from "effect/Path";
 
 const SAFE_ID_RE = /^[A-Za-z0-9._-]+$/u;
 const MAX_WALK_ENTRIES = 10_000;
+const codexPathCache = new Map<string, string>();
 
 export interface NativeCoreStorageMeasurement {
   readonly bytes: number | null;
   readonly fileCount: number;
 }
 
-const codexPathCache = new Map<string, string>();
+interface NativeCoreLocationInput {
+  readonly driver: string;
+  readonly nativeId: string | null;
+  readonly stateDir: string | undefined;
+  readonly claudeHome?: string | undefined;
+  readonly codexHome?: string | undefined;
+}
+
+const readDirSafe = (fs: FileSystem.FileSystem, dir: string) =>
+  fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+
+const statSafe = (fs: FileSystem.FileSystem, full: string) =>
+  fs.stat(full).pipe(Effect.orElseSucceed(() => null));
+
+const resolveHomeRoot = (
+  path: Path.Path,
+  explicit: string | undefined,
+  envKey: string,
+  dotDir: string,
+) =>
+  explicit
+    ? Effect.succeed(explicit)
+    : Config.String(envKey).pipe(
+        Config.withDefault(""),
+        Effect.orElseSucceed(() => ""),
+        Effect.map((envVal) => envVal || path.join(NodeOS.homedir(), dotDir)),
+      );
 
 const walkDirSize = Effect.fn("NativeCoreStorage.walkDirSize")(function* (
   fs: FileSystem.FileSystem,
@@ -25,18 +52,14 @@ const walkDirSize = Effect.fn("NativeCoreStorage.walkDirSize")(function* (
   const queue = [rootDir];
   while (queue.length > 0 && visited < MAX_WALK_ENTRIES) {
     const current = queue.pop()!;
-    const entries = yield* fs
-      .readDirectory(current)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-    for (const name of entries) {
+    for (const name of yield* readDirSafe(fs, current)) {
       if (visited >= MAX_WALK_ENTRIES) break;
       visited += 1;
       const full = path.join(current, name);
-      const info = yield* fs.stat(full).pipe(Effect.orElseSucceed(() => null));
+      const info = yield* statSafe(fs, full);
       if (!info) continue;
-      if (info.type === "Directory") {
-        queue.push(full);
-      } else if (info.type === "File") {
+      if (info.type === "Directory") queue.push(full);
+      else if (info.type === "File") {
         bytes += Number(info.size);
         fileCount += 1;
       }
@@ -53,31 +76,17 @@ const findCodexRolloutPath = Effect.fn("NativeCoreStorage.findCodexRolloutPath")
 ) {
   const cached = codexPathCache.get(nativeId);
   if (cached) {
-    const exists = yield* fs.exists(cached).pipe(Effect.orElseSucceed(() => false));
-    if (exists) return cached;
+    if (yield* fs.exists(cached).pipe(Effect.orElseSucceed(() => false))) return cached;
     codexPathCache.delete(nativeId);
   }
   const suffix = `${nativeId}.jsonl`;
-  const years = yield* fs
-    .readDirectory(codexSessionsRoot)
-    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-  // Search newest YYYY/MM/DD directories first.
-  for (const year of [...years].sort().reverse()) {
+  for (const year of [...(yield* readDirSafe(fs, codexSessionsRoot))].sort().reverse()) {
     const yearDir = path.join(codexSessionsRoot, year);
-    const months = yield* fs
-      .readDirectory(yearDir)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-    for (const month of [...months].sort().reverse()) {
+    for (const month of [...(yield* readDirSafe(fs, yearDir))].sort().reverse()) {
       const monthDir = path.join(yearDir, month);
-      const days = yield* fs
-        .readDirectory(monthDir)
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-      for (const day of [...days].sort().reverse()) {
+      for (const day of [...(yield* readDirSafe(fs, monthDir))].sort().reverse()) {
         const dayDir = path.join(monthDir, day);
-        const files = yield* fs
-          .readDirectory(dayDir)
-          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-        const match = files.find((name) => name.endsWith(suffix));
+        const match = (yield* readDirSafe(fs, dayDir)).find((name) => name.endsWith(suffix));
         if (match) {
           const found = path.join(dayDir, match);
           if (codexPathCache.size > 512) codexPathCache.clear();
@@ -90,82 +99,59 @@ const findCodexRolloutPath = Effect.fn("NativeCoreStorage.findCodexRolloutPath")
   return null;
 });
 
-/** Measures on-disk native storage bytes for one provider core without modifying any files. */
-export const measureNativeCoreStorage = Effect.fn("NativeCoreStorage.measure")(function* (input: {
-  readonly driver: string;
-  readonly nativeId: string | null;
-  readonly stateDir: string | undefined;
-  readonly claudeHome?: string | undefined;
-  readonly codexHome?: string | undefined;
-}) {
+export const measureNativeCoreStorage = Effect.fn("NativeCoreStorage.measure")(function* (
+  input: NativeCoreLocationInput,
+) {
   if (!input.nativeId || !SAFE_ID_RE.test(input.nativeId)) {
     return { bytes: null, fileCount: 0 } satisfies NativeCoreStorageMeasurement;
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const home = NodeOS.homedir();
 
   if (input.driver === "claudeAgent") {
-    const envClaudeDir = yield* Config.String("CLAUDE_CONFIG_DIR").pipe(
-      Config.withDefault(""),
-      Effect.orElseSucceed(() => ""),
-    );
     const projectsDir = path.join(
-      input.claudeHome ?? (envClaudeDir || path.join(home, ".claude")),
+      yield* resolveHomeRoot(path, input.claudeHome, "CLAUDE_CONFIG_DIR", ".claude"),
       "projects",
     );
-    const projectDirs = yield* fs
-      .readDirectory(projectsDir)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
     let totalBytes = 0;
     let fileCount = 0;
-    for (const dir of projectDirs) {
-      const jsonlPath = path.join(projectsDir, dir, `${input.nativeId}.jsonl`);
-      const info = yield* fs.stat(jsonlPath).pipe(Effect.orElseSucceed(() => null));
-      if (info && info.type === "File") {
+    for (const dir of yield* readDirSafe(fs, projectsDir)) {
+      const info = yield* statSafe(fs, path.join(projectsDir, dir, `${input.nativeId}.jsonl`));
+      if (info?.type === "File") {
         totalBytes += Number(info.size);
         fileCount += 1;
       }
       const companionDir = path.join(projectsDir, dir, input.nativeId);
-      const compInfo = yield* fs.stat(companionDir).pipe(Effect.orElseSucceed(() => null));
-      if (compInfo && compInfo.type === "Directory") {
+      if ((yield* statSafe(fs, companionDir))?.type === "Directory") {
         const sub = yield* walkDirSize(fs, path, companionDir);
         totalBytes += sub.bytes;
         fileCount += sub.fileCount;
       }
     }
-    return fileCount > 0 ? { bytes: totalBytes, fileCount } : { bytes: 0, fileCount: 0 };
+    return { bytes: totalBytes, fileCount };
   }
 
   if (input.driver === "codex") {
-    const envCodexHome = yield* Config.String("CODEX_HOME").pipe(
-      Config.withDefault(""),
-      Effect.orElseSucceed(() => ""),
-    );
-    const codexRoot = input.codexHome ?? (envCodexHome || path.join(home, ".codex"));
+    const codexRoot = yield* resolveHomeRoot(path, input.codexHome, "CODEX_HOME", ".codex");
     const rolloutPath = yield* findCodexRolloutPath(
       fs,
       path,
       path.join(codexRoot, "sessions"),
       input.nativeId,
     );
-    if (!rolloutPath) return { bytes: 0, fileCount: 0 };
-    const info = yield* fs.stat(rolloutPath).pipe(Effect.orElseSucceed(() => null));
-    if (!info || info.type !== "File") return { bytes: 0, fileCount: 0 };
-    return { bytes: Number(info.size), fileCount: 1 };
+    const info = rolloutPath ? yield* statSafe(fs, rolloutPath) : null;
+    return info?.type === "File"
+      ? { bytes: Number(info.size), fileCount: 1 }
+      : { bytes: 0, fileCount: 0 };
   }
 
   if (input.driver === "antigravity" && input.stateDir) {
     const agyRoot = path.join(input.stateDir, "providers", "antigravity");
-    const profiles = yield* fs
-      .readDirectory(agyRoot)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
     let totalBytes = 0;
     let fileCount = 0;
-    for (const profile of profiles) {
+    for (const profile of yield* readDirSafe(fs, agyRoot)) {
       const brainDir = path.join(agyRoot, profile, "antigravity-acp", "brain", input.nativeId);
-      const info = yield* fs.stat(brainDir).pipe(Effect.orElseSucceed(() => null));
-      if (info && info.type === "Directory") {
+      if ((yield* statSafe(fs, brainDir))?.type === "Directory") {
         const sub = yield* walkDirSize(fs, path, brainDir);
         totalBytes += sub.bytes;
         fileCount += sub.fileCount;
@@ -177,50 +163,26 @@ export const measureNativeCoreStorage = Effect.fn("NativeCoreStorage.measure")(f
   return { bytes: null, fileCount: 0 };
 });
 
-/** Resolves the primary JSONL transcript file for an active provider core without modifying disk. */
 export const resolveNativeCoreTranscriptPath = Effect.fn("NativeCoreStorage.resolveTranscriptPath")(
-  function* (input: {
-    readonly driver: string;
-    readonly nativeId: string | null;
-    readonly stateDir: string | undefined;
-    readonly claudeHome?: string | undefined;
-    readonly codexHome?: string | undefined;
-  }) {
-    if (!input.nativeId || !SAFE_ID_RE.test(input.nativeId)) {
-      return null as string | null;
-    }
+  function* (input: NativeCoreLocationInput) {
+    if (!input.nativeId || !SAFE_ID_RE.test(input.nativeId)) return null as string | null;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const home = NodeOS.homedir();
 
     if (input.driver === "claudeAgent") {
-      const envClaudeDir = yield* Config.String("CLAUDE_CONFIG_DIR").pipe(
-        Config.withDefault(""),
-        Effect.orElseSucceed(() => ""),
-      );
       const projectsDir = path.join(
-        input.claudeHome ?? (envClaudeDir || path.join(home, ".claude")),
+        yield* resolveHomeRoot(path, input.claudeHome, "CLAUDE_CONFIG_DIR", ".claude"),
         "projects",
       );
-      const projectDirs = yield* fs
-        .readDirectory(projectsDir)
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-      for (const dir of projectDirs) {
+      for (const dir of yield* readDirSafe(fs, projectsDir)) {
         const jsonlPath = path.join(projectsDir, dir, `${input.nativeId}.jsonl`);
-        const info = yield* fs.stat(jsonlPath).pipe(Effect.orElseSucceed(() => null));
-        if (info && info.type === "File") {
-          return jsonlPath;
-        }
+        if ((yield* statSafe(fs, jsonlPath))?.type === "File") return jsonlPath;
       }
       return null;
     }
 
     if (input.driver === "codex") {
-      const envCodexHome = yield* Config.String("CODEX_HOME").pipe(
-        Config.withDefault(""),
-        Effect.orElseSucceed(() => ""),
-      );
-      const codexRoot = input.codexHome ?? (envCodexHome || path.join(home, ".codex"));
+      const codexRoot = yield* resolveHomeRoot(path, input.codexHome, "CODEX_HOME", ".codex");
       return yield* findCodexRolloutPath(
         fs,
         path,
@@ -231,10 +193,7 @@ export const resolveNativeCoreTranscriptPath = Effect.fn("NativeCoreStorage.reso
 
     if (input.driver === "antigravity" && input.stateDir) {
       const agyRoot = path.join(input.stateDir, "providers", "antigravity");
-      const profiles = yield* fs
-        .readDirectory(agyRoot)
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-      for (const profile of profiles) {
+      for (const profile of yield* readDirSafe(fs, agyRoot)) {
         const logsDir = path.join(
           agyRoot,
           profile,
@@ -246,13 +205,9 @@ export const resolveNativeCoreTranscriptPath = Effect.fn("NativeCoreStorage.reso
         );
         for (const candidate of ["transcript_full.jsonl", "transcript.jsonl"]) {
           const full = path.join(logsDir, candidate);
-          const info = yield* fs.stat(full).pipe(Effect.orElseSucceed(() => null));
-          if (info && info.type === "File") {
-            return full;
-          }
+          if ((yield* statSafe(fs, full))?.type === "File") return full;
         }
       }
-      return null;
     }
 
     return null;

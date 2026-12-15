@@ -693,8 +693,6 @@ describe("AntigravityAdapter compaction", () => {
         assert.isDefined(harness.session.compactThread);
         assert.equal(harness.capabilities.turns.supportsNativeGoals, nativeGoals);
         assert.equal((yield* adapter.getCapabilities()).turns.supportsNativeGoals, nativeGoals);
-        assert.isFalse(harness.capabilities.threads.canRollbackThread);
-        assert.isFalse((yield* adapter.getCapabilities()).threads.canRollbackThread);
 
         const thread = yield* harness.ensureThread();
         if (compact) {

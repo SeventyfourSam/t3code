@@ -96,9 +96,15 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import {
+  isRetryOutcome,
+  makeInstanceReplacementGuard,
+  probeActiveUpstreamConnection,
+  shouldDeferThreadUnloadForUpstream,
+  UPSTREAM_CONNECTION_RECHECK_MS,
+} from "./custom/orchestrationHooks.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
-const UPSTREAM_CONNECTION_RECHECK_MS = 30 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
@@ -743,8 +749,9 @@ export const layerWithOptions = (
         );
         const startedAt =
           override === undefined && canResume ? yield* Clock.currentTimeMillis : undefined;
-        const wait = Effect.fn("ProviderSessionManager.wait")(function* (delayMs: number) {
-          yield* Effect.sleep(Duration.millis(delayMs));
+        let nextDelayMs = timeout;
+        const wait = Effect.gen(function* () {
+          yield* Effect.sleep(Duration.millis(nextDelayMs));
           while (true) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
             if (entry?.runtime !== runtime) return false;
@@ -755,35 +762,27 @@ export const layerWithOptions = (
             const remaining = startedAt + policy.timeoutMs - (yield* Clock.currentTimeMillis);
             if (remaining <= 0) break;
             const invalidated = yield* policy.invalidated.pipe(
-              Effect.timeoutOption(Math.min(delayMs, remaining)),
+              Effect.timeoutOption(Math.min(nextDelayMs, remaining)),
             );
             if (Option.isSome(invalidated)) break;
           }
           return true;
         });
         let update = requestIdleRelease;
-        let nextDelayMs = timeout;
         while (true) {
           const ready =
             update === undefined
-              ? yield* wait(nextDelayMs)
+              ? yield* wait
               : yield* Effect.raceFirst(
-                  wait(nextDelayMs),
+                  wait,
                   Deferred.await(update).pipe(Effect.as("update" as const)),
                 );
           if (!ready) return;
           // Keep listening across timer retries, but consume the update only once while pinned.
           if (ready === "update") update = undefined;
           const outcome = yield* check;
-          if (outcome === "retry") {
-            nextDelayMs = timeout;
-            continue;
-          }
-          if (outcome !== undefined) {
-            nextDelayMs = Math.min(timeout, outcome.retryAfterMs);
-            continue;
-          }
-          return;
+          if (!isRetryOutcome(outcome)) return;
+          nextDelayMs = outcome === "retry" ? timeout : Math.min(timeout, outcome.retryAfterMs);
         }
       });
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
@@ -1765,17 +1764,13 @@ export const layerWithOptions = (
       const removeLiveEntry = Effect.fn("ProviderSessionManager.removeLiveEntry")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
-          readonly onlyIfEntry?: LiveSessionEntry;
           readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
           const key = sessionKey(input.providerSessionId);
           const candidate = (yield* Ref.get(sessions)).get(key);
-          if (
-            candidate === undefined ||
-            (input.onlyIfEntry !== undefined && candidate !== input.onlyIfEntry)
-          ) {
+          if (candidate === undefined) {
             return [Option.none<LiveSessionEntry>(), yield* DateTime.now] as const;
           }
           const remove = (keepRequested: boolean) =>
@@ -1784,9 +1779,6 @@ export const layerWithOptions = (
                 const existing = current.get(key);
                 if (existing !== candidate) {
                   return [existing === undefined ? "gone" : "changed", current] as const;
-                }
-                if (input.onlyIfEntry !== undefined && existing !== input.onlyIfEntry) {
-                  return ["kept", current] as const;
                 }
                 if (
                   input.onlyIfIdleFiber !== undefined &&
@@ -1872,7 +1864,6 @@ export const layerWithOptions = (
         readonly detail?: string;
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
-        readonly onlyIfEntry?: LiveSessionEntry;
         readonly onlyIfIdleFiber?: Fiber.Fiber<unknown, unknown>;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
@@ -2031,12 +2022,10 @@ export const layerWithOptions = (
                 ),
               ),
             );
-          const hasActiveUpstream =
-            hasPendingWork || probedRuntime.hasActiveUpstreamConnection === undefined
-              ? false
-              : yield* probedRuntime.hasActiveUpstreamConnection.pipe(
-                  Effect.catchCause(() => Effect.succeed(false)),
-                );
+          const hasActiveUpstream = yield* probeActiveUpstreamConnection(
+            probedRuntime,
+            hasPendingWork,
+          );
           if (hasPendingWork || hasActiveUpstream) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
@@ -2671,17 +2660,15 @@ export const layerWithOptions = (
               }
               const archive = child === "ready";
               if (input.archiveOnly === true && !archive) return "skipped" as const;
-              if (!archive && entry.runtime.hasActiveUpstreamConnection !== undefined) {
-                const now = yield* Clock.currentTimeMillis;
-                const pinnedForMs = entry.pinnedSinceMs === null ? 0 : now - entry.pinnedSinceMs;
-                if (pinnedForMs < maxIdlePinMs) {
-                  const hasActiveUpstream = yield* entry.runtime.hasActiveUpstreamConnection.pipe(
-                    Effect.catchCause(() => Effect.succeed(false)),
-                  );
-                  if (hasActiveUpstream) {
-                    return { retryAfterMs: UPSTREAM_CONNECTION_RECHECK_MS };
-                  }
-                }
+              if (
+                yield* shouldDeferThreadUnloadForUpstream({
+                  archive,
+                  runtime: entry.runtime,
+                  pinnedSinceMs: entry.pinnedSinceMs,
+                  maxIdlePinMs,
+                })
+              ) {
+                return { retryAfterMs: UPSTREAM_CONNECTION_RECHECK_MS };
               }
               // null when skipped, otherwise whether this native thread is the app thread's loaded one.
               const unloadsLoadedThread = yield* Ref.modify(
@@ -2800,35 +2787,20 @@ export const layerWithOptions = (
               });
             }
           }
-          if (outcome === "retry" || (typeof outcome === "object" && outcome !== null)) {
-            return outcome;
-          }
+          if (isRetryOutcome(outcome)) return outcome;
         },
       );
 
-      const releaseIfInstanceReplaced = Effect.fn(
-        "ProviderSessionManager.releaseIfInstanceReplaced",
-      )(function* (entry: LiveSessionEntry) {
-        if (entry.openedInstanceIdentity === undefined || registry.instanceIdentity === undefined) {
-          return false;
-        }
-        const current = yield* registry.instanceIdentity(entry.runtime.instanceId);
-        if (current === entry.openedInstanceIdentity) return false;
-        yield* releaseEntry({
-          providerSessionId: entry.runtime.providerSessionId,
-          reason: "manual_shutdown",
-          detail: `Provider instance ${entry.runtime.instanceId} configuration changed; reopening the provider session.`,
-          onlyIfEntry: entry,
-        }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
-        return true;
-      });
-
-      const releaseSessionsForReplacedInstances = Effect.gen(function* () {
-        const activeSessions = [...(yield* Ref.get(sessions)).values()];
-        yield* Effect.forEach(activeSessions, (entry) => releaseIfInstanceReplaced(entry), {
-          concurrency: "unbounded",
-          discard: true,
-        });
+      const instanceReplacement = makeInstanceReplacementGuard({
+        sessions,
+        sessionKey,
+        instanceIdentity: registry.instanceIdentity,
+        subscribeChanges: registry.subscribeChanges,
+        layerScope,
+        releaseReplaced: ({ providerSessionId, detail, keepIf }) =>
+          releaseEntry({ providerSessionId, reason: "manual_shutdown", detail, keepIf }).pipe(
+            logReleaseFailure(providerSessionId),
+          ),
       });
       const observeActivity = (
         providerSessionId: ProviderSessionId,
@@ -3645,19 +3617,7 @@ export const layerWithOptions = (
           Effect.ensuring(closeScopeWithin(sessionScopes, { reason: "server_shutdown" })),
         ),
       );
-      if (registry.subscribeChanges !== undefined && registry.instanceIdentity !== undefined) {
-        const subscribeChanges = registry.subscribeChanges;
-        yield* Effect.scoped(
-          subscribeChanges.pipe(
-            Effect.flatMap((changes) =>
-              Stream.runForEach(
-                Stream.fromSubscription(changes),
-                () => releaseSessionsForReplacedInstances,
-              ),
-            ),
-          ),
-        ).pipe(Effect.forkIn(layerScope, { startImmediately: true }));
-      }
+      yield* instanceReplacement.watch;
 
       const checkDriver = (
         input: {
@@ -3715,7 +3675,7 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseIfInstanceReplaced(live);
+              if (live !== undefined) yield* instanceReplacement.releaseIfReplaced(live);
               const existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,
@@ -3931,7 +3891,7 @@ export const layerWithOptions = (
             if (entry === undefined) {
               return Option.none<ProviderAdapter.ProviderAdapterSessionRuntime>();
             }
-            if (yield* releaseIfInstanceReplaced(entry)) {
+            if (yield* instanceReplacement.releaseIfReplaced(entry)) {
               return Option.none<ProviderAdapter.ProviderAdapterSessionRuntime>();
             }
             yield* touchActivity(providerSessionId);

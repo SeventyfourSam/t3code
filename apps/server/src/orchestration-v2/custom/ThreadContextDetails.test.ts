@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses sync FS/path for local transcript and context-file fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses sync FS/path for local transcript and context-file fixtures.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -11,8 +11,8 @@ import {
   resolveOrTriggerContextFilesAudit,
   scanContextFiles,
   waitForPendingContextFilesAuditsForTests,
-} from "./ContextFilesAuditService.ts";
-import { analyzeThreadContextBreakdown, estimateTextTokens } from "./ThreadContextBreakdown.ts";
+} from "../ContextFilesAuditService.ts";
+import { analyzeThreadContextBreakdown, estimateTextTokens } from "../ThreadContextBreakdown.ts";
 
 const tempDirs: Array<string> = [];
 

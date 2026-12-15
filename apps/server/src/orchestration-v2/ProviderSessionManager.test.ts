@@ -30,7 +30,6 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -446,7 +445,6 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
-    readonly hasActiveUpstreamConnection?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly canResumeAfterRestart?: boolean;
@@ -583,9 +581,6 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
-          ...(options.hasActiveUpstreamConnection === undefined
-            ? {}
-            : { hasActiveUpstreamConnection: options.hasActiveUpstreamConnection }),
           ...(options.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : {
@@ -662,7 +657,6 @@ function layerTest(input: {
     readonly paused: Deferred.Deferred<void>;
   };
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
-  readonly hasActiveUpstreamConnection?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly canResumeAfterRestart?: boolean;
@@ -685,8 +679,6 @@ function layerTest(input: {
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
-  readonly instanceIdentityRef?: Ref.Ref<object | undefined>;
-  readonly registryChanges?: PubSub.PubSub<void>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
@@ -724,9 +716,6 @@ function layerTest(input: {
       ...(input.hasPendingBackgroundWork === undefined
         ? {}
         : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
-      ...(input.hasActiveUpstreamConnection === undefined
-        ? {}
-        : { hasActiveUpstreamConnection: input.hasActiveUpstreamConnection }),
       ...(input.hasPendingBackgroundWorkForThread === undefined
         ? {}
         : { hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread }),
@@ -756,50 +745,13 @@ function layerTest(input: {
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
-      Effect.map((baseAdapter) => {
-        const adapter =
+      Effect.map((adapter) =>
+        ProviderAdapterRegistry.layerSingle(
           input.retired === undefined
-            ? baseAdapter
-            : { ...baseAdapter, retired: Deferred.await(input.retired) };
-        if (input.instanceIdentityRef === undefined && input.registryChanges === undefined) {
-          return ProviderAdapterRegistry.layerSingle(adapter);
-        }
-        const identityByAdapter = new WeakMap<ProviderAdapter.ProviderAdapter["Service"], object>();
-        return Layer.succeed(
-          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
-          ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
-            get: (instanceId) =>
-              instanceId === adapter.instanceId
-                ? Effect.gen(function* () {
-                    const wrapped: ProviderAdapter.ProviderAdapter["Service"] = { ...adapter };
-                    const currentIdentity =
-                      input.instanceIdentityRef === undefined
-                        ? undefined
-                        : yield* Ref.get(input.instanceIdentityRef);
-                    if (currentIdentity !== undefined) {
-                      identityByAdapter.set(wrapped, currentIdentity);
-                    }
-                    return wrapped;
-                  })
-                : Effect.fail(
-                    new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
-                  ),
-            list: () => Effect.succeed([adapter.instanceId]),
-            ...(input.instanceIdentityRef === undefined
-              ? {}
-              : {
-                  instanceIdentity: (instanceId) =>
-                    instanceId === adapter.instanceId
-                      ? Ref.get(input.instanceIdentityRef!)
-                      : Effect.undefined,
-                  adapterInstanceIdentity: (resolved) => identityByAdapter.get(resolved),
-                }),
-            ...(input.registryChanges === undefined
-              ? {}
-              : { subscribeChanges: PubSub.subscribe(input.registryChanges) }),
-          }),
-        );
-      }),
+            ? adapter
+            : { ...adapter, retired: Deferred.await(input.retired) },
+        ),
+      ),
     ),
   );
   const layerConfiguredMcpRegistry =
@@ -2708,169 +2660,4 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
       Effect.scoped,
     );
   }),
-);
-
-it.effect(
-  "ProviderSessionManagerV2 releases stale sessions when a provider instance is replaced and keeps them when identity is unchanged",
-  () =>
-    Effect.gen(function* () {
-      const state = yield* Ref.make(emptyState);
-      const firstInstance = { id: "instance-1" };
-      const secondInstance = { id: "instance-2" };
-      const instanceIdentityRef = yield* Ref.make<object | undefined>(firstInstance);
-      const registryChanges = yield* PubSub.unbounded<void>();
-      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
-
-      const effect = Effect.gen(function* () {
-        const eventSink = yield* EventSink.EventSinkV2;
-        const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const now = yield* DateTime.now;
-        const threadId = ThreadId.make("thread-provider-session-manager-instance-replace");
-        const providerSessionId = yield* idAllocator.allocate.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-          threadId,
-        });
-
-        yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-        });
-        const firstRuntime = yield* manager.open({
-          threadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
-
-        // Presentation-only registry publishes keep the same instance identity and live session.
-        yield* PubSub.publish(registryChanges, undefined);
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
-        assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
-        assert.equal((yield* Ref.get(state)).openCount, 1);
-        assert.equal((yield* Ref.get(state)).closeCount, 0);
-
-        // Replacing the provider instance (e.g. changing env vars) releases the stale session.
-        yield* Ref.set(instanceIdentityRef, secondInstance);
-        yield* PubSub.publish(registryChanges, undefined);
-        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
-        assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
-        assert.equal((yield* Ref.get(state)).closeCount, 1);
-
-        // Reopening binds a fresh session against the replacement provider instance.
-        const secondRuntime = yield* manager.open({
-          threadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
-        assert.notStrictEqual(secondRuntime, firstRuntime);
-        assert.equal((yield* Ref.get(state)).openCount, 2);
-      });
-
-      yield* effect.pipe(
-        Effect.provide(
-          layerTest({
-            state,
-            idleTimeoutMs: 60_000,
-            eventStreamsEnded,
-            instanceIdentityRef,
-            registryChanges,
-          }),
-        ),
-      );
-    }),
-);
-
-it.effect(
-  "ProviderSessionManagerV2 keeps session and loaded thread alive while upstream connection is open, then closes once it drops",
-  () =>
-    Effect.gen(function* () {
-      const state = yield* Ref.make(emptyState);
-      const upstreamAlive = yield* Ref.make(true);
-      const unloads = yield* Queue.unbounded<string>();
-      const effect = Effect.gen(function* () {
-        const eventSink = yield* EventSink.EventSinkV2;
-        const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-        const now = yield* DateTime.now;
-        const threadId = ThreadId.make("thread-upstream-ws-keepalive");
-        const providerSessionId = idAllocator.derive.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-        });
-        yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-        });
-        const runtime = yield* manager.open({
-          threadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
-        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
-        const providerThread = makeProviderThread({
-          idAllocator,
-          threadId,
-          providerSessionId,
-          now,
-          nativeThreadId: "native-upstream-ws",
-        });
-        yield* runtime.startTurn({
-          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
-          threadId,
-          runId,
-          runOrdinal: 1,
-          providerTurnOrdinal: 1,
-          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
-          rootNodeId: idAllocator.derive.rootNode({ runId }),
-          providerThread,
-          message: {
-            createdBy: "user",
-            creationSource: "server",
-            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
-            text: "hello",
-            attachments: [],
-          },
-          modelSelection,
-          runtimePolicy,
-        });
-        const subscription = yield* runtime.subscribeEvents!();
-        yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
-          type: "turn.terminal",
-          driver: CODEX_DRIVER,
-          providerThreadId: providerThread.id,
-          providerTurnId: idAllocator.derive.providerTurn({
-            driver: CODEX_DRIVER,
-            nativeTurnId: "native-turn-upstream-1",
-          }),
-          runOrdinal: 1,
-          status: "completed",
-          failure: null,
-          threadDisposition: "reusable",
-        });
-        yield* subscription.events.pipe(Stream.runHead);
-
-        // Stay open well past the 2m idle timeout while the upstream connection remains alive.
-        yield* TestClock.adjust("5 minutes");
-        assert.isTrue(Option.isNone(yield* Queue.poll(unloads)));
-        assert.equal((yield* Ref.get(state)).closeCount, 0);
-
-        // Once the upstream connection drops, the next 30s recheck closes the session.
-        yield* Ref.set(upstreamAlive, false);
-        yield* TestClock.adjust("30 seconds");
-        assert.equal((yield* Ref.get(state)).closeCount, 1);
-      });
-
-      yield* effect.pipe(
-        Effect.provide(
-          layerTest({
-            state,
-            idleTimeoutMs: 120_000,
-            unloads,
-            hasActiveUpstreamConnection: Ref.get(upstreamAlive),
-          }),
-        ),
-      );
-    }),
 );

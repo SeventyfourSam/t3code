@@ -51,21 +51,19 @@ export const layer = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
-    const getThreadContextDetails: ThreadContextDetailsQueryShape["getThreadContextDetails"] =
-      Effect.fn("ThreadContextDetailsQuery.getThreadContextDetails")(
+    return {
+      getThreadContextDetails: Effect.fn("ThreadContextDetailsQuery.getThreadContextDetails")(
         function* (input) {
           const records = yield* projections.getThreadRecords(
             input.threadId,
             ["providerThreads", "providerTurns", "messages", "turnItems"],
             {},
           );
-
           const activeCore = records.providerThreads.find(
             (pt) => pt.id === records.thread.activeProviderThreadId,
           );
           const activeDriver = activeCore?.driver ?? null;
           const activeNativeId = activeCore?.nativeThreadRef?.nativeId ?? null;
-
           const transcriptPath =
             activeDriver !== null && activeNativeId !== null
               ? yield* resolveNativeCoreTranscriptPath({
@@ -78,42 +76,34 @@ export const layer = Layer.effect(
                 )
               : null;
 
-          const contextBreakdown = analyzeThreadContextBreakdown({
-            driver: activeDriver,
-            model: records.thread.modelSelection.model,
-            activeProviderThreadId: records.thread.activeProviderThreadId,
-            transcriptPath,
-            providerTurns: records.providerTurns,
-            messages: records.messages,
-            turnItems: records.turnItems,
-          });
-
-          const projectOption = yield* projects
-            .getById(records.thread.projectId)
-            .pipe(Effect.orElseSucceed(() => Option.none()));
-          const workspaceRoot = Option.isSome(projectOption)
-            ? projectOption.value.workspaceRoot
-            : null;
-          const projectRoot = records.thread.worktreePath ?? workspaceRoot;
-
+          const workspaceRoot =
+            Option.getOrNull(
+              yield* projects
+                .getById(records.thread.projectId)
+                .pipe(Effect.orElseSucceed(Option.none)),
+            )?.workspaceRoot ?? null;
           const scan = scanContextFiles({
-            projectRoot,
+            projectRoot: records.thread.worktreePath ?? workspaceRoot,
             fallbackProjectRoot: workspaceRoot,
           });
-
-          const audit = resolveOrTriggerContextFilesAudit({
-            stateDir: config.stateDir,
-            scan,
-            forceAudit: input.forceAudit,
-          });
-
-          const measuredAt = yield* DateTime.now;
           return {
             threadId: input.threadId,
-            measuredAt,
-            context: contextBreakdown,
+            measuredAt: yield* DateTime.now,
+            context: analyzeThreadContextBreakdown({
+              driver: activeDriver,
+              model: records.thread.modelSelection.model,
+              activeProviderThreadId: records.thread.activeProviderThreadId,
+              transcriptPath,
+              providerTurns: records.providerTurns,
+              messages: records.messages,
+              turnItems: records.turnItems,
+            }),
             files: scan.section,
-            audit,
+            audit: resolveOrTriggerContextFilesAudit({
+              stateDir: config.stateDir,
+              scan,
+              forceAudit: input.forceAudit,
+            }),
           };
         },
         (effect, input) =>
@@ -132,8 +122,7 @@ export const layer = Layer.effect(
                 }),
             ),
           ),
-      );
-
-    return { getThreadContextDetails };
+      ),
+    };
   }),
 );

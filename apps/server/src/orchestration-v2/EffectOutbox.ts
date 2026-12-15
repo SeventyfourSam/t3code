@@ -8,8 +8,6 @@ import {
   NonNegativeInt,
   OrchestrationV2ProviderThread,
   ProviderSessionId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   RunAttemptId,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -32,6 +30,10 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import {
+  CUSTOM_ORCHESTRATION_EFFECT_REQUEST_SCHEMAS,
+  CUSTOM_REPLAY_SAFE_EFFECT_TYPES,
+} from "./custom/orchestrationHooks.ts";
 
 import { forkParked } from "../serverActivation.ts";
 
@@ -114,11 +116,6 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     scopeId: CheckpointScopeId,
   }),
   Schema.Struct({
-    type: Schema.Literal("provider-thread.rollover"),
-    sourceProviderThreadId: ProviderThreadId,
-    heldRunId: RunId,
-  }),
-  Schema.Struct({
     type: Schema.Literal("checkpoint.capture"),
     runId: RunId,
     scopeId: CheckpointScopeId,
@@ -138,25 +135,6 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     skipReferenced: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
-    type: Schema.Literal("provider-history.finalize"),
-    deletions: Schema.Array(
-      Schema.Struct({
-        effectId: Schema.String,
-        nativeId: Schema.String,
-        providerInstanceId: ProviderInstanceId,
-      }),
-    ),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("provider-history.delete"),
-    historyProfile: Schema.optional(Schema.String),
-    storeCwd: Schema.optional(Schema.String),
-    unverified: Schema.optional(Schema.Literal(true)),
-    providerInstanceId: ProviderInstanceId,
-    driver: ProviderDriverKind,
-    nativeId: Schema.String,
-  }),
-  Schema.Struct({
     type: Schema.Literal("thread-content.purge"),
   }),
   Schema.Struct({
@@ -170,6 +148,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
   }),
+  ...CUSTOM_ORCHESTRATION_EFFECT_REQUEST_SCHEMAS,
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
@@ -177,17 +156,15 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "provider-runtime.continue",
   "provider-session.detach",
   "provider-thread.rollback",
-  "provider-thread.rollover",
   "checkpoint.capture",
   "scheduled-tasks.cleanup",
   "terminal.cleanup",
   "preview.cleanup",
   "attachment.cleanup",
-  "provider-history.delete",
-  "provider-history.finalize",
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",
+  ...CUSTOM_REPLAY_SAFE_EFFECT_TYPES,
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [

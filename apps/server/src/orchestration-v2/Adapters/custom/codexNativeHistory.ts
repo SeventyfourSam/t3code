@@ -13,6 +13,11 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import {
+  extractProxyPorts,
+  hasEstablishedUpstreamTcpConnection,
+} from "../processUpstreamConnection.ts";
+
 const codexDescendantsPageSchema = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
@@ -27,6 +32,34 @@ const codexDescendantsPageSchema = Schema.Struct({
   nextCursor: Schema.NullOr(Schema.String),
 });
 
+export const assertCodexHistoryProfile = (
+  driver: ProviderDriverKind,
+  expectedHistoryProfile: string | undefined,
+  historyProfile: string | undefined,
+) =>
+  expectedHistoryProfile !== undefined && expectedHistoryProfile !== historyProfile
+    ? Effect.fail(
+        new ProviderAdapter.ProviderAdapterProtocolError({
+          driver,
+          detail: "The Codex history profile changed.",
+        }),
+      )
+    : Effect.void;
+
+export function makeCodexUpstreamConnectionCheck(
+  pid: number | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+) {
+  return pid === undefined
+    ? {}
+    : {
+        hasActiveUpstreamConnection: hasEstablishedUpstreamTcpConnection({
+          pid,
+          proxyPorts: extractProxyPorts({ ...process.env, ...env }),
+        }),
+      };
+}
+
 export const listCodexNativeDescendants = Effect.fn("CodexAdapter.listNativeDescendants")(
   function* <E>(input: {
     readonly driver: ProviderDriverKind;
@@ -40,9 +73,7 @@ export const listCodexNativeDescendants = Effect.fn("CodexAdapter.listNativeDesc
       let cursor: string | null = null;
       const visited = new Set<string | null>();
       do {
-        if (visited.has(cursor)) {
-          return yield* Effect.fail("Repeated thread/list cursor.");
-        }
+        if (visited.has(cursor)) return yield* Effect.fail("Repeated thread/list cursor.");
         visited.add(cursor);
         const page: typeof codexDescendantsPageSchema.Type = yield* input.client.raw
           .request("thread/list", {
@@ -63,9 +94,8 @@ export const listCodexNativeDescendants = Effect.fn("CodexAdapter.listNativeDesc
       const seen = new Set<string>();
       let id: string | undefined = child;
       while (id !== input.nativeId) {
-        if (!id || seen.has(id)) {
+        if (!id || seen.has(id))
           return yield* Effect.fail("Unverified Codex child session ancestry.");
-        }
         seen.add(id);
         id = parents.get(id);
       }
@@ -118,36 +148,43 @@ export const deleteCodexNativeHistory = Effect.fn("CodexAdapter.deleteNativeHist
 
 type CodexTurnItem = CodexSchema.V2ThreadTurnsListResponse["data"][number]["items"][number];
 
+interface CodexSnapshotHelpers<E1, E2> {
+  readonly driver: ProviderDriverKind;
+  readonly fallbackThreadId: ThreadId | undefined;
+  readonly readHistoryOnly: boolean | undefined;
+  readonly getHistoryProfile: () => string | undefined;
+  readonly getNativeThreadId: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<string, E1>;
+  readonly ensureInitialized: Effect.Effect<unknown, E2>;
+  readonly client: Pick<CodexClient.CodexAppServerClient["Service"], "request" | "raw">;
+  readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
+  readonly codexTimestamp: (value: number) => DateTime.Utc;
+  readonly codexItemStatus: (status: "completed" | "declined" | "failed" | "inProgress") => {
+    readonly turnItem: OrchestrationV2TurnItem["status"];
+  };
+  readonly codexFileChangePatch: (
+    changes: Extract<CodexTurnItem, { readonly type: "fileChange" }>["changes"],
+  ) => string;
+  readonly webSearchPatterns: (
+    item: Extract<CodexTurnItem, { readonly type: "webSearch" }>,
+  ) => ReadonlyArray<string>;
+  readonly codexMcpToolOutput: (
+    item: Extract<CodexTurnItem, { readonly type: "mcpToolCall" }>,
+  ) => unknown;
+  readonly codexDynamicToolOutput: (
+    item: Extract<CodexTurnItem, { readonly type: "dynamicToolCall" }>,
+  ) => unknown;
+}
+
 export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeThreadSnapshot")(
-  function* <E1, E2>(input: {
-    readonly driver: ProviderDriverKind;
-    readonly providerThread: OrchestrationV2ProviderThread;
-    readonly fallbackThreadId: ThreadId | undefined;
-    readonly readHistoryOnly: boolean | undefined;
-    readonly historyProfile: string | undefined;
-    readonly getNativeThreadId: (
-      providerThread: OrchestrationV2ProviderThread,
-    ) => Effect.Effect<string, E1>;
-    readonly ensureInitialized: Effect.Effect<unknown, E2>;
-    readonly client: Pick<CodexClient.CodexAppServerClient["Service"], "request">;
-    readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
-    readonly codexTimestamp: (value: number) => DateTime.Utc;
-    readonly codexItemStatus: (status: "completed" | "declined" | "failed" | "inProgress") => {
-      readonly turnItem: OrchestrationV2TurnItem["status"];
-    };
-    readonly codexFileChangePatch: (
-      changes: Extract<CodexTurnItem, { readonly type: "fileChange" }>["changes"],
-    ) => string;
-    readonly webSearchPatterns: (
-      item: Extract<CodexTurnItem, { readonly type: "webSearch" }>,
-    ) => ReadonlyArray<string>;
-    readonly codexMcpToolOutput: (
-      item: Extract<CodexTurnItem, { readonly type: "mcpToolCall" }>,
-    ) => unknown;
-    readonly codexDynamicToolOutput: (
-      item: Extract<CodexTurnItem, { readonly type: "dynamicToolCall" }>,
-    ) => unknown;
-  }) {
+  function* <E1, E2>(
+    input: Omit<CodexSnapshotHelpers<E1, E2>, "getHistoryProfile" | "client"> & {
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly historyProfile: string | undefined;
+      readonly client: Pick<CodexClient.CodexAppServerClient["Service"], "request">;
+    },
+  ) {
     const {
       driver,
       providerThread: inputProviderThread,
@@ -195,11 +232,7 @@ export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeT
     }
     const providerThread = {
       ...inputProviderThread,
-      nativeThreadRef: {
-        driver,
-        nativeId: response.thread.id,
-        strength: "strong" as const,
-      },
+      nativeThreadRef: { driver, nativeId: response.thread.id, strength: "strong" as const },
       updatedAt: codexTimestamp(response.thread.updatedAt),
     };
     if (!readHistoryOnly) {
@@ -230,19 +263,50 @@ export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeT
       turns = (yield* client.request("thread/read", { threadId, includeTurns: true })).thread.turns;
     }
     const finished = turns.filter((turn) => turn.status === "completed");
+    const deriveId = (nativeItemId: string) =>
+      idAllocator.derive.messageFromProviderItem({ driver, nativeItemId });
     const historyTools: ProviderAdapter.ProviderHistoryTool[] = [];
+    const messages: OrchestrationV2ConversationMessage[] = [];
+    const reasoningMessageIds: OrchestrationV2ConversationMessage["id"][] = [];
+    const nativeCursorByMessage = new Map<string, string>();
+
     for (const turn of finished) {
       let afterMessageId: OrchestrationV2ConversationMessage["id"] | undefined;
+      const at = codexTimestamp(turn.startedAt ?? response.thread.createdAt);
       for (const item of turn.items) {
+        const msgId = deriveId(item.id);
+        nativeCursorByMessage.set(msgId, turn.id);
         if (
           item.type === "userMessage" ||
           item.type === "agentMessage" ||
           item.type === "reasoning"
         ) {
-          afterMessageId = idAllocator.derive.messageFromProviderItem({
-            driver,
-            nativeItemId: item.id,
-          });
+          afterMessageId = msgId;
+          if (item.type === "reasoning") reasoningMessageIds.push(msgId);
+          const text =
+            item.type === "agentMessage"
+              ? item.text
+              : item.type === "reasoning"
+                ? (item.summary?.length ? item.summary : (item.content ?? [])).join("\n")
+                : item.content
+                    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                    .join("\n");
+          if (text.trim()) {
+            messages.push({
+              id: msgId,
+              threadId: inputProviderThread.appThreadId ?? fallbackThreadId!,
+              nodeId: null,
+              runId: null,
+              createdBy: item.type === "userMessage" ? "user" : "agent",
+              creationSource: "provider",
+              role: item.type === "userMessage" ? "user" : "assistant",
+              text,
+              attachments: [],
+              streaming: false,
+              createdAt: at,
+              updatedAt: at,
+            });
+          }
           continue;
         }
         if (!afterMessageId) continue;
@@ -254,12 +318,11 @@ export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeT
             detail: {
               type: "command_execution",
               input: item.command,
-              ...(item.aggregatedOutput == null ? {} : { output: item.aggregatedOutput }),
-              ...(item.exitCode == null ? {} : { exitCode: item.exitCode }),
+              ...(item.aggregatedOutput != null && { output: item.aggregatedOutput }),
+              ...(item.exitCode != null && { exitCode: item.exitCode }),
             },
           });
-        }
-        if (item.type === "fileChange" && item.changes[0]) {
+        } else if (item.type === "fileChange" && item.changes[0]) {
           historyTools.push({
             ...anchor,
             status: codexItemStatus(item.status).turnItem,
@@ -273,15 +336,13 @@ export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeT
                   : item.changes[0].diff,
             },
           });
-        }
-        if (item.type === "webSearch") {
+        } else if (item.type === "webSearch") {
           historyTools.push({
             ...anchor,
             status: "completed",
             detail: { type: "web_search", patterns: webSearchPatterns(item) },
           });
-        }
-        if (item.type === "dynamicToolCall" || item.type === "mcpToolCall") {
+        } else if (item.type === "dynamicToolCall" || item.type === "mcpToolCall") {
           historyTools.push({
             ...anchor,
             status: codexItemStatus(item.status).turnItem,
@@ -300,67 +361,26 @@ export const readCodexNativeThreadSnapshot = Effect.fn("CodexAdapter.readNativeT
     }
     return {
       providerThread,
-      messages: finished.flatMap((turn) =>
-        turn.items.flatMap((item): OrchestrationV2ConversationMessage[] => {
-          if (
-            item.type !== "agentMessage" &&
-            item.type !== "userMessage" &&
-            item.type !== "reasoning"
-          ) {
-            return [];
-          }
-          const text =
-            item.type === "agentMessage"
-              ? item.text
-              : item.type === "reasoning"
-                ? (item.summary?.length ? item.summary : (item.content ?? [])).join("\n")
-                : item.content
-                    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                    .join("\n");
-          if (!text.trim()) return [];
-          const at = codexTimestamp(turn.startedAt ?? response.thread.createdAt);
-          return [
-            {
-              id: idAllocator.derive.messageFromProviderItem({ driver, nativeItemId: item.id }),
-              threadId: inputProviderThread.appThreadId ?? fallbackThreadId!,
-              nodeId: null,
-              runId: null,
-              createdBy: item.type === "userMessage" ? "user" : "agent",
-              creationSource: "provider",
-              role: item.type === "userMessage" ? "user" : "assistant",
-              text,
-              attachments: [],
-              streaming: false,
-              createdAt: at,
-              updatedAt: at,
-            },
-          ];
-        }),
-      ),
-      reasoningMessageIds: finished.flatMap((turn) =>
-        turn.items.flatMap((item) =>
-          item.type === "reasoning"
-            ? [idAllocator.derive.messageFromProviderItem({ driver, nativeItemId: item.id })]
-            : [],
-        ),
-      ),
+      messages,
+      reasoningMessageIds,
       runtimeRequests: [],
       ...(response.thread.path ? { transcriptPath: response.thread.path } : {}),
       ...(historyProfile ? { historyProfile } : {}),
       retainedHistoryIds: turns.map((turn) => turn.id),
       historyTools,
-      nativeCursorByMessage: new Map(
-        finished.flatMap((turn) =>
-          turn.items.map(
-            (item) =>
-              [
-                idAllocator.derive.messageFromProviderItem({ driver, nativeItemId: item.id }),
-                turn.id,
-              ] as const,
-          ),
-        ),
-      ),
+      nativeCursorByMessage,
       providerPayload: { ...response.thread, turns },
     } satisfies ProviderAdapter.ProviderAdapterThreadSnapshot;
   },
 );
+
+export function makeCodexNativeHistoryMethods<E>(input: {
+  readonly driver: ProviderDriverKind;
+  readonly ensureInitialized: Effect.Effect<unknown, E>;
+  readonly client: Pick<CodexClient.CodexAppServerClient["Service"], "raw">;
+}) {
+  return {
+    listNativeDescendants: (nativeId: string) => listCodexNativeDescendants({ ...input, nativeId }),
+    deleteNativeHistory: (nativeId: string) => deleteCodexNativeHistory({ ...input, nativeId }),
+  };
+}

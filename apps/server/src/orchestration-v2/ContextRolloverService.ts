@@ -45,12 +45,7 @@ const findHeldQueuedRun = (
     .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))[0];
 
 const isRolloverEligibleCore = (
-  core:
-    | {
-        readonly nativeHistoryPrunedAt?: unknown;
-        readonly status: string;
-      }
-    | undefined,
+  core: { readonly nativeHistoryPrunedAt?: unknown; readonly status: string } | undefined,
 ): core is NonNullable<typeof core> =>
   core !== undefined &&
   core.nativeHistoryPrunedAt == null &&
@@ -66,15 +61,12 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number) {
 }
 
 export interface ContextRolloverServiceShape {
-  /** Executes the outbox `provider-thread.rollover` effect triggered on a formal user turn. */
   readonly executeRollover: (input: {
     readonly threadId: ThreadId;
     readonly sourceProviderThreadId: ProviderThreadId;
     readonly heldRunId: RunId;
   }) => Effect.Effect<void>;
-  /** Advances rollover stages, arms pendingRollover on compaction, and triggers retention. */
   readonly handleRunTerminal: (threadId: ThreadId, run: OrchestrationV2Run) => Effect.Effect<void>;
-  /** Manually arms or disarms pendingRollover on a thread's active provider core. */
   readonly setThreadPendingRollover: (input: {
     readonly threadId: ThreadId;
     readonly pendingRollover: boolean;
@@ -190,8 +182,6 @@ export const layer = Layer.effect(
           yield* releaseAndResume(threadId, heldRun.id, sourceProviderThreadId, true);
           return;
         }
-
-        // Release held user run without immediate resume: Orchestrator drains it right after anchor.
         yield* orchestrator
           .releaseHeldRolloverRun({ threadId, runId: heldRun.id, resumeNow: false })
           .pipe(Effect.ignore);
@@ -200,8 +190,7 @@ export const layer = Layer.effect(
 
     const executeRollover: ContextRolloverServiceShape["executeRollover"] = Effect.fn(
       "ContextRolloverService.executeRollover",
-    )(function* (input) {
-      const { threadId, sourceProviderThreadId, heldRunId } = input;
+    )(function* ({ threadId, sourceProviderThreadId, heldRunId }) {
       const policy = readContextPolicySync(config.stateDir).rollover;
       const records = yield* projections
         .getThreadRecords(threadId, ["runs", "providerThreads", "turnItems"], {})
@@ -262,36 +251,24 @@ export const layer = Layer.effect(
         const records = yield* projections
           .getThreadRecords(threadId, ["runs", "turnItems"], {})
           .pipe(Effect.orElseSucceed(() => null));
-        if (!records) {
-          pendingByThread.delete(threadId);
-          return;
-        }
-        const heldRun = findHeldQueuedRun(records.runs, tracked?.heldRunId);
+        const heldRun = records ? findHeldQueuedRun(records.runs, tracked?.heldRunId) : undefined;
         const sourceProviderThreadId =
           tracked?.sourceProviderThreadId ??
           run.providerThreadId ??
-          records.thread.activeProviderThreadId;
-        if (!heldRun || !sourceProviderThreadId) {
+          records?.thread.activeProviderThreadId;
+        if (!records || !heldRun || !sourceProviderThreadId) {
           pendingByThread.delete(threadId);
           return;
         }
         const assistantText =
           run.status === "completed"
             ? records.turnItems
-                .filter(
-                  (
-                    item,
-                  ): item is Extract<
-                    (typeof records.turnItems)[number],
-                    { type: "assistant_message" }
-                  > =>
-                    item.type === "assistant_message" &&
-                    item.runId === run.id &&
-                    item.text.trim().length > 0,
+                .flatMap((item) =>
+                  item.type === "assistant_message" && item.runId === run.id && item.text.trim()
+                    ? [item.text.trim()]
+                    : [],
                 )
-                .map((item) => item.text.trim())
                 .join("\n\n")
-                .trim()
             : "";
         if (!assistantText) {
           yield* releaseAndResume(threadId, heldRun.id, sourceProviderThreadId);
@@ -351,22 +328,20 @@ export const layer = Layer.effect(
       if (
         isRolloverEligibleCore(activeCore) &&
         activeCore.driver !== "codex" &&
-        activeCore.pendingRollover !== true
-      ) {
-        const compactions = countCoreCompactions({
+        activeCore.pendingRollover !== true &&
+        countCoreCompactions({
           providerThreadId: activeCore.id,
           runs: records.runs,
           turnItems: records.turnItems,
-        });
-        if (compactions >= policy.afterCompactions) {
-          yield* orchestrator
-            .updateProviderThreadRolloverState({
-              threadId,
-              providerThreadId: activeCore.id,
-              pendingRollover: true,
-            })
-            .pipe(Effect.ignore);
-        }
+        }) >= policy.afterCompactions
+      ) {
+        yield* orchestrator
+          .updateProviderThreadRolloverState({
+            threadId,
+            providerThreadId: activeCore.id,
+            pendingRollover: true,
+          })
+          .pipe(Effect.ignore);
       }
 
       yield* retention
@@ -385,10 +360,11 @@ export const layer = Layer.effect(
         const seenTerminalRuns = new Map<RunId, string>();
         yield* forkParked(
           Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
-            if (event.type !== "run.updated" || !TERMINAL_STATUSES.has(event.payload.status)) {
-              return Effect.void;
-            }
-            if (seenTerminalRuns.get(event.payload.id) === event.payload.status) {
+            if (
+              event.type !== "run.updated" ||
+              !TERMINAL_STATUSES.has(event.payload.status) ||
+              seenTerminalRuns.get(event.payload.id) === event.payload.status
+            ) {
               return Effect.void;
             }
             setBounded(seenTerminalRuns, event.payload.id, event.payload.status, 512);
@@ -417,32 +393,25 @@ export const layer = Layer.effect(
 
     const setThreadPendingRollover: ContextRolloverServiceShape["setThreadPendingRollover"] =
       Effect.fn("ContextRolloverService.setThreadPendingRollover")(function* (input) {
+        const fail = (message: string, cause?: unknown) =>
+          new OrchestrationV2SetThreadPendingRolloverError({
+            threadId: input.threadId,
+            message,
+            ...(cause !== undefined ? { cause } : {}),
+          });
         const records = yield* projections
           .getThreadRecords(input.threadId, ["providerThreads"], {})
           .pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2SetThreadPendingRolloverError({
-                  threadId: input.threadId,
-                  message: "Failed to load thread state for rollover",
-                  cause,
-                }),
-            ),
+            Effect.mapError((cause) => fail("Failed to load thread state for rollover", cause)),
           );
         if (records.thread.deletedAt !== null) {
-          return yield* new OrchestrationV2SetThreadPendingRolloverError({
-            threadId: input.threadId,
-            message: "Cannot rollover a deleted thread",
-          });
+          return yield* fail("Cannot rollover a deleted thread");
         }
         const activeCore = records.providerThreads.find(
           (pt) => pt.id === records.thread.activeProviderThreadId,
         );
         if (!isRolloverEligibleCore(activeCore)) {
-          return yield* new OrchestrationV2SetThreadPendingRolloverError({
-            threadId: input.threadId,
-            message: "No active provider core available for rollover",
-          });
+          return yield* fail("No active provider core available for rollover");
         }
         yield* orchestrator
           .updateProviderThreadRolloverState({
@@ -450,16 +419,7 @@ export const layer = Layer.effect(
             providerThreadId: activeCore.id,
             pendingRollover: input.pendingRollover,
           })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2SetThreadPendingRolloverError({
-                  threadId: input.threadId,
-                  message: "Failed to update rollover state",
-                  cause,
-                }),
-            ),
-          );
+          .pipe(Effect.mapError((cause) => fail("Failed to update rollover state", cause)));
         return { threadId: input.threadId, pendingRollover: input.pendingRollover };
       });
 

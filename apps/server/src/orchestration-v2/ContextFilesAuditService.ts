@@ -70,48 +70,39 @@ interface PersistedAuditRecord {
 
 type PersistedAuditCache = Record<string, PersistedAuditRecord>;
 
-interface AuditErrorState {
-  readonly fingerprint: string;
-  readonly message: string;
-  readonly failedAtMs: number;
-}
-
 const inFlightAudits = new Map<string, Promise<void>>();
-const recentErrors = new Map<string, AuditErrorState>();
+const recentErrors = new Map<
+  string,
+  { readonly fingerprint: string; readonly message: string; readonly failedAtMs: number }
+>();
 
 const toNonNeg = (value: number): number =>
   Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
 
-function normalizeProjectKey(projectRoot: string | null): string {
+const normalizeProjectKey = (projectRoot: string | null): string => {
   if (!projectRoot) return "__global__";
   const normalized = NodePath.resolve(projectRoot);
   return NodePath.sep === "\\" ? normalized.toLowerCase() : normalized;
-}
+};
 
-/** Encodes a workspace path to Claude Code's ~/.claude/projects/<slug> convention. */
-export function encodeClaudeProjectSlug(projectRoot: string): string {
-  return projectRoot.replace(/[^A-Za-z0-9]/gu, "-");
-}
+export const encodeClaudeProjectSlug = (projectRoot: string): string =>
+  projectRoot.replace(/[^A-Za-z0-9]/gu, "-");
 
 function resolveClaudeProjectMemoryDir(claudeHome: string, projectRoot: string): string | null {
   const projectsDir = NodePath.join(claudeHome, "projects");
   try {
     if (!NodeFS.existsSync(projectsDir)) return null;
     const expectedSlug = encodeClaudeProjectSlug(projectRoot);
-    const exactCandidate = NodePath.join(projectsDir, expectedSlug, "memory");
-    if (NodeFS.existsSync(exactCandidate)) return exactCandidate;
-
-    // Fallback case-insensitive match (Windows drive letter casing / trailing slash differences).
-    const normalizedExpected = expectedSlug.replace(/-+$/u, "").toLowerCase();
+    const exact = NodePath.join(projectsDir, expectedSlug, "memory");
+    if (NodeFS.existsSync(exact)) return exact;
+    const norm = expectedSlug.replace(/-+$/u, "").toLowerCase();
     for (const dirName of NodeFS.readdirSync(projectsDir)) {
-      if (dirName.replace(/-+$/u, "").toLowerCase() === normalizedExpected) {
+      if (dirName.replace(/-+$/u, "").toLowerCase() === norm) {
         const memDir = NodePath.join(projectsDir, dirName, "memory");
         if (NodeFS.existsSync(memDir)) return memDir;
       }
     }
-  } catch {
-    return null;
-  }
+  } catch {}
   return null;
 }
 
@@ -120,55 +111,38 @@ function classifyHealth(
   bytes: number,
   lines: number,
 ): "ok" | "warn" | "bloat" {
-  switch (kind) {
-    case "memory_index": {
-      const avgBytesPerLine = lines > 0 ? bytes / lines : bytes;
-      if (bytes > 4_096 || lines > 100 || (bytes > 2_048 && avgBytesPerLine > 180)) {
-        return "bloat";
-      }
-      if (bytes > 2_500 || lines > 70 || (bytes > 1_200 && avgBytesPerLine > 150)) {
-        return "warn";
-      }
-      return "ok";
-    }
-    case "instructions": {
-      if (bytes > 12_288 || lines > 300) return "bloat";
-      if (bytes > 6_144 || lines > 160) return "warn";
-      return "ok";
-    }
-    case "rules": {
-      if (bytes > 6_144 || lines > 150) return "bloat";
-      if (bytes > 3_072 || lines > 80) return "warn";
-      return "ok";
-    }
-    case "memory_topic": {
-      if (bytes > 16_384) return "bloat";
-      if (bytes > 8_192) return "warn";
-      return "ok";
-    }
+  if (kind === "memory_index") {
+    const avg = lines > 0 ? bytes / lines : bytes;
+    if (bytes > 4_096 || lines > 100 || (bytes > 2_048 && avg > 180)) return "bloat";
+    if (bytes > 2_500 || lines > 70 || (bytes > 1_200 && avg > 150)) return "warn";
+    return "ok";
   }
+  if (kind === "instructions") {
+    return bytes > 12_288 || lines > 300 ? "bloat" : bytes > 6_144 || lines > 160 ? "warn" : "ok";
+  }
+  if (kind === "rules") {
+    return bytes > 6_144 || lines > 150 ? "bloat" : bytes > 3_072 || lines > 80 ? "warn" : "ok";
+  }
+  return bytes > 16_384 ? "bloat" : bytes > 8_192 ? "warn" : "ok";
 }
 
 function buildExcerpt(text: string): string {
   const trimmed = text.trim();
-  if (trimmed.length <= MAX_EXCERPT_HEAD_CHARS + MAX_EXCERPT_TAIL_CHARS + 40) {
-    return trimmed;
-  }
-  const head = trimmed.slice(0, MAX_EXCERPT_HEAD_CHARS).trimEnd();
-  const tail = trimmed.slice(-MAX_EXCERPT_TAIL_CHARS).trimStart();
-  return `${head}\n... [省略中间内容] ...\n${tail}`;
+  if (trimmed.length <= MAX_EXCERPT_HEAD_CHARS + MAX_EXCERPT_TAIL_CHARS + 40) return trimmed;
+  return `${trimmed.slice(0, MAX_EXCERPT_HEAD_CHARS).trimEnd()}\n... [省略中间内容] ...\n${trimmed.slice(-MAX_EXCERPT_TAIL_CHARS).trimStart()}`;
 }
 
 function detectUpstreamRepoDoc(projectRoot: string, displayName: string, content: string): boolean {
   if (displayName !== "AGENTS.md" && displayName !== "CLAUDE.md") return false;
   try {
-    const hasOssMarker =
-      NodeFS.existsSync(NodePath.join(projectRoot, "CONTRIBUTING.md")) ||
-      NodeFS.existsSync(NodePath.join(projectRoot, "LICENSE")) ||
-      NodeFS.existsSync(NodePath.join(projectRoot, "CODE_OF_CONDUCT.md"));
-    if (!hasOssMarker) return false;
-    return /CONTRIBUTING\.md|maintainers|Pull requests|open source|MIT license/iu.test(
-      content.slice(0, 6_000),
+    const hasOssMarker = ["CONTRIBUTING.md", "LICENSE", "CODE_OF_CONDUCT.md"].some((f) =>
+      NodeFS.existsSync(NodePath.join(projectRoot, f)),
+    );
+    return (
+      hasOssMarker &&
+      /CONTRIBUTING\.md|maintainers|Pull requests|open source|MIT license/iu.test(
+        content.slice(0, 6_000),
+      )
     );
   } catch {
     return false;
@@ -177,8 +151,7 @@ function detectUpstreamRepoDoc(projectRoot: string, displayName: string, content
 
 function hasPathScopedFrontmatter(content: string): boolean {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(content.slice(0, 1_000));
-  if (!match?.[1]) return false;
-  return /^\s*paths\s*:/mu.test(match[1]);
+  return Boolean(match?.[1] && /^\s*paths\s*:/mu.test(match[1]));
 }
 
 function inspectOneFile(input: {
@@ -199,27 +172,16 @@ function inspectOneFile(input: {
       const fd = NodeFS.openSync(input.fullPath, "r");
       try {
         const buf = Buffer.allocUnsafe(readLen);
-        const got = NodeFS.readSync(fd, buf, 0, readLen, 0);
-        content = buf.toString("utf8", 0, got);
+        content = buf.toString("utf8", 0, NodeFS.readSync(fd, buf, 0, readLen, 0));
       } finally {
         NodeFS.closeSync(fd);
       }
     }
     const lines = content.length === 0 ? 0 : content.split(/\r?\n/u).length;
     const sampledTokens = estimateTextTokens(content);
-    const estimatedTokens =
-      bytes > readLen && readLen > 0
-        ? toNonNeg(sampledTokens * (bytes / readLen))
-        : toNonNeg(sampledTokens);
-    const isUpstreamRepo =
-      input.scope === "project" && input.projectRoot !== null
-        ? detectUpstreamRepoDoc(input.projectRoot, input.displayName, content)
-        : false;
-    const alwaysInjected =
-      input.kind === "rules" && hasPathScopedFrontmatter(content) ? false : input.alwaysInjected;
-    const health = classifyHealth(input.kind, bytes, lines);
-    const updatedAt = DateTime.makeUnsafe(Math.round(stat.mtimeMs));
-
+    const estimatedTokens = toNonNeg(
+      bytes > readLen && readLen > 0 ? sampledTokens * (bytes / readLen) : sampledTokens,
+    );
     return {
       entry: {
         scope: input.scope,
@@ -229,10 +191,16 @@ function inspectOneFile(input: {
         bytes,
         lines: toNonNeg(lines),
         estimatedTokens,
-        alwaysInjected,
-        isUpstreamRepo,
-        health,
-        updatedAt,
+        alwaysInjected:
+          input.kind === "rules" && hasPathScopedFrontmatter(content)
+            ? false
+            : input.alwaysInjected,
+        isUpstreamRepo:
+          input.scope === "project" && input.projectRoot !== null
+            ? detectUpstreamRepoDoc(input.projectRoot, input.displayName, content)
+            : false,
+        health: classifyHealth(input.kind, bytes, lines),
+        updatedAt: DateTime.makeUnsafe(Math.round(stat.mtimeMs)),
       },
       mtimeMs: stat.mtimeMs,
       excerpt: buildExcerpt(content),
@@ -242,7 +210,6 @@ function inspectOneFile(input: {
   }
 }
 
-/** Scans global and project instruction/memory files and computes a deterministic mtime+size fingerprint. */
 export function scanContextFiles(input: {
   readonly projectRoot: string | null;
   readonly fallbackProjectRoot?: string | null | undefined;
@@ -269,60 +236,48 @@ export function scanContextFiles(input: {
     }
   };
 
-  const inspectCandidates = (
+  const inspectList = (
     scope: "global" | "project",
     projectRoot: string | null,
-    candidates: ReadonlyArray<readonly [string, string, OrchestrationV2ContextFileEntry["kind"]]>,
-  ): Array<ScannedFileInternal> => {
-    const out: Array<ScannedFileInternal> = [];
-    for (const [displayName, fullPath, kind] of candidates) {
-      const item = inspectOneFile({
+    items: ReadonlyArray<
+      readonly [string, string, OrchestrationV2ContextFileEntry["kind"], boolean?]
+    >,
+  ) =>
+    items.flatMap(([displayName, fullPath, kind, alwaysInjected = true]) => {
+      const scanned = inspectOneFile({
         scope,
         kind,
         displayName,
         fullPath,
-        alwaysInjected: true,
+        alwaysInjected,
         projectRoot,
       });
-      if (item) out.push(item);
-    }
-    return out;
-  };
+      return scanned ? [scanned] : [];
+    });
 
-  const globalScanned = inspectCandidates("global", null, [
+  const globalScanned = inspectList("global", null, [
     ["~/.claude/CLAUDE.md", NodePath.join(claudeHome, "CLAUDE.md"), "instructions"],
     ["~/.codex/AGENTS.md", NodePath.join(codexHome, "AGENTS.md"), "instructions"],
     ["~/.gemini/GEMINI.md", NodePath.join(geminiHome, "GEMINI.md"), "instructions"],
     ["~/.claude/MEMORY.md", NodePath.join(claudeHome, "MEMORY.md"), "memory_index"],
   ]);
 
-  const projectPrimary: Array<ScannedFileInternal> = [];
-  const projectTopics: Array<ScannedFileInternal> = [];
-
+  const projectPrimary: ScannedFileInternal[] = [];
+  const projectTopics: ScannedFileInternal[] = [];
   if (input.projectRoot) {
     const root = input.projectRoot;
+    const rulesDir = NodePath.join(root, ".claude", "rules");
     projectPrimary.push(
-      ...inspectCandidates("project", root, [
+      ...inspectList("project", root, [
         ["AGENTS.md", NodePath.join(root, "AGENTS.md"), "instructions"],
         ["CLAUDE.md", NodePath.join(root, "CLAUDE.md"), "instructions"],
         ["CLAUDE.local.md", NodePath.join(root, "CLAUDE.local.md"), "instructions"],
         [".claude/CLAUDE.md", NodePath.join(root, ".claude", "CLAUDE.md"), "instructions"],
+        ...listMarkdownFiles(rulesDir, MAX_RULES_FILES).map(
+          (name) => [`.claude/rules/${name}`, NodePath.join(rulesDir, name), "rules"] as const,
+        ),
       ]),
     );
-
-    const rulesDir = NodePath.join(root, ".claude", "rules");
-    for (const name of listMarkdownFiles(rulesDir, MAX_RULES_FILES)) {
-      const item = inspectOneFile({
-        scope: "project",
-        kind: "rules",
-        displayName: `.claude/rules/${name}`,
-        fullPath: NodePath.join(rulesDir, name),
-        alwaysInjected: true,
-        projectRoot: root,
-      });
-      if (item) projectPrimary.push(item);
-    }
-
     const memoryDir =
       resolveClaudeProjectMemoryDir(claudeHome, root) ??
       (input.fallbackProjectRoot && input.fallbackProjectRoot !== root
@@ -339,46 +294,39 @@ export function scanContextFiles(input: {
           alwaysInjected: isIndex,
           projectRoot: root,
         });
-        if (!item) continue;
-        (isIndex ? projectPrimary : projectTopics).push(item);
+        if (item) (isIndex ? projectPrimary : projectTopics).push(item);
       }
     }
   }
 
-  // Sort memory topics by size descending; show all flagged topics plus top largest up to MAX_TOPIC_FILES_SHOWN.
   const sortedTopics = projectTopics.toSorted((a, b) => b.entry.bytes - a.entry.bytes);
   const visibleTopics = sortedTopics.filter(
     (item, idx) => item.entry.health !== "ok" || idx < MAX_TOPIC_FILES_SHOWN,
   );
-
   const allScanned = [...globalScanned, ...projectPrimary, ...sortedTopics];
-  const hash = NodeCrypto.createHash("sha256");
-  const fpLines = allScanned
-    .map(
-      (item) =>
-        `${item.entry.scope}|${item.entry.path}|${item.entry.bytes}|${Math.round(item.mtimeMs)}`,
-    )
-    .toSorted();
-  hash.update(fpLines.join("\n"));
-  const fingerprint = allScanned.length === 0 ? "empty" : hash.digest("hex").slice(0, 20);
+  const fingerprint =
+    allScanned.length === 0
+      ? "empty"
+      : NodeCrypto.createHash("sha256")
+          .update(
+            allScanned
+              .map(
+                (i) => `${i.entry.scope}|${i.entry.path}|${i.entry.bytes}|${Math.round(i.mtimeMs)}`,
+              )
+              .toSorted()
+              .join("\n"),
+          )
+          .digest("hex")
+          .slice(0, 20);
 
   const globalFiles = globalScanned.map((s) => s.entry);
   const projectFiles = [
     ...projectPrimary.map((s) => s.entry),
     ...visibleTopics.map((s) => s.entry),
   ];
-
-  const sumBy = <T>(items: ReadonlyArray<T>, fn: (item: T) => number) =>
-    items.reduce((sum, item) => sum + fn(item), 0);
-  const globalTotalBytes = sumBy(globalFiles, (f) => f.bytes);
-  const globalInjectedTokens = sumBy(globalFiles, (f) =>
-    f.alwaysInjected ? f.estimatedTokens : 0,
-  );
-  const memoryTopicTotalBytes = sumBy(sortedTopics, (s) => s.entry.bytes);
-  const projectTotalBytes = sumBy(projectPrimary, (s) => s.entry.bytes) + memoryTopicTotalBytes;
-  const projectInjectedTokens = sumBy(projectPrimary, (s) =>
-    s.entry.alwaysInjected ? s.entry.estimatedTokens : 0,
-  );
+  const sum = <T>(items: ReadonlyArray<T>, fn: (item: T) => number) =>
+    items.reduce((acc, item) => acc + fn(item), 0);
+  const memoryTopicTotalBytes = sum(sortedTopics, (s) => s.entry.bytes);
 
   return {
     section: {
@@ -386,10 +334,16 @@ export function scanContextFiles(input: {
       fingerprint,
       globalFiles,
       projectFiles,
-      globalTotalBytes: toNonNeg(globalTotalBytes),
-      globalInjectedTokens: toNonNeg(globalInjectedTokens),
-      projectTotalBytes: toNonNeg(projectTotalBytes),
-      projectInjectedTokens: toNonNeg(projectInjectedTokens),
+      globalTotalBytes: toNonNeg(sum(globalFiles, (f) => f.bytes)),
+      globalInjectedTokens: toNonNeg(
+        sum(globalFiles, (f) => (f.alwaysInjected ? f.estimatedTokens : 0)),
+      ),
+      projectTotalBytes: toNonNeg(
+        sum(projectPrimary, (s) => s.entry.bytes) + memoryTopicTotalBytes,
+      ),
+      projectInjectedTokens: toNonNeg(
+        sum(projectPrimary, (s) => (s.entry.alwaysInjected ? s.entry.estimatedTokens : 0)),
+      ),
       memoryTopicCount: toNonNeg(sortedTopics.length),
       memoryTopicTotalBytes: toNonNeg(memoryTopicTotalBytes),
     },
@@ -398,23 +352,21 @@ export function scanContextFiles(input: {
 }
 
 function readAuditCache(stateDir: string): PersistedAuditCache {
-  const filePath = NodePath.join(stateDir, AUDIT_CACHE_FILENAME);
   try {
-    const raw = NodeFS.readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(stateDir, AUDIT_CACHE_FILENAME), "utf8"),
+    ) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as PersistedAuditCache;
     }
-  } catch {
-    // Missing or unreadable cache.
-  }
+  } catch {}
   return {};
 }
 
 function writeAuditCache(stateDir: string, cache: PersistedAuditCache): void {
   const filePath = NodePath.join(stateDir, AUDIT_CACHE_FILENAME);
   const entries = Object.entries(cache);
-  const trimmed: PersistedAuditCache =
+  const trimmed =
     entries.length > MAX_CACHE_ENTRIES
       ? Object.fromEntries(
           entries
@@ -427,39 +379,29 @@ function writeAuditCache(stateDir: string, cache: PersistedAuditCache): void {
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     NodeFS.writeFileSync(tmpPath, JSON.stringify(trimmed, null, 2), "utf8");
     NodeFS.renameSync(tmpPath, filePath);
-  } catch {
-    // Best-effort cache write.
-  }
+  } catch {}
 }
 
 function buildAuditUserPrompt(scan: ScanContextFilesResult): string {
-  const lines: Array<string> = [
+  const lines = [
     `项目根目录: ${scan.section.projectRoot ?? "(无)"}`,
     `全局常驻估算: ${scan.section.globalInjectedTokens} tok (${scan.section.globalFiles.length} 个文件)`,
     `项目常驻估算: ${scan.section.projectInjectedTokens} tok; 子记忆: ${scan.section.memoryTopicCount} 个共 ${Math.round(scan.section.memoryTopicTotalBytes / 1024)} KB`,
     "",
     "=== 文件清单与节选 ===",
   ];
-
-  // Prioritize always-injected and non-ok files first for excerpts.
-  const ordered = [...scan.allScanned].toSorted((a, b) => {
-    const score = (item: ScannedFileInternal) =>
-      (item.entry.health === "bloat" ? 100 : item.entry.health === "warn" ? 50 : 0) +
-      (item.entry.alwaysInjected ? 20 : 0) +
-      Math.min(19, Math.floor(item.entry.bytes / 2_048));
-    return score(b) - score(a);
-  });
-
+  const score = (item: ScannedFileInternal) =>
+    (item.entry.health === "bloat" ? 100 : item.entry.health === "warn" ? 50 : 0) +
+    (item.entry.alwaysInjected ? 20 : 0) +
+    Math.min(19, Math.floor(item.entry.bytes / 2_048));
   let totalChars = lines.join("\n").length;
-  for (const item of ordered) {
+  for (const item of [...scan.allScanned].toSorted((a, b) => score(b) - score(a))) {
     const e = item.entry;
     const header = `\n[${e.scope}] ${e.displayName} | kind=${e.kind} | ${e.bytes}B | ${e.lines}行 | ~${e.estimatedTokens}tok | alwaysInjected=${e.alwaysInjected} | health=${e.health} | isUpstreamRepo=${e.isUpstreamRepo}`;
     if (totalChars + header.length > MAX_TOTAL_PROMPT_CHARS) break;
     lines.push(header);
     totalChars += header.length;
-
-    const includeExcerpt = e.alwaysInjected || e.health !== "ok";
-    if (includeExcerpt && item.excerpt.length > 0) {
+    if ((e.alwaysInjected || e.health !== "ok") && item.excerpt.length > 0) {
       const remaining = MAX_TOTAL_PROMPT_CHARS - totalChars - 20;
       if (remaining > 200) {
         const snippet =
@@ -469,35 +411,24 @@ function buildAuditUserPrompt(scan: ScanContextFilesResult): string {
       }
     }
   }
-
   return lines.join("\n");
 }
 
-function parseAuditJson(rawText: string): {
-  readonly globalSummary: string;
-  readonly projectSummary: string;
-  readonly suggestions: ReadonlyArray<OrchestrationV2ContextAuditSuggestion>;
-} | null {
+function parseAuditJson(rawText: string) {
   const parsed = extractJsonObject(rawText);
   if (!parsed) return null;
-  const trimmedStr = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-
-  const globalSummary =
-    trimmedStr(parsed.globalSummary).slice(0, 140) || "未检测到需要处理的全局规则文件。";
-  const projectSummary =
-    trimmedStr(parsed.projectSummary).slice(0, 160) || "项目规则与记忆文件状态正常。";
-
-  const suggestions: Array<OrchestrationV2ContextAuditSuggestion> = [];
+  const str = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const suggestions: OrchestrationV2ContextAuditSuggestion[] = [];
   if (Array.isArray(parsed.suggestions)) {
     for (const rawItem of parsed.suggestions) {
       if (suggestions.length >= MAX_SUGGESTIONS) break;
       if (!rawItem || typeof rawItem !== "object") continue;
       const item = rawItem as Record<string, unknown>;
-      const file = trimmedStr(item.file);
-      const action = trimmedStr(item.action);
-      const reason = trimmedStr(item.reason);
+      const file = str(item.file);
+      const action = str(item.action);
+      const reason = str(item.reason);
       if (!file || !action || !reason) continue;
-      const savingsRaw = trimmedStr(item.estimatedSavings);
+      const savingsRaw = str(item.estimatedSavings);
       suggestions.push({
         scope: item.scope === "global" ? "global" : "project",
         severity:
@@ -508,14 +439,15 @@ function parseAuditJson(rawText: string): {
         action: action.slice(0, 60),
         reason: reason.slice(0, 140),
         estimatedSavings:
-          savingsRaw.length > 0 && savingsRaw.toLowerCase() !== "null"
-            ? savingsRaw.slice(0, 40)
-            : null,
+          savingsRaw && savingsRaw.toLowerCase() !== "null" ? savingsRaw.slice(0, 40) : null,
       });
     }
   }
-
-  return { globalSummary, projectSummary, suggestions };
+  return {
+    globalSummary: str(parsed.globalSummary).slice(0, 140) || "未检测到需要处理的全局规则文件。",
+    projectSummary: str(parsed.projectSummary).slice(0, 160) || "项目规则与记忆文件状态正常。",
+    suggestions,
+  };
 }
 
 export type AuxAuditCompleter = (input: {
@@ -536,29 +468,23 @@ const defaultAuxCompleter: AuxAuditCompleter = async (input) => {
   return { text: result.text, model: result.model };
 };
 
-function toAuditResultFromCached(
+const toAuditResult = (
   status: OrchestrationV2ContextFilesAudit["status"],
   fingerprint: string,
   cached: PersistedAuditRecord | null,
   error: string | null,
-): OrchestrationV2ContextFilesAudit {
-  return {
-    status,
-    fingerprint,
-    auditedFingerprint: cached?.fingerprint ?? null,
-    auditedAt: cached ? DateTime.makeUnsafe(Date.parse(cached.auditedAtIso) || Date.now()) : null,
-    model: cached?.model ?? null,
-    globalSummary: cached?.globalSummary ?? null,
-    projectSummary: cached?.projectSummary ?? null,
-    suggestions: cached?.suggestions ?? [],
-    error,
-  };
-}
+): OrchestrationV2ContextFilesAudit => ({
+  status,
+  fingerprint,
+  auditedFingerprint: cached?.fingerprint ?? null,
+  auditedAt: cached ? DateTime.makeUnsafe(Date.parse(cached.auditedAtIso) || Date.now()) : null,
+  model: cached?.model ?? null,
+  globalSummary: cached?.globalSummary ?? null,
+  projectSummary: cached?.projectSummary ?? null,
+  suggestions: cached?.suggestions ?? [],
+  error,
+});
 
-/**
- * Returns the cached 58597 audit for the current file fingerprint, or triggers a non-blocking
- * background audit immediately whenever any scanned rule/memory file changed (or forceAudit=true).
- */
 export function resolveOrTriggerContextFilesAudit(input: {
   readonly stateDir: string;
   readonly scan: ScanContextFilesResult;
@@ -568,30 +494,22 @@ export function resolveOrTriggerContextFilesAudit(input: {
   const { stateDir, scan, forceAudit = false } = input;
   const fingerprint = scan.section.fingerprint;
   if (scan.allScanned.length === 0 || fingerprint === "empty") {
-    return toAuditResultFromCached("idle", fingerprint, null, null);
+    return toAuditResult("idle", fingerprint, null, null);
   }
-
   const projectKey = normalizeProjectKey(scan.section.projectRoot);
-  const cache = readAuditCache(stateDir);
-  const cached = cache[projectKey] ?? null;
-
-  if (!forceAudit && cached && cached.fingerprint === fingerprint) {
-    return toAuditResultFromCached("ready", fingerprint, cached, null);
+  const cached = readAuditCache(stateDir)[projectKey] ?? null;
+  if (!forceAudit && cached?.fingerprint === fingerprint) {
+    return toAuditResult("ready", fingerprint, cached, null);
   }
-
   const flightKey = `${projectKey}:${fingerprint}`;
-  if (inFlightAudits.has(flightKey)) {
-    return toAuditResultFromCached("running", fingerprint, cached, null);
-  }
-
+  if (inFlightAudits.has(flightKey)) return toAuditResult("running", fingerprint, cached, null);
   const errState = recentErrors.get(projectKey);
   if (
     !forceAudit &&
-    errState &&
-    errState.fingerprint === fingerprint &&
+    errState?.fingerprint === fingerprint &&
     Date.now() - errState.failedAtMs < ERROR_RETRY_COOLDOWN_MS
   ) {
-    return toAuditResultFromCached("error", fingerprint, cached, errState.message);
+    return toAuditResult("error", fingerprint, cached, errState.message);
   }
 
   const completer = input.completer ?? defaultAuxCompleter;
@@ -618,9 +536,7 @@ export function resolveOrTriggerContextFilesAudit(input: {
         fingerprint,
         auditedAtIso: new Date().toISOString(),
         model: response.model,
-        globalSummary: parsed.globalSummary,
-        projectSummary: parsed.projectSummary,
-        suggestions: parsed.suggestions,
+        ...parsed,
       };
       writeAuditCache(stateDir, nextCache);
       recentErrors.delete(projectKey);
@@ -636,16 +552,14 @@ export function resolveOrTriggerContextFilesAudit(input: {
   })();
 
   inFlightAudits.set(flightKey, runPromise);
-  return toAuditResultFromCached("running", fingerprint, cached, null);
+  return toAuditResult("running", fingerprint, cached, null);
 }
 
-/** Test helper to clear in-memory in-flight/error maps between unit tests. */
 export function resetContextFilesAuditMemoryStateForTests(): void {
   inFlightAudits.clear();
   recentErrors.clear();
 }
 
-/** Test helper to await all currently running background audits deterministically. */
 export async function waitForPendingContextFilesAuditsForTests(): Promise<void> {
   await Promise.all(inFlightAudits.values());
 }

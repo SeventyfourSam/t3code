@@ -1,8 +1,10 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { rewindClaudeTranscript } from "../../provider/ClaudeSessionHistory.ts";
 import {
-  readClaudeNativeThreadSnapshot,
-  resolveClaudeThreadStartRewindCursor,
+  assertClaudeHistoryProfile,
+  createClaudeStreamRateTracker,
+  makeClaudeNativeHistoryMethods,
+  resolveClaudeRewindCursorForRollback,
 } from "./custom/claudeNativeHistory.ts";
 import {
   compactDynamicToolOutput,
@@ -6332,7 +6334,6 @@ const claudeQueryLeftNoSession = (query: ClaudeLiveQueryContext) =>
   !query.resumed && !query.receivedInit;
 
 interface ClaudeLiveQueryContext {
-  streamTiming?: { firstContentAt?: DateTime.Utc; multipleChunks?: boolean };
   // What the process was opened with; a background compaction runs its copy the same way.
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
@@ -7181,15 +7182,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapter.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
-        if (
-          input.expectedHistoryProfile !== undefined &&
-          input.expectedHistoryProfile !== homePath
-        ) {
-          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-            driver: CLAUDE_PROVIDER,
-            detail: "The Claude history profile changed.",
-          });
-        }
+        yield* assertClaudeHistoryProfile(CLAUDE_PROVIDER, input.expectedHistoryProfile, homePath);
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
@@ -7260,7 +7253,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const steeredTurns = yield* Ref.make(new Set<OrchestrationV2ProviderTurn["id"]>());
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
         // Prompt echoes can hold and release a whole stream together. Time the frames on arrival.
-        const streamRates = new WeakMap<SDKMessage, number>();
+        const streamRates = createClaudeStreamRateTracker(optionalClaudeUsageTokenCount);
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
@@ -14656,27 +14649,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             liveQuery?.query === input.query &&
             message.type === "stream_event"
           ) {
-            const event = message.event;
-            if (event.type === "message_start") {
+            if (message.event.type === "message_start") {
               yield* completeProviderRetry(context, yield* DateTime.now);
-              if (!message.parent_tool_use_id) liveQuery.streamTiming = {};
-            } else if (!message.parent_tool_use_id && liveQuery.streamTiming) {
-              const timing = liveQuery.streamTiming;
-              if (event.type === "content_block_delta") {
-                if (timing.firstContentAt) timing.multipleChunks = true;
-                else timing.firstContentAt = yield* DateTime.now;
-              } else if (
-                event.type === "message_delta" &&
-                timing.firstContentAt &&
-                timing.multipleChunks
-              ) {
-                const output = optionalClaudeUsageTokenCount(event.usage?.output_tokens);
-                const elapsed =
-                  (yield* DateTime.now).epochMilliseconds - timing.firstContentAt.epochMilliseconds;
-                if (output !== undefined && elapsed > 0)
-                  streamRates.set(message, (1000 * output) / elapsed);
-              }
             }
+            yield* streamRates.observe(liveQuery, message);
           }
           if (
             context !== null &&
@@ -17499,6 +17475,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
         );
 
+        const nativeHistory = makeClaudeNativeHistoryMethods({
+          driver: CLAUDE_PROVIDER,
+          homePath,
+          cwd: input.runtimePolicy.cwd,
+          fallbackThreadId: input.threadId,
+          readHistoryOnly: input.readHistoryOnly,
+          idAllocator,
+          getNativeThreadId,
+          decodeMessages: decodeClaudeHistoryMessages,
+          runWorker: ({ method, sessionId, dir }) =>
+            runClaudeWorker({
+              method,
+              sessionId,
+              environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
+              ...(dir ? { options: { dir } } : {}),
+            }).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(Path.Path, path),
+            ),
+        });
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId: adapterOptions.instanceId,
           driver: CLAUDE_PROVIDER,
@@ -18090,60 +18086,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ),
               ),
           ),
-          deleteNativeHistory: (sessionId) =>
-            runClaudeWorker({
-              method: "deleteSession",
-              sessionId,
-              environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
-              options: input.runtimePolicy.cwd ? { dir: input.runtimePolicy.cwd } : {},
-            }).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.provideService(Path.Path, path),
-              Effect.asVoid,
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CLAUDE_PROVIDER,
-                    detail: "Could not delete native session history",
-                    cause,
-                  }),
-              ),
-            ),
-          readThreadSnapshot: Effect.fn("ClaudeAdapter.readThreadSnapshot")(
-            function* ({ providerThread }) {
-              const sessionId = yield* getNativeThreadId(providerThread);
-              const rows = yield* runClaudeWorker({
-                method: "getSessionMessages",
-                sessionId,
-                environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
-              }).pipe(
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                Effect.provideService(Path.Path, path),
-                Effect.flatMap(decodeClaudeHistoryMessages),
-              );
-              return yield* readClaudeNativeThreadSnapshot({
-                driver: CLAUDE_PROVIDER,
-                homePath,
-                sessionId,
-                providerThread,
-                fallbackThreadId: input.threadId,
-                readHistoryOnly: input.readHistoryOnly,
-                idAllocator,
-                rows,
-              });
-            },
-            (effect, snapshotInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterReadThreadSnapshotError({
-                      driver: CLAUDE_PROVIDER,
-                      providerThreadId: snapshotInput.providerThread.id,
-                      cause,
-                    }),
-                ),
-              ),
-          ),
+          deleteNativeHistory: nativeHistory.deleteNativeHistory,
+          readThreadSnapshot: nativeHistory.readThreadSnapshot,
           rollbackThread: Effect.fn("ClaudeAdapter.rollbackThread")(
             function* (rollbackInput) {
               const currentTurn = yield* Ref.get(activeTurn);
@@ -18160,43 +18104,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               deliveredAppContext.set(resolveAdoptedNativeThreadId(nativeThreadId), new Map());
               const now = yield* DateTime.now;
               const recordedCursor = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);
-              let resumeSessionAt =
-                recordedCursor === null
-                  ? null
-                  : ((yield* resolveCopiedCursor(nativeThreadId, recordedCursor)) ??
-                    recordedCursor);
-              if (
-                queryRunner.rewindTranscript &&
-                rollbackInput.target.type === "thread_start" &&
-                !resumeSessionAt
-              ) {
-                const history = yield* runClaudeWorker({
-                  method: "getSessionMessages",
-                  sessionId: nativeThreadId,
-                  environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
-                }).pipe(
-                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                  Effect.provideService(Path.Path, path),
-                  Effect.flatMap(decodeClaudeHistoryMessages),
-                );
-                resumeSessionAt = yield* resolveClaudeThreadStartRewindCursor({
-                  driver: CLAUDE_PROVIDER,
-                  providerThreadTurns: rollbackInput.providerThreadTurns,
-                  isTerminalTurn: isTerminalProviderTurn,
-                  getTurnCursor: claudeTurnCursor,
-                  history,
-                });
-              }
-              if (
-                queryRunner.rewindTranscript &&
-                rollbackInput.target.type === "provider_turn" &&
-                !resumeSessionAt
-              ) {
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CLAUDE_PROVIDER,
-                  detail: "No native assistant cursor was recorded for this Claude checkpoint.",
-                });
-              }
+              const resumeSessionAt = yield* resolveClaudeRewindCursorForRollback({
+                driver: CLAUDE_PROVIDER,
+                hasRewindTranscript: Boolean(queryRunner.rewindTranscript),
+                targetType: rollbackInput.target.type,
+                resumeSessionAt:
+                  recordedCursor === null
+                    ? null
+                    : ((yield* resolveCopiedCursor(nativeThreadId, recordedCursor)) ??
+                      recordedCursor),
+                nativeThreadId,
+                providerThreadTurns: rollbackInput.providerThreadTurns,
+                isTerminalTurn: isTerminalProviderTurn,
+                getTurnCursor: claudeTurnCursor,
+                readMessages: nativeHistory.readMessages,
+              });
               // A turn rollback without a cursor has nothing native to remove.
               if (rollbackInput.target.type === "thread_start" || resumeSessionAt !== null) {
                 yield* undoRemovedAutoMemoryWrites({
@@ -18210,16 +18132,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
 
               if (rollbackInput.target.type === "thread_start" && resumeSessionAt === null) {
-                if (queryRunner.rewindTranscript) {
-                  yield* runClaudeWorker({
-                    method: "deleteSession",
-                    sessionId: nativeThreadId,
-                    environment: { ...adapterOptions.environment, CLAUDE_CONFIG_DIR: homePath },
-                  }).pipe(
-                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                    Effect.provideService(Path.Path, path),
-                  );
-                }
+                if (queryRunner.rewindTranscript)
+                  yield* nativeHistory.deleteSession(nativeThreadId);
                 const resetNativeThreadId = yield* queryRunner.allocateSessionId;
                 return {
                   providerThread: {

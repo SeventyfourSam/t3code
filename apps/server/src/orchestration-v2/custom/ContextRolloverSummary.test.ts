@@ -19,7 +19,7 @@ import {
   extractAntigravityNativeSummaryFromFile,
   extractClaudeNativeSummaryFromFile,
   resolveNativeCompactionSummary,
-} from "./ContextRolloverSummary.ts";
+} from "../ContextRolloverSummary.ts";
 
 it.layer(NodeServices.layer)("ContextRolloverSummary", (it) => {
   it.effect("extracts the latest verbatim isCompactSummary entry from a Claude JSONL", () =>

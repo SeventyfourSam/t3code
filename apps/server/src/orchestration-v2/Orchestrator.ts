@@ -226,17 +226,11 @@ import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
-import {
-  makeOrchestratorCustomMethods,
-  type OrchestratorCustomMethods,
-} from "./custom/orchestratorCustom.ts";
+import * as OrchestratorCustom from "./custom/orchestratorCustom.ts";
+import { CROSS_PROVIDER_HANDOFF_REJECTION } from "./custom/orchestrationHooks.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
-import {
-  blocksCrossProviderHandoff,
-  CROSS_PROVIDER_HANDOFF_REJECTION,
-} from "./ProviderSessionTransitionPolicy.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -494,7 +488,7 @@ export interface OrchestratorV2DispatchResult {
   readonly replayed?: true;
 }
 
-export interface OrchestratorV2Shape extends OrchestratorCustomMethods {
+export interface OrchestratorV2Shape extends OrchestratorCustom.OrchestratorCustomMethods {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -3477,9 +3471,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queuedMessage.idleCompaction === undefined
             ? {}
             : { idleCompaction: queuedMessage.idleCompaction }),
-          ...(queuedMessage.rolloverKind === undefined
-            ? {}
-            : { rolloverKind: queuedMessage.rolloverKind }),
+          ...OrchestratorCustom.rolloverKindField(queuedMessage.rolloverKind),
         }),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
@@ -9030,22 +9022,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "defer_start" ||
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
-    const shouldTriggerRollover =
-      activeRun === undefined &&
-      worktreeMissingRun === undefined &&
-      steerFollowUpSource === undefined &&
-      !worktreeSetupPending(projection) &&
-      pendingMergeBackTransfers.length === 0 &&
-      !freshContext &&
-      command.rolloverKind === undefined &&
-      command.createdBy === "user" &&
-      command.scheduledTaskId === undefined &&
-      !isCompactionCommandMessage({ role: "user", ...command }) &&
-      !dispatchText.trim().startsWith("/") &&
-      (dispatchMode.type === "start_immediately" || dispatchMode.type === "queue_after_active") &&
-      activeProviderThread !== undefined &&
-      activeProviderThread.pendingRollover === true &&
-      activeProviderThread.providerInstanceId === modelSelection.instanceId;
+    const shouldTriggerRollover = OrchestratorCustom.shouldTriggerContextRollover({
+      blockedByRunOrSetup:
+        queueBehindRun !== undefined ||
+        worktreeSetupPending(projection) ||
+        pendingMergeBackTransfers.length > 0,
+      freshContext,
+      command,
+      dispatchText,
+      dispatchModeType: dispatchMode.type,
+      activeProviderThread,
+      targetInstanceId: modelSelection.instanceId,
+    });
     const shouldQueue =
       (queueBehindRun !== undefined || shouldTriggerRollover) && startsOrQueuesRun;
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
@@ -9142,15 +9130,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         selectedProviderSession?.capabilities ??
         (yield* queuedAdapter.getCapabilities().pipe(mapDispatchError(command)));
       if (
-        !freshContext &&
-        queueProviderThread.driver !== queuedAdapter.driver &&
-        blocksCrossProviderHandoff(
-          selectedProviderSession
-            ? yield* queuedAdapter.getCapabilities().pipe(mapDispatchError(command))
-            : queuedCapabilities,
-          modelSelection.instanceId,
-          queueProviderThread.providerInstanceId,
-        )
+        yield* OrchestratorCustom.blocksQueuedCrossProviderHandoff({
+          freshContext,
+          queueProviderThread,
+          targetDriver: queuedAdapter.driver,
+          targetInstanceId: modelSelection.instanceId,
+          hasSelectedSession: selectedProviderSession !== undefined,
+          queuedCapabilities,
+          readAdapterCapabilities: queuedAdapter.getCapabilities().pipe(mapDispatchError(command)),
+        })
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9304,7 +9292,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
-        ...(command.rolloverKind === undefined ? {} : { rolloverKind: command.rolloverKind }),
+        ...(command.rolloverKind && { rolloverKind: command.rolloverKind }),
         ...output,
       };
       const attempt: OrchestrationV2RunAttempt = {
@@ -9346,7 +9334,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
-        ...(command.rolloverKind === undefined ? {} : { rolloverKind: command.rolloverKind }),
+        ...(command.rolloverKind && { rolloverKind: command.rolloverKind }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
         threadId: command.threadId,
@@ -9481,16 +9469,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (shouldTriggerRollover && activeProviderThread !== undefined) {
         yield* Ref.update(effects, (existing) => [
           ...existing,
-          {
-            id: `effect:${command.commandId}:provider-thread.rollover:${activeProviderThread.id}:${runId}`,
+          OrchestratorCustom.makeContextRolloverEffect({
             commandId: command.commandId,
             threadId: command.threadId,
-            request: {
-              type: "provider-thread.rollover",
-              sourceProviderThreadId: activeProviderThread.id,
-              heldRunId: runId,
-            },
-          } satisfies PendingOrchestrationEffectV2,
+            sourceProviderThreadId: activeProviderThread.id,
+            heldRunId: runId,
+          }),
         ]);
       }
       return;
@@ -9755,7 +9739,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
-        ...(command.rolloverKind === undefined ? {} : { rolloverKind: command.rolloverKind }),
+        ...(command.rolloverKind && { rolloverKind: command.rolloverKind }),
         ...output,
       };
       const attempt: OrchestrationV2RunAttempt = {
@@ -9797,7 +9781,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
-        ...(command.rolloverKind === undefined ? {} : { rolloverKind: command.rolloverKind }),
+        ...(command.rolloverKind && { rolloverKind: command.rolloverKind }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
         id: command.messageId,
         threadId: command.threadId,
@@ -9822,7 +9806,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
-        ...(command.rolloverKind === undefined ? {} : { rolloverKind: command.rolloverKind }),
+        ...(command.rolloverKind && { rolloverKind: command.rolloverKind }),
         id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
         threadId: command.threadId,
         runId,
@@ -16786,50 +16770,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         if (targetProviderTurn.providerThreadId !== providerThread.id) {
-          const retiredTarget = projection.providerThreads.find(
-            (candidate) => candidate.id === targetProviderTurn.providerThreadId,
-          );
-          const canCrossCoreRollback =
-            retiredTarget !== undefined &&
-            retiredTarget.providerInstanceId === modelSelection.instanceId &&
-            retiredTarget.driver === providerThread.driver &&
-            retiredTarget.nativeHistoryPrunedAt == null &&
-            (retiredTarget.providerSessionId !== null ||
-              retiredTarget.nativeThreadRef?.strength === "strong");
-          if (!canCrossCoreRollback) {
+          const resolved = OrchestratorCustom.resolveCrossCoreRollbackTarget({
+            providerThread,
+            projection,
+            modelInstanceId: modelSelection.instanceId,
+            targetCheckpointId: targetCheckpoint.id,
+            targetProviderTurn,
+          });
+          if (!resolved.ok) {
             return yield* new OrchestratorDispatchError({
               commandId: command.commandId,
               commandType: command.type,
-              cause: `Cannot roll back provider thread ${providerThread.id} to checkpoint ${targetCheckpoint.id}: target provider turn ${targetProviderTurn.id} belongs to provider thread ${targetProviderTurn.providerThreadId}.`,
+              cause: resolved.cause,
             });
           }
-          rollbackProviderThread = retiredTarget;
+          rollbackProviderThread = resolved.providerThread;
         }
       } else {
-        const earliestCore = projection.providerThreads
-          .filter(
-            (candidate) =>
-              candidate.ownerNodeId === null &&
-              candidate.providerInstanceId === modelSelection.instanceId &&
-              candidate.firstRunOrdinal !== null,
-          )
-          .toSorted((a, b) => (a.firstRunOrdinal ?? 0) - (b.firstRunOrdinal ?? 0))[0];
-        if (earliestCore !== undefined && earliestCore.nativeHistoryPrunedAt != null) {
+        const resolved = OrchestratorCustom.resolveCrossCoreRollbackTarget({
+          providerThread,
+          projection,
+          modelInstanceId: modelSelection.instanceId,
+          targetCheckpointId: targetCheckpoint.id,
+        });
+        if (!resolved.ok) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: `Cannot roll back to thread start: earlier native history was already pruned.`,
+            cause: resolved.cause,
           });
         }
-        if (
-          earliestCore !== undefined &&
-          earliestCore.id !== providerThread.id &&
-          earliestCore.driver === providerThread.driver &&
-          (earliestCore.providerSessionId !== null ||
-            earliestCore.nativeThreadRef?.strength === "strong")
-        ) {
-          rollbackProviderThread = earliestCore;
-        }
+        rollbackProviderThread = resolved.providerThread;
       }
 
       const now = yield* DateTime.now;
@@ -18451,12 +18422,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.guestMessageId === undefined
             ? undefined
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
-        const original = readVerifiedGuestSource(command);
-        if (original !== undefined && original !== guestSend?.guest.text) {
+        const translatedGuest = OrchestratorCustom.resolveGuestTranslatedText(command, guestSend);
+        if (!translatedGuest.ok) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: "The guest message changed during translation.",
+            cause: translatedGuest.cause,
           });
         }
         const dispatched =
@@ -18464,11 +18435,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? withoutGuestAttribution(command)
             : {
                 ...command,
-                text:
-                  original === undefined
-                    ? guestSend.text
-                    : guestSend.text.slice(0, guestSend.text.length - original.length) +
-                      command.text,
+                text: translatedGuest.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
@@ -18861,17 +18828,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
-    if (
-      command.type === "message.dispatch" ||
-      command.type === "checkpoint.rollback" ||
-      command.type === "thread.delete" ||
-      command.type === "provider.switch" ||
-      command.type === "thread.model-selection.set"
-    ) {
-      const id = command.threadId;
+    if (OrchestratorCustom.isNativeDeletionBlockedCommand(command.type) && "threadId" in command) {
       const thread = yield* projectionStore
-        .getThread(id)
-        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: id, cause })));
+        .getThread(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
       if (thread.nativeDeletionPending)
         return yield* new OrchestratorCommandRejectedError({
           commandId: command.commandId,
@@ -20030,7 +19994,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }),
-    ...makeOrchestratorCustomMethods({
+    ...OrchestratorCustom.makeOrchestratorCustomMethods({
       threadDispatch,
       projectionStore,
       writeSystemEvents,
@@ -20285,4 +20249,3 @@ export const layer: Layer.Layer<
   // Layers memoize by reference, so this is the tracker ThreadLaunchService holds workspaces in.
   Layer.provide(Layer.merge(ThreadCommandExecutor.layer, WorktreeSetupTracker.layer)),
 );
-import { readVerifiedGuestSource } from "../translation/guest.ts";

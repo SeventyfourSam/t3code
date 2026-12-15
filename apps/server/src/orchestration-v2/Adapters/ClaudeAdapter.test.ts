@@ -771,16 +771,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     );
   });
 
-  it("pins Claude's tool search on unless explicitly disabled", () => {
-    const override = ClaudeAdapter.claudeToolSearchOverride;
-    for (const value of [undefined, "auto", "auto:10", "auto:99.5", "auto:x", "auto:Infinity"]) {
-      assert.equal(override(value), "true", String(value));
-    }
-    for (const value of ["true", "false", "auto:0", "auto:100", "auto:-5", "auto:150"]) {
-      assert.isUndefined(override(value), value);
-    }
-  });
-
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = makeMcpSession(threadId);
@@ -5064,59 +5054,6 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       assert.equal(replies.at(-1)?.text, "First paragraph.\n\nSecond paragraph.");
       assert.equal(replies.at(-1)?.status, "completed");
     }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect(
-    "measures streamed output speed after first content, excluding prompt and tool time",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* makeClaudeHarness();
-        yield* h.startTurn("Continue.");
-        const zeroUsage = {
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        };
-        const delta = F.streamDelta({
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "text_delta", text: "Hello" },
-        });
-        yield* h.claude.emit(
-          F.streamDelta({ type: "message_start", message: { id: "msg_speed", usage: zeroUsage } }),
-        );
-        yield* h.claude.emit(
-          F.streamDelta({
-            type: "content_block_start",
-            index: 0,
-            content_block: { type: "text", text: "" },
-          }),
-        );
-        yield* TestClock.adjust("10 seconds");
-        yield* h.claude.emit(delta);
-        yield* TestClock.adjust("2 seconds");
-        yield* h.claude.emit(delta);
-        yield* h.claude.emit(
-          F.streamDelta({
-            type: "message_delta",
-            delta: { stop_reason: "end_turn", stop_sequence: null },
-            usage: { ...zeroUsage, input_tokens: 10, output_tokens: 384 },
-          }),
-        );
-        yield* h.claude.emit(F.result({ result: "Done." }));
-        yield* h.awaitTerminal(1);
-        assert.deepEqual(
-          h.harness
-            .eventsOf("provider_turn.updated")
-            .flatMap((event) =>
-              event.providerTurn.tokenUsage?.outputTokensPerSecond != null
-                ? [event.providerTurn.tokenUsage.outputTokensPerSecond]
-                : [],
-            ),
-          [192],
-        );
-      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   // regression: #15892 #53514 tool non-execution metadata, failed web_search error text, Edit/Write diffs

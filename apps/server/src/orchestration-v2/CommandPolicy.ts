@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { CROSS_PROVIDER_HANDOFF_REJECTION } from "./ProviderSessionTransitionPolicy.ts";
+import { CROSS_PROVIDER_HANDOFF_REJECTION } from "./custom/orchestrationHooks.ts";
 
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;

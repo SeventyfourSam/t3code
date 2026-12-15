@@ -1,8 +1,6 @@
 import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderThread,
-  OrchestrationV2ThreadProjection,
-  ProviderInstanceId,
   RunId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -14,48 +12,6 @@ import {
   renderHistory,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
-
-export function pendingContextHandoffs(
-  handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
-  nativeThreadId: string | undefined,
-) {
-  return handoffs.filter(
-    (handoff) =>
-      nativeThreadId === undefined ||
-      handoff.delivery?.nativeThreadId !== nativeThreadId ||
-      handoff.delivery.status === "pending",
-  );
-}
-
-export function hasForeignHandoffSource(
-  projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "contextTransfers" | "providerThreads" | "runs"
-  >,
-  handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
-  target: ProviderInstanceId,
-) {
-  if (handoffs.length === 0) return false;
-  const transfers = new Map(
-    projection.contextTransfers.map((transfer) => [transfer.id, transfer.sourceProviderInstanceId]),
-  );
-  const providers = new Map(
-    projection.providerThreads.map((thread) => [thread.id, thread.providerInstanceId]),
-  );
-  const runs = new Map(projection.runs.map((run) => [run.id, run.providerInstanceId]));
-  const foreign = (source: ProviderInstanceId | null | undefined) =>
-    source != null && source !== target;
-  return handoffs.some(
-    (handoff) =>
-      (handoff.transferId != null && foreign(transfers.get(handoff.transferId))) ||
-      handoff.fromProviderThreadIds.some((id) => foreign(providers.get(id))) ||
-      handoff.history?.messages.some(
-        (message) =>
-          (message.runId !== null && foreign(runs.get(message.runId))) ||
-          (message.providerThreadId !== null && foreign(providers.get(message.providerThreadId))),
-      ),
-  );
-}
 
 // A first word with a second slash is a path, not a command.
 const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
@@ -99,7 +55,12 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly persist: (handoff: OrchestrationV2ContextHandoff) => Effect.Effect<void, PersistError>;
   }) {
     const nativeThreadId = input.providerThread.nativeThreadRef?.nativeId ?? undefined;
-    const pending = pendingContextHandoffs(input.handoffs, nativeThreadId);
+    const pending = input.handoffs.filter(
+      (handoff) =>
+        nativeThreadId === undefined ||
+        handoff.delivery?.nativeThreadId !== nativeThreadId ||
+        handoff.delivery.status === "pending",
+    );
     if (pending.length === 0 || (input.deferInline && input.inject === undefined))
       return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };
     const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;

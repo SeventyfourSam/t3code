@@ -1,7 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Incremental tail scan of Claude JSONL files uses fs open/read/stat.
+// oxlint-disable effecttsgo/node-builtin-import -- Incremental tail scan of Claude JSONL files uses fs open/read/stat and path helpers.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds cross-platform paths to Claude session logs.
 import * as NodePath from "node:path";
 import type {
   OrchestrationV2ConversationMessage,
@@ -36,8 +35,7 @@ function findClaudeSessionFile(nativeSessionId: string): string | null {
   if (!/^[A-Za-z0-9._-]+$/u.test(nativeSessionId)) return null;
   const projectsDir = NodePath.join(NodeOS.homedir(), ".claude", "projects");
   try {
-    const entries = NodeFS.readdirSync(projectsDir, { withFileTypes: true });
-    for (const entry of entries) {
+    for (const entry of NodeFS.readdirSync(projectsDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const candidate = NodePath.join(projectsDir, entry.name, `${nativeSessionId}.jsonl`);
       if (NodeFS.existsSync(candidate)) return candidate;
@@ -48,47 +46,37 @@ function findClaudeSessionFile(nativeSessionId: string): string | null {
   return null;
 }
 
-function parseLineImages(line: string): {
-  readonly isCompactBoundary: boolean;
-  readonly count: number;
-  readonly bytes: number;
-  readonly timestampMs: number | null;
-} {
+function applyLineImages(cursor: ClaudeCursor, line: string, fallbackTsMs: number): void {
+  if (!line.trim()) return;
   if (COMPACT_BOUNDARY_RE.test(line)) {
-    return { isCompactBoundary: true, count: 0, bytes: 0, timestampMs: null };
+    cursor.count = 0;
+    cursor.bytes = 0;
+    cursor.timestampsMs = [];
+    return;
   }
-  if (!BASE64_IMAGE_RE.test(line) || !line.includes('"image/')) {
-    return { isCompactBoundary: false, count: 0, bytes: 0, timestampMs: null };
-  }
+  if (!BASE64_IMAGE_RE.test(line) || !line.includes('"image/')) return;
   let count = 0;
   let bytes = 0;
   DATA_FIELD_RE.lastIndex = 0;
   for (let match = DATA_FIELD_RE.exec(line); match !== null; match = DATA_FIELD_RE.exec(line)) {
-    const b64 = match[1];
-    if (b64) {
+    if (match[1]) {
       count += 1;
-      bytes += Math.round((b64.length * 3) / 4);
+      bytes += Math.round((match[1].length * 3) / 4);
     }
   }
   if (count === 0) {
-    // Fallback when field order differs from regex capture: estimate from line length.
     count = 1;
     bytes = Math.round((line.length * 3) / 4);
   }
   const tsMatch = TIMESTAMP_RE.exec(line);
   const parsedTs = tsMatch?.[1] ? Date.parse(tsMatch[1]) : Number.NaN;
-  return {
-    isCompactBoundary: false,
-    count,
-    bytes,
-    timestampMs: Number.isFinite(parsedTs) ? parsedTs : null,
-  };
+  const ts = Number.isFinite(parsedTs) ? parsedTs : fallbackTsMs;
+  cursor.count += count;
+  cursor.bytes += bytes;
+  for (let i = 0; i < count; i += 1) cursor.timestampsMs.push(ts);
 }
 
-/**
- * Cold-starts by scanning backwards from EOF in 4 MB chunks until the last `compact_boundary`,
- * avoiding full-file scans on multi-GB JSONL histories.
- */
+// Cold-start backwards from EOF in 4 MB chunks until the last compact_boundary.
 function findStartOffsetFromTail(fd: number, fileSize: number): number {
   if (fileSize <= CHUNK_BYTES) return 0;
   const buf = Buffer.allocUnsafe(CHUNK_BYTES);
@@ -101,13 +89,10 @@ function findStartOffsetFromTail(fd: number, fileSize: number): number {
     const chunkText = buf.subarray(0, readSize).toString("utf8") + carry;
     const markerIdx = chunkText.lastIndexOf('"compact_boundary"');
     if (markerIdx >= 0) {
-      // Find the newline starting that compact_boundary line.
       const lineStart = chunkText.lastIndexOf("\n", markerIdx);
-      const byteDelta = Buffer.byteLength(
-        lineStart >= 0 ? chunkText.slice(0, lineStart + 1) : "",
-        "utf8",
+      return (
+        pos + Buffer.byteLength(lineStart >= 0 ? chunkText.slice(0, lineStart + 1) : "", "utf8")
       );
-      return pos + byteDelta;
     }
     carry = chunkText.slice(0, Math.min(256, chunkText.length));
   }
@@ -140,103 +125,63 @@ export function scanClaudeSessionImages(
     cursor.bytes = 0;
     cursor.timestampsMs = [];
   }
-  if (fileSize === cursor.byteOffset) {
-    return {
-      count: cursor.count,
-      bytes: cursor.bytes,
-      timestampsMs: [...cursor.timestampsMs],
-      sessionFileBytes: fileSize,
-    };
-  }
+  const snapshot = (): ActiveImageStats => ({
+    count: cursor.count,
+    bytes: cursor.bytes,
+    timestampsMs: [...cursor.timestampsMs],
+    sessionFileBytes: fileSize,
+  });
+  if (fileSize === cursor.byteOffset) return snapshot();
 
   let fd: number | undefined;
   try {
     fd = NodeFS.openSync(cursor.filePath, "r");
-    let offset = cursor.byteOffset;
-    if (offset === 0 && fileSize > CHUNK_BYTES) {
-      offset = findStartOffsetFromTail(fd, fileSize);
-    }
+    let offset =
+      cursor.byteOffset === 0 && fileSize > CHUNK_BYTES
+        ? findStartOffsetFromTail(fd, fileSize)
+        : cursor.byteOffset;
     const buf = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, Math.max(1024, fileSize - offset)));
     let remainder = "";
     while (offset < fileSize) {
-      const toRead = Math.min(buf.length, fileSize - offset);
-      const bytesRead = NodeFS.readSync(fd, buf, 0, toRead, offset);
+      const bytesRead = NodeFS.readSync(
+        fd,
+        buf,
+        0,
+        Math.min(buf.length, fileSize - offset),
+        offset,
+      );
       if (bytesRead <= 0) break;
       offset += bytesRead;
-      const text = remainder + buf.subarray(0, bytesRead).toString("utf8");
-      const lines = text.split("\n");
+      const lines = (remainder + buf.subarray(0, bytesRead).toString("utf8")).split("\n");
       remainder = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line) continue;
-        const parsed = parseLineImages(line);
-        if (parsed.isCompactBoundary) {
-          cursor.count = 0;
-          cursor.bytes = 0;
-          cursor.timestampsMs = [];
-        } else if (parsed.count > 0) {
-          cursor.count += parsed.count;
-          cursor.bytes += parsed.bytes;
-          const ts = parsed.timestampMs ?? stat.mtimeMs;
-          for (let i = 0; i < parsed.count; i += 1) {
-            cursor.timestampsMs.push(ts);
-          }
-        }
-      }
+      for (const line of lines) applyLineImages(cursor, line, stat.mtimeMs);
     }
-    if (remainder.trim().length > 0) {
-      const parsed = parseLineImages(remainder);
-      if (parsed.isCompactBoundary) {
-        cursor.count = 0;
-        cursor.bytes = 0;
-        cursor.timestampsMs = [];
-      } else if (parsed.count > 0) {
-        cursor.count += parsed.count;
-        cursor.bytes += parsed.bytes;
-        const ts = parsed.timestampMs ?? stat.mtimeMs;
-        for (let i = 0; i < parsed.count; i += 1) {
-          cursor.timestampsMs.push(ts);
-        }
-      }
-    }
+    applyLineImages(cursor, remainder, stat.mtimeMs);
     cursor.byteOffset = fileSize;
-    return {
-      count: cursor.count,
-      bytes: cursor.bytes,
-      timestampsMs: [...cursor.timestampsMs],
-      sessionFileBytes: fileSize,
-    };
+    return snapshot();
   } catch {
     return null;
   } finally {
     if (fd !== undefined) {
       try {
         NodeFS.closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
+      } catch {}
     }
   }
 }
 
-function extractNativeThreadId(providerThreadId: string): string | null {
+function extractNativeThreadId(providerThreadId: string): string {
   const marker = ":native-thread:";
   const idx = providerThreadId.lastIndexOf(marker);
-  if (idx >= 0) {
-    const raw = providerThreadId.slice(idx + marker.length);
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
+  if (idx < 0) return providerThreadId;
+  const raw = providerThreadId.slice(idx + marker.length);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
   }
-  return providerThreadId;
 }
 
-/**
- * Counts active images since the latest completed compaction for any provider.
- * Uses incremental JSONL tail scanning for Claude Code (capturing tool_result screenshots too)
- * and falls back to projection attachments/image_view items for other providers.
- */
 export function inspectActiveThreadImages(input: {
   readonly providerThread: Pick<OrchestrationV2ProviderThread, "id" | "driver"> & {
     readonly nativeThreadRef?: OrchestrationV2ProviderThread["nativeThreadRef"];
@@ -258,16 +203,16 @@ export function inspectActiveThreadImages(input: {
   let compactedAtMs = 0;
   for (const item of input.turnItems) {
     if (item.type === "compaction" && item.status === "completed") {
-      const ts = item.completedAt?.epochMilliseconds ?? item.updatedAt.epochMilliseconds;
-      if (ts > compactedAtMs) compactedAtMs = ts;
+      compactedAtMs = Math.max(
+        compactedAtMs,
+        item.completedAt?.epochMilliseconds ?? item.updatedAt.epochMilliseconds,
+      );
     }
   }
 
-  const runProviderThreadById =
-    input.runs !== undefined
-      ? new Map(input.runs.map((run) => [run.id, run.providerThreadId] as const))
-      : null;
-
+  const runCoreById = input.runs
+    ? new Map(input.runs.map((run) => [run.id, run.providerThreadId] as const))
+    : null;
   let count = 0;
   let bytes = 0;
   const timestampsMs: number[] = [];
@@ -276,15 +221,9 @@ export function inspectActiveThreadImages(input: {
     if (message.role !== "user") continue;
     const ts = message.createdAt.epochMilliseconds;
     if (ts <= compactedAtMs) continue;
-    if (runProviderThreadById !== null && message.runId !== null) {
-      const msgProviderThreadId = runProviderThreadById.get(message.runId);
-      if (
-        msgProviderThreadId !== undefined &&
-        msgProviderThreadId !== null &&
-        msgProviderThreadId !== input.providerThread.id
-      ) {
-        continue;
-      }
+    if (runCoreById && message.runId !== null) {
+      const coreId = runCoreById.get(message.runId);
+      if (coreId != null && coreId !== input.providerThread.id) continue;
     }
     for (const attachment of message.attachments ?? []) {
       if (attachment.type === "image") {

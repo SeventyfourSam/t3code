@@ -7,7 +7,6 @@ import type {
   OrchestrationV2CheckpointFileTotals,
   OrchestrationV2DomainEvent,
   OrchestrationV2ContextHandoff,
-  OrchestrationV2IdleCompaction,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2StoredEvent,
   OrchestrationV2Subagent,
@@ -29,6 +28,10 @@ import {
 } from "@t3tools/shared/toolOutput";
 
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
+import {
+  projectCustomMessageEventForWire,
+  stripContextGuardianIdleCompaction,
+} from "./custom/orchestrationHooks.ts";
 
 // A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
 const MAX_WIRE_CHECKPOINT_FILES = 200;
@@ -462,14 +465,6 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
-function stripContextGuardianIdleCompaction<
-  T extends { readonly idleCompaction?: OrchestrationV2IdleCompaction | undefined },
->(value: T): T {
-  if (value.idleCompaction !== "contextGuardian") return value;
-  const { idleCompaction: _idleCompaction, ...rest } = value;
-  return rest as T;
-}
-
 function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "user_message":
@@ -694,20 +689,15 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
-  switch (event.type) {
-    case "turn-item.updated":
-      return { ...event, payload: projectTurnItemForWire(event.payload) };
-    case "message.updated": {
-      const payload = stripContextGuardianIdleCompaction(event.payload);
-      return payload === event.payload ? event : { ...event, payload };
-    }
-    case "context-handoff.updated":
-      return { ...event, payload: projectContextHandoffForWire(event.payload) };
-    case "checkpoint.captured":
-      return { ...event, payload: projectRewindCheckpoint(event.payload) };
-    default:
-      return event;
-  }
+  return event.type === "turn-item.updated"
+    ? { ...event, payload: projectTurnItemForWire(event.payload) }
+    : event.type === "message.updated"
+      ? projectCustomMessageEventForWire(event)
+      : event.type === "context-handoff.updated"
+        ? { ...event, payload: projectContextHandoffForWire(event.payload) }
+        : event.type === "checkpoint.captured"
+          ? { ...event, payload: projectRewindCheckpoint(event.payload) }
+          : event;
 }
 
 // Keyed on the stored event PubSub hands every subscriber, so all of them share one projection

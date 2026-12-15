@@ -66,6 +66,10 @@ import type {
   RunAttemptId,
 } from "@t3tools/contracts";
 import {
+  canLoadRollbackContext,
+  providerThreadNeedsExistingRow,
+} from "./custom/orchestrationHooks.ts";
+import {
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
   isProviderNativeSubagentThread,
@@ -3415,12 +3419,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "provider-thread.updated": {
-              const needsExisting =
-                event.payload.pendingRollover === undefined ||
-                event.payload.nativeHistoryPrunedAt === undefined ||
-                event.payload.freedNativeBytes === undefined ||
-                pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? []);
-              const existingRows = needsExisting
+              const existingRows = providerThreadNeedsExistingRow(
+                event.payload,
+                pendingBackgroundTasksNeedStamps,
+              )
                 ? yield* readProjectionRow(
                     writes,
                     sql<PayloadRow>`
@@ -3458,16 +3460,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json
               )
               VALUES (
-                ${mergedProviderThread.id},
-                ${mergedProviderThread.appThreadId},
-                ${mergedProviderThread.ownerNodeId},
-                ${mergedProviderThread.providerInstanceId},
-                ${mergedProviderThread.driver},
-                ${mergedProviderThread.providerInstanceId},
-                ${mergedProviderThread.providerSessionId},
-                ${mergedProviderThread.status},
-                ${mergedProviderThread.firstRunOrdinal},
-                ${mergedProviderThread.lastRunOrdinal},
+                ${event.payload.id},
+                ${event.payload.appThreadId},
+                ${event.payload.ownerNodeId},
+                ${event.payload.providerInstanceId},
+                ${event.payload.driver},
+                ${event.payload.providerInstanceId},
+                ${event.payload.providerSessionId},
+                ${event.payload.status},
+                ${event.payload.firstRunOrdinal},
+                ${event.payload.lastRunOrdinal},
                 ${stringField(payload, "updatedAt")},
                 ${payloadJson}
               )
@@ -3491,7 +3493,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   sql<PayloadRow>`
                 SELECT payload_json
                 FROM orchestration_v2_projection_threads
-                WHERE thread_id = ${mergedProviderThread.appThreadId}
+                WHERE thread_id = ${event.payload.appThreadId}
                 LIMIT 1
               `,
                 );
@@ -3500,18 +3502,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   const thread = yield* decodeThreadPayload(threadRow.payload_json);
                   const updatedThread = {
                     ...thread,
-                    activeProviderThreadId: mergedProviderThread.id,
-                    updatedAt:
-                      event.cleanup === true ? thread.updatedAt : mergedProviderThread.updatedAt,
+                    activeProviderThreadId: event.payload.id,
+                    updatedAt: event.cleanup === true ? thread.updatedAt : event.payload.updatedAt,
                   };
                   const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                   writes.push(sql`
                   UPDATE orchestration_v2_projection_threads
                   SET
-                    active_provider_thread_id = ${mergedProviderThread.id},
+                    active_provider_thread_id = ${event.payload.id},
                     updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
                     payload_json = ${updatedThreadPayloadJson}
-                  WHERE thread_id = ${mergedProviderThread.appThreadId}
+                  WHERE thread_id = ${event.payload.appThreadId}
                 `);
                 }
               }
@@ -8351,24 +8352,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               rootNodes: [],
               staleCheckpoints: [],
             };
-            const hasRollbackHandle =
-              providerThread !== undefined &&
-              (providerThread.providerSessionId !== null ||
-                providerThread.nativeThreadRef?.strength === "strong");
-            const matchesActiveOrUnprunedCore =
-              providerThread !== undefined &&
-              (providerThread.id === thread.activeProviderThreadId ||
-                (providerThread.nativeHistoryPrunedAt == null &&
-                  providerThread.status !== "closed" &&
-                  providerThread.providerInstanceId === thread.modelSelection.instanceId));
             if (
               providerThread === undefined ||
-              !hasRollbackHandle ||
+              !canLoadRollbackContext(thread, providerThread) ||
               checkpoint === undefined ||
               scope === undefined ||
               checkpoint.scopeId !== scope.id ||
               checkpoint.status === "stale" ||
-              !matchesActiveOrUnprunedCore ||
               providerThread.providerInstanceId !== thread.modelSelection.instanceId
             )
               return context;

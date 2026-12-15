@@ -19,7 +19,11 @@ import * as NativeHistoryDeletion from "./NativeHistoryDeletion.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import { planThreadRetention, prunableWorkItemTypes } from "./ThreadRetentionPlanner.ts";
+import {
+  planThreadRetention,
+  prunableWorkItemTypes,
+  resolveActiveProviderSupportsRollback,
+} from "./ThreadRetentionPlanner.ts";
 
 const PRUNE_BATCH_SIZE = 50;
 const INCREMENTAL_VACUUM_PAGES = 64;
@@ -58,9 +62,7 @@ export interface ThreadRetentionPrunedItemsEvent {
 }
 
 export interface ThreadRetentionServiceShape {
-  /** Emits pruned turn-item IDs so downstream stores (e.g. translations) can drop orphan entries. */
   readonly streamPrunedItems: Stream.Stream<ThreadRetentionPrunedItemsEvent>;
-  /** Deletes archived work items and orphan completed leaf nodes for specified runs in batches. */
   readonly pruneArchivedWorkItems: (input: {
     readonly threadId: ThreadId;
     readonly runIds: ReadonlyArray<RunId>;
@@ -69,11 +71,6 @@ export interface ThreadRetentionServiceShape {
     { readonly deletedItemCount: number; readonly deletedNodeCount: number },
     ThreadRetentionError
   >;
-  /**
-   * Enforces hot rollback retention for a thread:
-   * - Deletes retired native provider sessions strictly outside the hot zone.
-   * - Strips archived non-conversation work items outside the hot zone while keeping full Q&A.
-   */
   readonly reconcileThreadRetention: (
     threadId: ThreadId,
     options?: { readonly readPolicy?: (stateDir: string | undefined) => ContextPolicyConfig },
@@ -128,9 +125,7 @@ export const layer: Layer.Layer<
       "ThreadRetentionService.pruneArchivedWorkItems",
     )(
       function* (input) {
-        if (input.runIds.length === 0) {
-          return { deletedItemCount: 0, deletedNodeCount: 0 };
-        }
+        if (input.runIds.length === 0) return { deletedItemCount: 0, deletedNodeCount: 0 };
         const types = prunableWorkItemTypes(input.keepPlanItems);
         const deletedItemIds: string[] = [];
 
@@ -138,72 +133,39 @@ export const layer: Layer.Layer<
           sql.withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql<{ readonly turn_item_id: string }>`
-                SELECT turn_item_id
-                FROM orchestration_v2_projection_turn_items
+                SELECT turn_item_id FROM orchestration_v2_projection_turn_items
                 WHERE thread_id = ${input.threadId}
-                  AND ${sql.in("run_id", input.runIds)}
-                  AND ${sql.in("type", types)}
+                  AND ${sql.in("run_id", input.runIds)} AND ${sql.in("type", types)}
                 LIMIT ${PRUNE_BATCH_SIZE}
               `;
               if (rows.length === 0) return 0;
               const itemIds = rows.map((row) => row.turn_item_id);
-              yield* sql`
-                DELETE FROM orchestration_v2_turn_item_positions
-                WHERE thread_id = ${input.threadId}
-                  AND ${sql.in("turn_item_id", itemIds)}
-              `;
-              yield* sql`
-                DELETE FROM orchestration_v2_projection_turn_items
-                WHERE thread_id = ${input.threadId}
-                  AND ${sql.in("turn_item_id", itemIds)}
-              `;
+              yield* sql`DELETE FROM orchestration_v2_turn_item_positions WHERE thread_id = ${input.threadId} AND ${sql.in("turn_item_id", itemIds)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = ${input.threadId} AND ${sql.in("turn_item_id", itemIds)}`;
               deletedItemIds.push(...itemIds);
               return itemIds.length;
             }),
           ),
         );
 
-        // Remove completed non-root leaf nodes no longer referenced by kept conversation items.
         const deletedNodeCount = yield* runPruneBatches(() =>
           sql.withTransaction(
             Effect.gen(function* () {
               const rows = yield* sql<{ readonly node_id: string }>`
-                SELECT node.node_id
-                FROM orchestration_v2_projection_nodes AS node
+                SELECT node.node_id FROM orchestration_v2_projection_nodes AS node
                 WHERE node.thread_id = ${input.threadId}
                   AND ${sql.in("node.run_id", input.runIds)}
-                  AND node.node_id <> node.root_node_id
-                  AND node.status = 'completed'
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-                    WHERE item.thread_id = node.thread_id AND item.node_id = node.node_id
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_messages AS msg
-                    WHERE msg.thread_id = node.thread_id AND msg.node_id = node.node_id
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_checkpoints AS ckpt
-                    WHERE ckpt.thread_id = node.thread_id AND ckpt.node_id = node.node_id
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_subagents AS sub
-                    WHERE sub.thread_id = node.thread_id
-                      AND (sub.subagent_id = node.node_id OR sub.parent_node_id = node.node_id)
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runtime_requests AS req
-                    WHERE req.thread_id = node.thread_id AND req.node_id = node.node_id
-                  )
+                  AND node.node_id <> node.root_node_id AND node.status = 'completed'
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items AS i WHERE i.thread_id = node.thread_id AND i.node_id = node.node_id)
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages AS m WHERE m.thread_id = node.thread_id AND m.node_id = node.node_id)
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoints AS c WHERE c.thread_id = node.thread_id AND c.node_id = node.node_id)
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents AS s WHERE s.thread_id = node.thread_id AND (s.subagent_id = node.node_id OR s.parent_node_id = node.node_id))
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests AS r WHERE r.thread_id = node.thread_id AND r.node_id = node.node_id)
                 LIMIT ${PRUNE_BATCH_SIZE}
               `;
               if (rows.length === 0) return 0;
               const nodeIds = rows.map((row) => row.node_id);
-              yield* sql`
-                DELETE FROM orchestration_v2_projection_nodes
-                WHERE thread_id = ${input.threadId}
-                  AND ${sql.in("node_id", nodeIds)}
-              `;
+              yield* sql`DELETE FROM orchestration_v2_projection_nodes WHERE thread_id = ${input.threadId} AND ${sql.in("node_id", nodeIds)}`;
               return nodeIds.length;
             }),
           ),
@@ -215,12 +177,9 @@ export const layer: Layer.Layer<
             itemIds: deletedItemIds,
           });
         }
-
         if (deletedItemCount > 0 || deletedNodeCount > 0) {
-          // Reclaim freed pages incrementally when auto_vacuum=INCREMENTAL is active.
           yield* sql`PRAGMA incremental_vacuum(${INCREMENTAL_VACUUM_PAGES})`.pipe(Effect.ignore);
         }
-
         return { deletedItemCount, deletedNodeCount };
       },
       (effect, input) => mapRetentionError("prune archived work items", input.threadId)(effect),
@@ -229,8 +188,7 @@ export const layer: Layer.Layer<
     const reconcileThreadRetention: ThreadRetentionServiceShape["reconcileThreadRetention"] =
       Effect.fn("ThreadRetentionService.reconcileThreadRetention")(
         function* (threadId, options) {
-          const readPolicy = options?.readPolicy ?? readContextPolicySync;
-          const policy = readPolicy(config.stateDir).rollover;
+          const policy = (options?.readPolicy ?? readContextPolicySync)(config.stateDir).rollover;
           if (!policy.enabled) return EMPTY_RECONCILE_RESULT;
 
           const records = yield* projections.getThreadRecords(
@@ -248,29 +206,19 @@ export const layer: Layer.Layer<
           const activeCore = records.providerThreads.find(
             (pt) => pt.id === records.thread.activeProviderThreadId,
           );
-          let activeProviderSupportsRollback = false;
-          if (activeCore && activeCore.driver !== "antigravity") {
-            const caps = yield* adapters.get(activeCore.providerInstanceId).pipe(
-              Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.orElseSucceed(() => null),
-            );
-            activeProviderSupportsRollback =
-              caps !== null &&
-              caps.checkpointing.providerCanRollbackConversation &&
-              caps.threads.canRollbackThread;
-          }
+          const activeProviderSupportsRollback = yield* resolveActiveProviderSupportsRollback(
+            adapters,
+            activeCore,
+          );
 
-          // Protect all runs when a child fork still has a pending context transfer from this thread.
           const pendingTransfers = yield* sql<{ readonly cnt: number }>`
-          SELECT COUNT(*) AS cnt
-          FROM orchestration_v2_projection_context_transfers
-          WHERE source_thread_id = ${threadId}
-            AND status = 'pending'
-        `.pipe(Effect.orElseSucceed(() => [{ cnt: 0 }]));
-          const hasPendingForkTransfer = (pendingTransfers[0]?.cnt ?? 0) > 0;
-          const protectedForkRunIds = hasPendingForkTransfer
-            ? new Set(records.runs.map((run) => run.id))
-            : new Set<RunId>();
+            SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_context_transfers
+            WHERE source_thread_id = ${threadId} AND status = 'pending'
+          `.pipe(Effect.orElseSucceed(() => [{ cnt: 0 }]));
+          const protectedForkRunIds =
+            (pendingTransfers[0]?.cnt ?? 0) > 0
+              ? new Set(records.runs.map((run) => run.id))
+              : new Set<RunId>();
 
           const plan = planThreadRetention({
             activeProviderThreadId: records.thread.activeProviderThreadId,
@@ -289,7 +237,7 @@ export const layer: Layer.Layer<
           for (const retired of plan.retiredCoresToDeleteNative) {
             const nativeId = retired.nativeThreadRef?.nativeId;
             if (!nativeId) continue;
-            const measuredBeforeDelete =
+            const measured =
               Option.isSome(maybeFileSystem) && Option.isSome(maybePath)
                 ? yield* measureNativeCoreStorage({
                     driver: retired.driver,
@@ -324,37 +272,31 @@ export const layer: Layer.Layer<
             if (deleted) {
               prunedNativeCoreCount += 1;
               prunedCoreIds.add(retired.id);
-              const now = yield* DateTime.now;
               yield* orchestrator
                 .updateProviderThreadRolloverState({
                   threadId,
                   providerThreadId: retired.id,
                   pendingRollover: false,
-                  nativeHistoryPrunedAt: now,
-                  ...(measuredBeforeDelete.bytes !== null
-                    ? { freedNativeBytes: measuredBeforeDelete.bytes }
-                    : {}),
+                  nativeHistoryPrunedAt: yield* DateTime.now,
+                  ...(measured.bytes !== null ? { freedNativeBytes: measured.bytes } : {}),
                 })
                 .pipe(Effect.ignore);
             }
           }
 
-          // Best-effort cleanup of hidden git checkpoint refs belonging to freshly pruned cores.
           if (prunedCoreIds.size > 0) {
             const prunedRunIds = new Set(
-              records.runs
-                .filter(
-                  (run) => run.providerThreadId !== null && prunedCoreIds.has(run.providerThreadId),
-                )
-                .map((run) => run.id),
+              records.runs.flatMap((run) =>
+                run.providerThreadId && prunedCoreIds.has(run.providerThreadId) ? [run.id] : [],
+              ),
             );
             for (const scope of records.checkpointScopes) {
               const stale = records.checkpoints.filter(
-                (ckpt) =>
-                  ckpt.scopeId === scope.id &&
-                  ckpt.status === "ready" &&
-                  ckpt.runId !== null &&
-                  prunedRunIds.has(ckpt.runId),
+                (c) =>
+                  c.scopeId === scope.id &&
+                  c.status === "ready" &&
+                  c.runId !== null &&
+                  prunedRunIds.has(c.runId),
               );
               if (stale.length > 0) {
                 yield* checkpoints

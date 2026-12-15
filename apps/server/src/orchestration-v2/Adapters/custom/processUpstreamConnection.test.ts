@@ -5,7 +5,7 @@ import {
   isUpstreamRemote,
   parseLsofEstablishedRemotes,
   parseNetstatEstablishedRemotes,
-} from "./processUpstreamConnection.ts";
+} from "../processUpstreamConnection.ts";
 
 describe("processUpstreamConnection", () => {
   it("parses established Windows netstat remotes for the target PID only", () => {

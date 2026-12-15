@@ -21,28 +21,24 @@ export const planNativeThreadDeletion = Effect.fn("ThreadDeletionCustom.planNati
     readonly effects: Array<PendingOrchestrationEffectV2>;
   }) {
     const { command, projection, now, idAllocator, events, effects } = input;
-    const nativeSessions = new Set<string>();
-    const deletions: Array<{
-      effectId: string;
-      nativeId: string;
-      providerInstanceId: typeof projection.thread.providerInstanceId;
-    }> = [];
     const owned = new Map(
       (projection.providerThreads ?? [])
         .filter((p) => p.appThreadId === command.threadId)
         .map((p) => [p.id, p]),
     );
-    const targets = [...owned.values()].map((p) => ({
-      provider: p,
-      nativeId: p.nativeThreadRef?.nativeId,
-      verified: p.nativeThreadRef?.strength === "strong" && p.nativeThreadRef.driver === p.driver,
-      suffix: String(p.id),
+    const targets = [...owned.values()].map((provider) => ({
+      provider,
+      nativeId: provider.nativeThreadRef?.nativeId,
+      verified:
+        provider.nativeThreadRef?.strength === "strong" &&
+        provider.nativeThreadRef.driver === provider.driver,
+      suffix: String(provider.id),
     }));
     const nativeTurnBindings = new Set(
-      projection.providerTurns?.flatMap((turn) =>
-        turn.nativeThreadRef?.strength === "strong" && turn.runAttemptId
+      projection.providerTurns?.flatMap((t) =>
+        t.nativeThreadRef?.strength === "strong" && t.runAttemptId
           ? [
-              `${turn.providerThreadId}\0${turn.runAttemptId}\0${turn.nativeThreadRef.driver}\0${turn.nativeThreadRef.nativeId}`,
+              `${t.providerThreadId}\0${t.runAttemptId}\0${t.nativeThreadRef.driver}\0${t.nativeThreadRef.nativeId}`,
             ]
           : [],
       ),
@@ -55,24 +51,30 @@ export const planNativeThreadDeletion = Effect.fn("ThreadDeletionCustom.planNati
         provider.providerInstanceId === attempt.providerInstanceId &&
         provider.nativeThreadRef?.nativeId !== attempt.nativeThreadId
       ) {
-        const verified = nativeTurnBindings.has(
-          `${provider.id}\0${attempt.id}\0${provider.driver}\0${attempt.nativeThreadId}`,
-        );
         targets.push({
           provider,
           nativeId: attempt.nativeThreadId,
-          verified,
+          verified: nativeTurnBindings.has(
+            `${provider.id}\0${attempt.id}\0${provider.driver}\0${attempt.nativeThreadId}`,
+          ),
           suffix: `attempt:${attempt.id}`,
         });
       }
     }
+
+    const seen = new Set<string>();
+    const deletions: Array<{
+      effectId: string;
+      nativeId: string;
+      providerInstanceId: typeof projection.thread.providerInstanceId;
+    }> = [];
     for (const { provider, nativeId, verified, suffix } of targets.sort(
       (a, b) => Number(b.verified) - Number(a.verified),
     )) {
       if (!nativeId) continue;
       const key = `${provider.providerInstanceId}\0${nativeId}`;
-      if (nativeSessions.has(key) || input.confirmed?.has(key)) continue;
-      nativeSessions.add(key);
+      if (seen.has(key) || input.confirmed?.has(key)) continue;
+      seen.add(key);
       const effectId = `effect:${command.commandId}:provider-history.delete:${suffix}`;
       deletions.push({ effectId, nativeId, providerInstanceId: provider.providerInstanceId });
       effects.push({
@@ -84,25 +86,26 @@ export const planNativeThreadDeletion = Effect.fn("ThreadDeletionCustom.planNati
           driver: provider.driver,
           providerInstanceId: provider.providerInstanceId,
           nativeId,
-          ...(provider.nativeMetadata?.observedHistory?.nativeId === nativeId
-            ? { historyProfile: provider.nativeMetadata.observedHistory.profile }
-            : {}),
-          ...(provider.driver === "cursor" && provider.nativeMetadata?.cursorStoreCwd
-            ? { storeCwd: provider.nativeMetadata.cursorStoreCwd }
-            : {}),
-          ...(!verified ? { unverified: true as const } : {}),
+          ...(provider.nativeMetadata?.observedHistory?.nativeId === nativeId && {
+            historyProfile: provider.nativeMetadata.observedHistory.profile,
+          }),
+          ...(provider.driver === "cursor" &&
+            provider.nativeMetadata?.cursorStoreCwd && {
+              storeCwd: provider.nativeMetadata.cursorStoreCwd,
+            }),
+          ...(!verified && { unverified: true as const }),
         },
       });
     }
     if (!deletions.length) return null;
-    const pendingId = yield* idAllocator.allocate.event({
-      threadId: command.threadId,
-      commandId: command.commandId,
-    });
+
     return {
       events: [
         {
-          id: pendingId,
+          id: yield* idAllocator.allocate.event({
+            threadId: command.threadId,
+            commandId: command.commandId,
+          }),
           type: "thread.metadata-updated" as const,
           threadId: command.threadId,
           providerInstanceId: projection.thread.providerInstanceId,

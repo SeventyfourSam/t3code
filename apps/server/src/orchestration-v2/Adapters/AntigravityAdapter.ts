@@ -14,7 +14,6 @@ import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
-import * as Schema from "effect/Schema";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -45,7 +44,7 @@ import {
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
-import { readAntigravityLatestStepTokenUsage } from "../../provider/custom/antigravityStepUsage.ts";
+import { makeAntigravityCustomFlavor } from "./custom/antigravityCustom.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
@@ -73,7 +72,6 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
-const isSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 
 const AntigravityProviderCapabilities = {
   ...AcpProviderCapabilities,
@@ -400,34 +398,11 @@ export function makeAntigravityAcpAdapterFlavor(
     ...(profileDirectory === undefined
       ? {}
       : {
-          historyFilesFor: (nativeId: string) => {
-            if (!isSessionId(nativeId)) return;
-            const root = options.path.join(profileDirectory, "antigravity-acp");
-            const base = options.path.join(root, "conversations", nativeId);
-            return {
-              transcript: base + ".db",
-              companions: [
-                base + ".meta",
-                base + ".db-wal",
-                base + ".db-shm",
-                base + ".db-journal",
-                options.path.join(root, "brain", nativeId),
-                options.path.join(root, "annotations", nativeId + ".pbtxt"),
-              ],
-            };
-          },
+          ...makeAntigravityCustomFlavor(profileDirectory, options.path),
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
-          readLiveTokenUsage: ({ sessionId, contextUsage, minTimestampMs, updatedAt }) =>
-            readAntigravityLatestStepTokenUsage({
-              profileDirectory,
-              sessionId,
-              contextUsage,
-              minTimestampMs,
-              updatedAt,
-            }),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,

@@ -15,6 +15,20 @@ export interface CompactionEvaluationResult {
   readonly model: string;
 }
 
+const VALID_DECISIONS = new Set([
+  "auto_compact",
+  "suggest_compact",
+  "suggest_new_thread",
+  "wait",
+] as const);
+const WORK_TOOL_TYPES = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "subagent",
+]);
+
 const SYSTEM_PROMPT = `你是一个严苛的编码 Agent 上下文管家。你的任务是根据给定会话的量化指标和对话轨迹（无代码 diff 和图片二进制），判断当前是否适合压缩上下文（/compact）或新开线程。
 
 判断原则：
@@ -34,8 +48,7 @@ function clip(text: string, maxChars: number): string {
   const cleaned = text.replace(/\s+/gu, " ").trim();
   if (cleaned.length <= maxChars) return cleaned;
   const head = Math.floor(maxChars * 0.6);
-  const tail = maxChars - head - 5;
-  return `${cleaned.slice(0, head)} ... ${cleaned.slice(-tail)}`;
+  return `${cleaned.slice(0, head)} ... ${cleaned.slice(-(maxChars - head - 5))}`;
 }
 
 function summarizeImageBuckets(
@@ -50,14 +63,25 @@ function summarizeImageBuckets(
   let newestMin = Number.POSITIVE_INFINITY;
   for (const ts of images.timestampsMs) {
     const ageMin = Math.max(0, Math.round((nowMs - ts) / 60_000));
-    if (ageMin > oldestMin) oldestMin = ageMin;
-    if (ageMin < newestMin) newestMin = ageMin;
+    oldestMin = Math.max(oldestMin, ageMin);
+    newestMin = Math.min(newestMin, ageMin);
     if (ts >= recentCutoffMs) recentCount += 1;
     else olderCount += 1;
   }
   const mb = (images.bytes / (1024 * 1024)).toFixed(2);
   const newestLabel = Number.isFinite(newestMin) ? `${newestMin}m前` : "未知";
   return `共 ${images.count} 张 (~${mb} MB/轮)；较早轮次 ${olderCount} 张、近 3 轮 ${recentCount} 张（最早 ${oldestMin}m前，最新 ${newestLabel}）`;
+}
+
+function groupByRunId<T extends { readonly runId: string | null }>(items: ReadonlyArray<T>) {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    if (!item.runId) continue;
+    const list = map.get(item.runId) ?? [];
+    list.push(item);
+    map.set(item.runId, list);
+  }
+  return map;
 }
 
 export function buildCompactionDigest(input: {
@@ -70,15 +94,15 @@ export function buildCompactionDigest(input: {
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly nowMs: number;
 }): string {
-  // Find latest completed compaction timestamp so we only digest the current epoch.
   let epochStartMs = 0;
   for (const item of input.turnItems) {
     if (item.type === "compaction" && item.status === "completed") {
-      const ts = item.completedAt?.epochMilliseconds ?? item.updatedAt.epochMilliseconds;
-      if (ts > epochStartMs) epochStartMs = ts;
+      epochStartMs = Math.max(
+        epochStartMs,
+        item.completedAt?.epochMilliseconds ?? item.updatedAt.epochMilliseconds,
+      );
     }
   }
-
   const epochRuns = input.runs
     .filter(
       (run) =>
@@ -86,23 +110,8 @@ export function buildCompactionDigest(input: {
         (run.completedAt?.epochMilliseconds ?? run.requestedAt.epochMilliseconds) > epochStartMs,
     )
     .toSorted((a, b) => a.ordinal - b.ordinal);
-
-  const messagesByRun = new Map<string, OrchestrationV2ConversationMessage[]>();
-  for (const msg of input.messages) {
-    if (!msg.runId) continue;
-    const list = messagesByRun.get(msg.runId) ?? [];
-    list.push(msg);
-    messagesByRun.set(msg.runId, list);
-  }
-
-  const itemsByRun = new Map<string, OrchestrationV2TurnItem[]>();
-  for (const item of input.turnItems) {
-    if (!item.runId) continue;
-    const list = itemsByRun.get(item.runId) ?? [];
-    list.push(item);
-    itemsByRun.set(item.runId, list);
-  }
-
+  const messagesByRun = groupByRunId(input.messages);
+  const itemsByRun = groupByRunId(input.turnItems);
   const recentStartIdx = Math.max(0, epochRuns.length - 6);
   const recent3CutoffMs =
     epochRuns.length >= 3
@@ -122,26 +131,27 @@ export function buildCompactionDigest(input: {
     "=== 本周期对话轨迹 ===",
   ];
 
-  // Keep up to 16 earlier turns summarized + last 6 turns high-fidelity.
-  const earlierRuns = epochRuns.slice(Math.max(0, recentStartIdx - 16), recentStartIdx);
-  for (const run of earlierRuns) {
+  const runSummary = (run: OrchestrationV2Run) => {
     const msgs = messagesByRun.get(run.id) ?? [];
-    const userMsg = msgs.find((m) => m.role === "user")?.text ?? "";
-    const assistantMsg =
-      msgs.findLast((m) => m.role === "assistant" && !m.notification)?.text ?? "";
-    const tools = (itemsByRun.get(run.id) ?? []).filter((item) =>
-      ["command_execution", "file_change", "file_search", "web_search", "subagent"].includes(
-        item.type,
+    return {
+      userMsg: msgs.find((m) => m.role === "user")?.text ?? "",
+      assistantMsg: msgs.findLast((m) => m.role === "assistant" && !m.notification)?.text ?? "",
+      items: itemsByRun.get(run.id) ?? [],
+      ageMin: Math.max(
+        0,
+        Math.round(
+          (input.nowMs -
+            (run.completedAt?.epochMilliseconds ?? run.requestedAt.epochMilliseconds)) /
+            60_000,
+        ),
       ),
-    );
+    };
+  };
+
+  for (const run of epochRuns.slice(Math.max(0, recentStartIdx - 16), recentStartIdx)) {
+    const { userMsg, assistantMsg, items, ageMin } = runSummary(run);
+    const tools = items.filter((item) => WORK_TOOL_TYPES.has(item.type));
     const failedTools = tools.filter((t) => t.status === "failed").length;
-    const ageMin = Math.max(
-      0,
-      Math.round(
-        (input.nowMs - (run.completedAt?.epochMilliseconds ?? run.requestedAt.epochMilliseconds)) /
-          60_000,
-      ),
-    );
     lines.push(
       `[Turn #${run.ordinal}, ${ageMin}m前] User: ${clip(userMsg, 140)} | Tools: ${tools.length}(fail:${failedTools}) | Assistant: ${clip(assistantMsg, 180)}`,
     );
@@ -151,28 +161,16 @@ export function buildCompactionDigest(input: {
   for (let i = 0; i < recentRuns.length; i += 1) {
     const run = recentRuns[i]!;
     const isLast = i === recentRuns.length - 1;
-    const msgs = messagesByRun.get(run.id) ?? [];
-    const userMsg = msgs.find((m) => m.role === "user")?.text ?? "";
-    const assistantMsg =
-      msgs.findLast((m) => m.role === "assistant" && !m.notification)?.text ?? "";
-    const items = itemsByRun.get(run.id) ?? [];
+    const { userMsg, assistantMsg, items, ageMin } = runSummary(run);
     const cmdItems = items.filter((item) => item.type === "command_execution");
     const cmdFailed = cmdItems.filter((item) => item.status === "failed").length;
     const fileChanges = items.filter((item) => item.type === "file_change").length;
-    const ageMin = Math.max(
-      0,
-      Math.round(
-        (input.nowMs - (run.completedAt?.epochMilliseconds ?? run.requestedAt.epochMilliseconds)) /
-          60_000,
-      ),
-    );
     lines.push(
       `[Recent Turn #${run.ordinal}${isLast ? " (LATEST)" : ""}, ${ageMin}m前, status=${run.status}, cmds=${cmdItems.length}(fail:${cmdFailed}), edits=${fileChanges}]`,
+      `User: ${clip(userMsg, isLast ? 1000 : 600)}`,
+      `Assistant: ${clip(assistantMsg, isLast ? 1800 : 800)}`,
     );
-    lines.push(`User: ${clip(userMsg, isLast ? 1000 : 600)}`);
-    lines.push(`Assistant: ${clip(assistantMsg, isLast ? 1800 : 800)}`);
   }
-
   return lines.join("\n");
 }
 
@@ -190,28 +188,19 @@ export async function evaluateCompactionContext(input: {
   });
   const parsed = extractJsonObject(text);
   if (!parsed) return null;
-
-  const decisionRaw = parsed.decision;
-  const decision =
-    decisionRaw === "auto_compact" ||
-    decisionRaw === "suggest_compact" ||
-    decisionRaw === "suggest_new_thread" ||
-    decisionRaw === "wait"
-      ? decisionRaw
-      : "wait";
+  const decision = VALID_DECISIONS.has(parsed.decision as CompactionEvaluationResult["decision"])
+    ? (parsed.decision as CompactionEvaluationResult["decision"])
+    : "wait";
   const confidenceRaw = Number(parsed.confidence);
-  const confidence = Number.isFinite(confidenceRaw) ? Math.max(0, Math.min(1, confidenceRaw)) : 0;
-  const reason =
-    typeof parsed.reason === "string" && parsed.reason.trim().length > 0
-      ? parsed.reason.trim().slice(0, 200)
-      : "上下文已接近阈值";
-
   return {
     stageCompleted: Boolean(parsed.stageCompleted),
     imagesObsolete: Boolean(parsed.imagesObsolete),
     decision,
-    confidence,
-    reason,
+    confidence: Number.isFinite(confidenceRaw) ? Math.max(0, Math.min(1, confidenceRaw)) : 0,
+    reason:
+      typeof parsed.reason === "string" && parsed.reason.trim()
+        ? parsed.reason.trim().slice(0, 200)
+        : "上下文已接近阈值",
     model,
   };
 }

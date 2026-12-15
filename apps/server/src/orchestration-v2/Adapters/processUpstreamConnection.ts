@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- OS socket inspection uses execFile with windowsHide and a short timeout.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- OS socket inspection uses execFile with windowsHide and a short timeout.
 import * as NodeChildProcess from "node:child_process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -25,39 +25,26 @@ const PROXY_ENV_KEYS = [
   "all_proxy",
 ] as const;
 
-function normalizeHost(raw: string): string {
-  const trimmed = raw.trim().toLowerCase();
-  return trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-}
+const normalizeHost = (raw: string): string => {
+  const t = raw.trim().toLowerCase();
+  return t.startsWith("[") && t.endsWith("]") ? t.slice(1, -1) : t;
+};
 
-function isLoopbackHost(host: string): boolean {
-  return (
-    host === "localhost" ||
-    host === "::1" ||
-    host.startsWith("127.") ||
-    host.startsWith("::ffff:127.")
-  );
-}
+const isLoopbackHost = (host: string): boolean =>
+  host === "localhost" ||
+  host === "::1" ||
+  host.startsWith("127.") ||
+  host.startsWith("::ffff:127.");
 
 function parseHostPort(endpoint: string): TcpRemoteEndpoint | null {
-  const trimmed = endpoint.trim();
-  if (!trimmed) return null;
-  let host: string;
-  let portText: string;
-  if (trimmed.startsWith("[")) {
-    const closeBracket = trimmed.indexOf("]:");
-    if (closeBracket === -1) return null;
-    host = trimmed.slice(1, closeBracket);
-    portText = trimmed.slice(closeBracket + 2);
-  } else {
-    const lastColon = trimmed.lastIndexOf(":");
-    if (lastColon === -1) return null;
-    host = trimmed.slice(0, lastColon);
-    portText = trimmed.slice(lastColon + 1);
-  }
-  const port = Number(portText);
-  if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
-  return { host: normalizeHost(host), port };
+  const t = endpoint.trim();
+  const sep = t.startsWith("[") ? t.indexOf("]:") : t.lastIndexOf(":");
+  if (sep <= 0) return null;
+  const host = t.startsWith("[") ? t.slice(1, sep) : t.slice(0, sep);
+  const port = Number(t.slice(sep + (t.startsWith("[") ? 2 : 1)));
+  return host && Number.isInteger(port) && port > 0 && port <= 65535
+    ? { host: normalizeHost(host), port }
+    : null;
 }
 
 export function extractProxyPorts(
@@ -69,15 +56,16 @@ export function extractProxyPorts(
     if (!raw) continue;
     try {
       const url = new URL(raw.includes("://") ? raw : `http://${raw}`);
-      const host = normalizeHost(url.hostname);
-      if (!isLoopbackHost(host)) continue;
       const port = Number(url.port);
-      if (Number.isInteger(port) && port > 0 && port <= 65535) {
+      if (
+        isLoopbackHost(normalizeHost(url.hostname)) &&
+        Number.isInteger(port) &&
+        port > 0 &&
+        port <= 65535
+      ) {
         ports.add(port);
       }
-    } catch {
-      // Ignore malformed proxy values.
-    }
+    } catch {}
   }
   return ports;
 }
@@ -89,8 +77,9 @@ export function isUpstreamRemote(
   const host = normalizeHost(remote.host);
   if (!host || host === "0.0.0.0" || host === "::" || host === "*") return false;
   if (!isLoopbackHost(host)) return true;
-  if (filter?.ignoredLoopbackPorts?.has(remote.port)) return false;
-  return filter?.proxyPorts?.has(remote.port) === true;
+  return (
+    !filter?.ignoredLoopbackPorts?.has(remote.port) && filter?.proxyPorts?.has(remote.port) === true
+  );
 }
 
 export function parseNetstatEstablishedRemotes(
@@ -101,12 +90,15 @@ export function parseNetstatEstablishedRemotes(
   const remotes: TcpRemoteEndpoint[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const parts = line.trim().split(/\s+/);
-    if (parts.length < 5) continue;
-    if (parts[0]?.toUpperCase() !== "TCP") continue;
-    if (parts[3]?.toUpperCase() !== "ESTABLISHED") continue;
-    if (parts[4] !== targetPid) continue;
-    const remote = parseHostPort(parts[2] ?? "");
-    if (remote) remotes.push(remote);
+    if (
+      parts.length >= 5 &&
+      parts[0]?.toUpperCase() === "TCP" &&
+      parts[3]?.toUpperCase() === "ESTABLISHED" &&
+      parts[4] === targetPid
+    ) {
+      const remote = parseHostPort(parts[2] ?? "");
+      if (remote) remotes.push(remote);
+    }
   }
   return remotes;
 }
@@ -115,71 +107,42 @@ export function parseLsofEstablishedRemotes(stdout: string): ReadonlyArray<TcpRe
   const remotes: TcpRemoteEndpoint[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const match = /->([^\s]+)\s+\(ESTABLISHED\)/.exec(line);
-    if (!match?.[1]) continue;
-    const remote = parseHostPort(match[1]);
+    const remote = match?.[1] ? parseHostPort(match[1]) : null;
     if (remote) remotes.push(remote);
   }
   return remotes;
 }
 
-function execText(command: string, args: ReadonlyArray<string>): Effect.Effect<string | null> {
-  return Effect.callback<string | null>((resume) => {
+const execText = (command: string, args: ReadonlyArray<string>): Effect.Effect<string | null> =>
+  Effect.callback<string | null>((resume) => {
     const child = NodeChildProcess.execFile(
       command,
       [...args],
-      {
-        timeout: PROBE_TIMEOUT_MS,
-        maxBuffer: PROBE_MAX_BUFFER_BYTES,
-        windowsHide: true,
-      },
-      (error, stdout) => {
-        if (error) {
-          resume(Effect.succeed(null));
-          return;
-        }
-        resume(Effect.succeed(stdout));
-      },
+      { timeout: PROBE_TIMEOUT_MS, maxBuffer: PROBE_MAX_BUFFER_BYTES, windowsHide: true },
+      (error, stdout) => resume(Effect.succeed(error ? null : stdout)),
     );
     return Effect.sync(() => {
       try {
         child.kill();
-      } catch {
-        // Ignore already-exited probe process.
-      }
+      } catch {}
     });
   });
-}
 
 export function hasEstablishedUpstreamTcpConnection(
-  input: {
-    readonly pid: number;
-    readonly platform?: NodeJS.Platform;
-  } & UpstreamConnectionFilter,
+  input: { readonly pid: number; readonly platform?: NodeJS.Platform } & UpstreamConnectionFilter,
 ): Effect.Effect<boolean> {
-  if (!Number.isInteger(input.pid) || input.pid <= 0) {
-    return Effect.succeed(false);
-  }
+  if (!Number.isInteger(input.pid) || input.pid <= 0) return Effect.succeed(false);
   return Effect.gen(function* () {
     const platform = input.platform ?? (yield* HostProcess.Platform);
-    if (platform === "win32") {
-      const stdout = yield* execText("netstat", ["-ano", "-p", "TCP"]);
-      return (
-        stdout !== null &&
-        parseNetstatEstablishedRemotes(stdout, input.pid).some((remote) =>
-          isUpstreamRemote(remote, input),
-        )
-      );
-    }
-    const stdout = yield* execText("lsof", [
-      "-Pan",
-      "-p",
-      String(input.pid),
-      "-iTCP",
-      "-sTCP:ESTABLISHED",
-    ]);
-    return (
-      stdout !== null &&
-      parseLsofEstablishedRemotes(stdout).some((remote) => isUpstreamRemote(remote, input))
-    );
+    const stdout =
+      platform === "win32"
+        ? yield* execText("netstat", ["-ano", "-p", "TCP"])
+        : yield* execText("lsof", ["-Pan", "-p", String(input.pid), "-iTCP", "-sTCP:ESTABLISHED"]);
+    if (stdout === null) return false;
+    const remotes =
+      platform === "win32"
+        ? parseNetstatEstablishedRemotes(stdout, input.pid)
+        : parseLsofEstablishedRemotes(stdout);
+    return remotes.some((remote) => isUpstreamRemote(remote, input));
   });
 }

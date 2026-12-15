@@ -13,8 +13,9 @@ import {
   revertCodexThreadFromKnownTurns,
 } from "../../provider/CodexThreadRevert.ts";
 import {
-  deleteCodexNativeHistory,
-  listCodexNativeDescendants,
+  assertCodexHistoryProfile,
+  makeCodexNativeHistoryMethods,
+  makeCodexUpstreamConnectionCheck,
   readCodexNativeThreadSnapshot,
 } from "./custom/codexNativeHistory.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
@@ -194,10 +195,6 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import {
-  extractProxyPorts,
-  hasEstablishedUpstreamTcpConnection,
-} from "./processUpstreamConnection.ts";
 import {
   isProviderNativeImageAttachment,
   providerMessageTextWithAttachmentPaths,
@@ -2594,14 +2591,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   },
                 }),
               );
-            if (
-              input.expectedHistoryProfile !== undefined &&
-              input.expectedHistoryProfile !== historyProfile
-            )
-              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: CODEX_PROVIDER,
-                detail: "The Codex history profile changed.",
-              });
+            yield* assertCodexHistoryProfile(
+              CODEX_PROVIDER,
+              input.expectedHistoryProfile,
+              historyProfile,
+            );
             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
             const parsedVersion = version ? parseSemver(version) : null;
             if (parsedVersion) {
@@ -9536,17 +9530,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
           backgroundTasksEndWithProcess: true,
-          ...(client.pid === undefined
-            ? {}
-            : {
-                hasActiveUpstreamConnection: hasEstablishedUpstreamTcpConnection({
-                  pid: client.pid,
-                  proxyPorts: extractProxyPorts({
-                    ...process.env,
-                    ...(resolvedRuntime?.environment ?? adapterOptions.environment),
-                  }),
-                }),
-              }),
+          ...makeCodexUpstreamConnectionCheck(
+            client.pid,
+            resolvedRuntime?.environment ?? adapterOptions.environment,
+          ),
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
           hasPendingBackgroundWork: Effect.gen(function* () {
             for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
@@ -10735,39 +10722,52 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
             }),
           },
-          listNativeDescendants: (nativeId) =>
-            listCodexNativeDescendants({
-              driver: CODEX_PROVIDER,
-              ensureInitialized,
-              client,
-              nativeId,
-            }),
-          deleteNativeHistory: (nativeId) =>
-            deleteCodexNativeHistory({
-              driver: CODEX_PROVIDER,
-              ensureInitialized,
-              client,
-              nativeId,
-            }),
+          ...makeCodexNativeHistoryMethods({
+            driver: CODEX_PROVIDER,
+            ensureInitialized,
+            client,
+          }),
           readThreadSnapshot: Effect.fn("CodexAdapter.readThreadSnapshot")(
-            (threadInput) =>
-              readCodexNativeThreadSnapshot({
-                driver: CODEX_PROVIDER,
-                providerThread: threadInput.providerThread,
-                fallbackThreadId: input.threadId,
-                readHistoryOnly: input.readHistoryOnly,
-                historyProfile,
-                getNativeThreadId,
-                ensureInitialized,
-                client,
-                idAllocator,
-                codexTimestamp,
-                codexItemStatus,
-                codexFileChangePatch,
-                webSearchPatterns,
-                codexMcpToolOutput,
-                codexDynamicToolOutput,
-              }),
+            function* (threadInput) {
+              if (input.readHistoryOnly) {
+                return yield* readCodexNativeThreadSnapshot({
+                  driver: CODEX_PROVIDER,
+                  providerThread: threadInput.providerThread,
+                  fallbackThreadId: input.threadId,
+                  readHistoryOnly: input.readHistoryOnly,
+                  historyProfile,
+                  getNativeThreadId,
+                  ensureInitialized,
+                  client,
+                  idAllocator,
+                  codexTimestamp,
+                  codexItemStatus,
+                  codexFileChangePatch,
+                  webSearchPatterns,
+                  codexMcpToolOutput,
+                  codexDynamicToolOutput,
+                });
+              }
+              const threadId = yield* getNativeThreadId(threadInput.providerThread);
+              const response = yield* ensureInitialized.pipe(
+                Effect.andThen(client.request("thread/read", { threadId, includeTurns: true })),
+              );
+              return {
+                providerThread: {
+                  ...threadInput.providerThread,
+                  nativeThreadRef: {
+                    driver: CODEX_PROVIDER,
+                    nativeId: response.thread.id,
+                    strength: "strong" as const,
+                  },
+                  nativeConversationHeadRef: threadInput.providerThread.nativeConversationHeadRef,
+                  updatedAt: codexTimestamp(response.thread.updatedAt),
+                },
+                messages: [],
+                runtimeRequests: [],
+                providerPayload: response.thread,
+              };
+            },
             (effect, threadInput) =>
               effect.pipe(
                 Effect.mapError(

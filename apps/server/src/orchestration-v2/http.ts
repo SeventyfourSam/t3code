@@ -1,6 +1,5 @@
 import {
   AuthOrchestrationReadScope,
-  AuthOrchestrationOperateScope,
   EnvironmentHttpApi,
   OrchestrationV2ThreadBoundedSnapshot,
   type OrchestrationProjectShell,
@@ -8,8 +7,6 @@ import {
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import { ThreadTranslation } from "../translation/ThreadTranslation.ts";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -30,7 +27,7 @@ import { traceLocalHandlerWork } from "../cloud/traceRelayRequest.ts";
 import { matchesIfNoneMatch } from "../httpConditional.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
-import { AgentSessionImporter } from "../project/AgentSessionImporter.ts";
+import { makeHttpCustomHooks } from "./custom/runtimeLayerCustom.ts";
 import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
@@ -76,8 +73,7 @@ export const layer = HttpApiBuilder.group(
     const sql = yield* SqlClient.SqlClient;
     const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-    const translation = Option.getOrUndefined(yield* Effect.serviceOption(ThreadTranslation));
-    const importer = Option.getOrUndefined(yield* Effect.serviceOption(AgentSessionImporter));
+    const customHttp = yield* makeHttpCustomHooks;
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -235,30 +231,26 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          if (importer && session.scopes.has(AuthOrchestrationOperateScope))
-            yield* importer.syncBoundThread(args.params.threadId).pipe(Effect.ignore);
+          yield* customHttp.syncBound(session, args.params.threadId);
           const body = yield* loadThreadSnapshot(
             args.params.threadId,
             "orchestration_thread_snapshot_failed",
           ).pipe(
             Effect.flatMap((snapshot) =>
-              Effect.gen(function* () {
-                const projection = translation
-                  ? yield* translation.remote.projection(
-                      snapshot.projection,
-                      session.scopes.has(AuthOrchestrationOperateScope),
-                    )
-                  : snapshot.projection;
-                return yield* encodeThreadSnapshotBody({
-                  snapshotSequence: snapshot.snapshotSequence,
-                  projection,
-                }).pipe(
-                  // The same defect, and the same empty 500, as a failed response encoding.
-                  Effect.catch((cause) =>
-                    Effect.die(new HttpApiSchemaError({ kind: "Body", cause })),
-                  ),
-                );
-              }),
+              customHttp
+                .translateProjection(session, snapshot.projection)
+                .pipe(Effect.map((projection) => ({ ...snapshot, projection }))),
+            ),
+            Effect.flatMap((snapshot) =>
+              encodeThreadSnapshotBody({
+                snapshotSequence: snapshot.snapshotSequence,
+                projection: snapshot.projection,
+              }).pipe(
+                // The same defect, and the same empty 500, as a failed response encoding.
+                Effect.catch((cause) =>
+                  Effect.die(new HttpApiSchemaError({ kind: "Body", cause })),
+                ),
+              ),
             ),
             traceLocalHandlerWork,
           );
@@ -270,8 +262,7 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadTranscript")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           const session = yield* requireEnvironmentScope(AuthOrchestrationReadScope);
-          if (importer && session.scopes.has(AuthOrchestrationOperateScope))
-            yield* importer.syncBoundThread(args.params.threadId).pipe(Effect.ignore);
+          yield* customHttp.syncBound(session, args.params.threadId);
           return yield* threadManagement.getThreadTranscript(args.params.threadId).pipe(
             Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
             traceLocalHandlerWork,
@@ -312,12 +303,7 @@ export const layer = HttpApiBuilder.group(
             args.query.historyGap === "1",
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
-            projection: translation
-              ? yield* translation.remote.projection(
-                  snapshot.projection,
-                  session.scopes.has(AuthOrchestrationOperateScope),
-                )
-              : snapshot.projection,
+            projection: yield* customHttp.translateProjection(session, snapshot.projection),
             snapshotSequence: snapshot.snapshotSequence,
             pruneOffWindowMessages,
             detachedPrompt: snapshot.detachedPrompt,
@@ -391,26 +377,18 @@ export const layer = HttpApiBuilder.group(
               args.query.throughStart === "1",
             )
             .pipe(
-              Effect.flatMap(
-                Effect.fnUntraced(function* (raw) {
-                  const page = translation
-                    ? yield* translation.remote.history(
-                        args.params.threadId,
-                        raw,
-                        session.scopes.has(AuthOrchestrationOperateScope),
-                      )
-                    : raw;
-                  const compacted =
-                    args.query.compactItemBodies === "1" ? compactHistoryPageForWire(page) : page;
-                  const deduped =
-                    args.query.dedupeBodies === "1"
-                      ? dedupeHistoryPageBodies(compacted)
-                      : compacted;
-                  return args.query.compactIds === "1"
-                    ? { ...deduped, idTable: true as const }
-                    : deduped;
-                }),
+              Effect.flatMap((page) =>
+                customHttp.translateHistory(session, args.params.threadId, page),
               ),
+              Effect.map((page) => {
+                const compacted =
+                  args.query.compactItemBodies === "1" ? compactHistoryPageForWire(page) : page;
+                const deduped =
+                  args.query.dedupeBodies === "1" ? dedupeHistoryPageBodies(compacted) : compacted;
+                return args.query.compactIds === "1"
+                  ? { ...deduped, idTable: true as const }
+                  : deduped;
+              }),
               traceLocalHandlerWork,
               Effect.catch(
                 Effect.fnUntraced(function* (cause) {

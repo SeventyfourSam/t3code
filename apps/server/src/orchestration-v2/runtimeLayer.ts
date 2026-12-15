@@ -1,8 +1,4 @@
-import * as NativeHistoryDeletion from "./NativeHistoryDeletion.ts";
-import * as ContextRolloverService from "./ContextRolloverService.ts";
-import * as ThreadRetentionService from "./ThreadRetentionService.ts";
-import * as ThreadContextDetailsQuery from "./ThreadContextDetailsQuery.ts";
-import * as ThreadSessionMetricsQuery from "./ThreadSessionMetricsQuery.ts";
+import { makeCustomRuntimeLayers } from "./custom/runtimeLayerCustom.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./custom/UsageLimitRecoveryWorkerCustom.ts";
@@ -350,36 +346,15 @@ const layerProviderContinuationWorkerProvided = ProviderContinuationService.laye
 const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectStore.layer)),
 );
-const layerNativeHistoryDeletionProvided = NativeHistoryDeletion.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      ProjectStore.layer,
-      layerThreadManagementProvided,
-      IdAllocator.layer,
-      layerEventSink,
-      ThreadCommandExecutor.layer,
-      EffectOutbox.layer,
-    ),
-  ),
-);
-const layerThreadRetentionProvided = ThreadRetentionService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerOrchestratorProvided,
-      layerNativeHistoryDeletionProvided,
-      layerCheckpointServiceProvided,
-    ),
-  ),
-);
-const layerContextRolloverProvided = ContextRolloverService.layer.pipe(
-  Layer.provide(Layer.mergeAll(layerOrchestratorProvided, layerThreadRetentionProvided)),
-);
-const layerThreadContextDetailsQueryProvided = ThreadContextDetailsQuery.layer.pipe(
-  Layer.provide(layerProjectService),
-);
+const customRuntimeLayers = makeCustomRuntimeLayers({
+  layerThreadManagementProvided,
+  layerEventSink,
+  layerOrchestratorProvided,
+  layerCheckpointServiceProvided,
+  layerProjectService,
+});
 const layerEffectExecutorProvided = EffectWorker.layerExecutor.pipe(
-  Layer.provide(layerNativeHistoryDeletionProvided),
-  Layer.provide(layerContextRolloverProvided),
+  Layer.provide(customRuntimeLayers.layerEffectExecutorDeps),
   Layer.provide(
     Layer.mergeAll(
       layerRunFinalizationServiceProvided,
@@ -441,9 +416,7 @@ export const layerCore = Layer.mergeAll(
   layerProviderAuthServiceProvided,
   layerProviderRuntimeRecoveryProvided,
   layerProjectionMaintenanceProvided,
-  layerThreadRetentionProvided,
-  layerContextRolloverProvided,
-  ThreadSessionMetricsQuery.layer,
+  customRuntimeLayers.layerCoreExtras,
   layerLegacyV1ThreadImporterProvided,
   layerProviderContinuationWorkerProvided,
   layerThreadTitleRegenerationProvided,
@@ -466,10 +439,9 @@ export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
 export const layerProduction = Layer.mergeAll(
-  EffectOutbox.layer,
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore,
-  layerThreadContextDetailsQueryProvided,
+  customRuntimeLayers.layerProductionExtras,
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerThreadImportProvided,

@@ -42,6 +42,12 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import {
+  collectSupersededCoreCloseEvents,
+  detachSupersededActiveCore,
+  isCrossCoreRollbackUnavailable,
+  isInvalidRollbackProviderThread,
+} from "./custom/orchestrationHooks.ts";
 
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
@@ -220,12 +226,7 @@ export const layer: Layer.Layer<
         });
       if (
         providerThread === undefined ||
-        providerThread.driver === "antigravity" ||
-        (context.providerSession !== undefined &&
-          (!context.providerSession.capabilities.checkpointing.providerCanRollbackConversation ||
-            !context.providerSession.capabilities.threads.canRollbackThread)) ||
-        (providerThread.providerSessionId === null &&
-          providerThread.nativeThreadRef?.strength !== "strong") ||
+        isInvalidRollbackProviderThread(providerThread, context.providerSession) ||
         checkpoint === undefined ||
         scope === undefined ||
         // A repository's checkpoints follow the thread's; they are not a place to rewind to.
@@ -241,8 +242,7 @@ export const layer: Layer.Layer<
       }
       const isCrossCoreRollback = providerThread.id !== context.thread.activeProviderThreadId;
       if (
-        (isCrossCoreRollback &&
-          (providerThread.nativeHistoryPrunedAt != null || providerThread.status === "closed")) ||
+        isCrossCoreRollbackUnavailable(providerThread, context.thread.activeProviderThreadId) ||
         providerThread.providerInstanceId !== context.thread.modelSelection.instanceId
       ) {
         return yield* new CheckpointRollbackExecutionError({
@@ -314,27 +314,20 @@ export const layer: Layer.Layer<
           checkpointId: input.checkpointId,
         });
 
-      let allocatedProviderSessionId = providerThread.providerSessionId;
-      const resolveProviderSessionId = Effect.gen(function* () {
-        if (allocatedProviderSessionId !== null) return allocatedProviderSessionId;
-        allocatedProviderSessionId = yield* ids.allocate.providerSession({
+      const providerSessionId =
+        providerThread.providerSessionId ??
+        (yield* ids.allocate.providerSession({
           providerInstanceId: providerThread.providerInstanceId,
           threadId: input.threadId,
-        });
-        return allocatedProviderSessionId;
-      });
+        }));
       const expectedDriver = providerThread.nativeThreadRef?.driver ?? providerThread.driver;
       // Recreating a checkout renames and removes files, so a provider that cannot open
       // this thread (a retired adapter, or its instance id now another driver's) stops first.
-      const ensureProviderCanOpen = resolveProviderSessionId.pipe(
-        Effect.flatMap((providerSessionId) =>
-          sessions.checkCompatible({
-            providerSessionId,
-            instanceId: context.thread.modelSelection.instanceId,
-            expectedDriver,
-          }),
-        ),
-      );
+      const ensureProviderCanOpen = sessions.checkCompatible({
+        providerSessionId,
+        instanceId: context.thread.modelSelection.instanceId,
+        expectedDriver,
+      });
 
       if (taskFolder !== null && branch != null) {
         yield* ensureProviderCanOpen;
@@ -454,26 +447,14 @@ export const layer: Layer.Layer<
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
 
-      if (isCrossCoreRollback && context.thread.activeProviderThreadId !== null) {
-        const { providerThreads: allCores } = yield* projections
-          .getThreadRecords(input.threadId, ["providerThreads"], {})
-          .pipe(Effect.orElseSucceed(() => ({ providerThreads: [] })));
-        const supersededActive = allCores.find(
-          (candidate) => candidate.id === context.thread.activeProviderThreadId,
-        );
-        if (
-          supersededActive?.providerSessionId != null &&
-          supersededActive.providerSessionId !== providerThread.providerSessionId
-        ) {
-          yield* sessions
-            .detach({
-              providerSessionId: supersededActive.providerSessionId,
-              threadId: input.threadId,
-              detail: "Rolled back to an earlier conversation core.",
-            })
-            .pipe(Effect.ignore);
-        }
-      }
+      yield* detachSupersededActiveCore({
+        isCrossCoreRollback,
+        threadId: input.threadId,
+        activeProviderThreadId: context.thread.activeProviderThreadId,
+        targetProviderSessionId: providerThread.providerSessionId,
+        getProviderThreads: projections.getThreadRecords(input.threadId, ["providerThreads"], {}),
+        detachSession: sessions.detach,
+      });
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
@@ -483,7 +464,7 @@ export const layer: Layer.Layer<
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,
-        providerSessionId: yield* resolveProviderSessionId,
+        providerSessionId,
         modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
         expectedDriver,
@@ -596,35 +577,20 @@ export const layer: Layer.Layer<
             );
           }
           if (isCrossCoreRollback) {
-            const { providerThreads: allCores } = yield* projections.getThreadRecords(
-              input.threadId,
-              ["providerThreads"],
-              {},
+            events.push(
+              ...(yield* collectSupersededCoreCloseEvents({
+                threadId: input.threadId,
+                targetProviderThreadId: providerThread.id,
+                targetOrdinal,
+                now,
+                getProviderThreads: projections.getThreadRecords(
+                  input.threadId,
+                  ["providerThreads"],
+                  {},
+                ),
+                makeEvent,
+              })),
             );
-            for (const core of allCores) {
-              if (
-                core.id !== providerThread.id &&
-                core.ownerNodeId === null &&
-                (core.firstRunOrdinal ?? 0) > targetOrdinal &&
-                core.status !== "closed"
-              ) {
-                events.push(
-                  yield* makeEvent({
-                    type: "provider-thread.updated",
-                    threadId: input.threadId,
-                    driver: core.driver,
-                    providerInstanceId: core.providerInstanceId,
-                    occurredAt: now,
-                    payload: {
-                      ...core,
-                      status: "closed",
-                      pendingRollover: false,
-                      updatedAt: now,
-                    },
-                  }),
-                );
-              }
-            }
           }
           events.push(
             yield* makeEvent({

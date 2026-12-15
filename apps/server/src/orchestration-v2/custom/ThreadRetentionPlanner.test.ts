@@ -19,14 +19,14 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { DEFAULT_CONTEXT_POLICY } from "../auxModel/ContextPolicy.ts";
-import { contextBoundaryOrdinal } from "./contextBoundary.ts";
+import { DEFAULT_CONTEXT_POLICY } from "../../auxModel/ContextPolicy.ts";
+import { contextBoundaryOrdinal } from "../contextBoundary.ts";
 import {
   countCoreCompactions,
   listFormalRollbackableUserRuns,
   planThreadRetention,
   prunableWorkItemTypes,
-} from "./ThreadRetentionPlanner.ts";
+} from "../ThreadRetentionPlanner.ts";
 
 const NOW = DateTime.makeUnsafe("2026-12-04T12:00:00.000Z");
 const THREAD_ID = ThreadId.make("thread:retention-test");
