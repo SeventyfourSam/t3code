@@ -17,7 +17,7 @@ import {
   LayersIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -50,32 +50,28 @@ function formatSignedTokens(delta: number): string {
   return delta > 0 ? `+${formatCompactTokens(delta)}` : formatCompactTokens(delta);
 }
 
-function driverLabel(driver: string): string {
-  switch (driver) {
-    case "claudeAgent":
-      return "Claude";
-    case "codex":
-      return "Codex";
-    case "antigravity":
-      return "Antigravity";
-    case "cursor":
-      return "Cursor";
-    case "opencode":
-      return "OpenCode";
-    case "pi":
-      return "Pi";
-    case "muse":
-      return "Muse Code";
-    case "grok":
-      return "Grok";
-    case "kiro":
-      return "Kiro";
-    case "fx":
-      return "fx";
-    default:
-      return driver;
-  }
-}
+const DRIVER_LABELS: Readonly<Record<string, string>> = {
+  claudeAgent: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+  pi: "Pi",
+  muse: "Muse Code",
+  grok: "Grok",
+  kiro: "Kiro",
+  fx: "fx",
+};
+
+const formatDriverModel = (
+  driver: string | null | undefined,
+  model: string | null | undefined,
+  fallback = "",
+) => {
+  if (!driver) return fallback;
+  const label = DRIVER_LABELS[driver] ?? driver;
+  return model ? `${label} · ${model}` : label;
+};
 
 const SEGMENT_BAR_CLASS: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
   base_overhead: "bg-muted-foreground/60",
@@ -85,6 +81,97 @@ const SEGMENT_BAR_CLASS: Readonly<Record<OrchestrationV2ContextSegmentKey, strin
   conversation: "bg-success",
   other: "bg-border",
 };
+
+const SUGGESTION_SEVERITY_VARIANT = {
+  high: "warning",
+  warn: "secondary",
+} as const;
+
+const CORE_STATUS_DOT_CLASS = {
+  active: "bg-success",
+  hot_retained: "bg-info",
+  retired: "bg-muted-foreground",
+  pruned: "bg-muted-foreground",
+} as const;
+
+function KpiCard(props: {
+  readonly label: ReactNode;
+  readonly value: ReactNode;
+  readonly detail: ReactNode;
+  readonly valueClassName?: string;
+  readonly detailClassName?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
+      <span className="text-2xs text-muted-foreground">{props.label}</span>
+      <span
+        className={cn("text-xs font-semibold tabular-nums text-foreground", props.valueClassName)}
+      >
+        {props.value}
+      </span>
+      <span className={cn("text-2xs tabular-nums text-muted-foreground", props.detailClassName)}>
+        {props.detail}
+      </span>
+    </div>
+  );
+}
+
+function CopyActionButton(props: {
+  readonly copied: boolean;
+  readonly onClick: () => void;
+  readonly copiedLabel: string;
+  readonly copyLabel: string;
+}) {
+  const Icon = props.copied ? CheckIcon : CopyIcon;
+  return (
+    <Button size="xs" variant="ghost" onClick={props.onClick}>
+      <Icon className="size-3" aria-hidden />
+      {props.copied ? props.copiedLabel : props.copyLabel}
+    </Button>
+  );
+}
+
+function QueryStateBanner(props: {
+  readonly error: string | null | undefined;
+  readonly isPending: boolean;
+  readonly pendingLabel: string;
+}) {
+  if (props.error) {
+    return (
+      <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-2xs text-destructive-foreground">
+        {props.error}
+      </div>
+    );
+  }
+  return props.isPending ? (
+    <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
+      {props.pendingLabel}
+    </div>
+  ) : null;
+}
+
+function FileGroupSection(props: {
+  readonly title: string;
+  readonly meta: ReactNode;
+  readonly files: ReadonlyArray<OrchestrationV2ContextFileEntry>;
+  readonly emptyLabel: string;
+  readonly renderRow: (file: OrchestrationV2ContextFileEntry) => ReactNode;
+  readonly divider?: boolean;
+}) {
+  return (
+    <div className={cn("flex flex-col gap-1", props.divider && "border-t border-border/60 pt-1.5")}>
+      <div className="flex items-center justify-between text-2xs text-muted-foreground">
+        <span className="font-medium text-foreground">{props.title}</span>
+        <span className="font-mono tabular-nums">{props.meta}</span>
+      </div>
+      {props.files.length === 0 ? (
+        <span className="text-2xs text-muted-foreground">{props.emptyLabel}</span>
+      ) : (
+        <div className="flex flex-col gap-1">{props.files.map(props.renderRow)}</div>
+      )}
+    </div>
+  );
+}
 
 interface PrunedCoresSummary {
   readonly count: number;
@@ -151,22 +238,14 @@ export function SessionDetailsPanel(props: {
   const [reanalyzing, setReanalyzing] = useState(false);
   const [togglingRollover, setTogglingRollover] = useState(false);
 
+  const queryArgs = props.visible
+    ? { environmentId: props.environmentId, input: { threadId: props.threadId } }
+    : null;
   const metricsQuery = useEnvironmentQuery(
-    props.visible
-      ? orchestrationEnvironment.threadSessionMetrics({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId },
-        })
-      : null,
+    queryArgs ? orchestrationEnvironment.threadSessionMetrics(queryArgs) : null,
   );
-
   const contextQuery = useEnvironmentQuery(
-    props.visible
-      ? orchestrationEnvironment.threadContextDetails({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId },
-        })
-      : null,
+    queryArgs ? orchestrationEnvironment.threadContextDetails(queryArgs) : null,
   );
 
   const runReanalyze = useAtomCommand(orchestrationEnvironment.reanalyzeThreadContextFiles);
@@ -183,9 +262,7 @@ export function SessionDetailsPanel(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Polling timer while background 58597 file audit is running.
   useEffect(() => {
     if (!props.visible || !auditRunning) return;
-    const timer = window.setInterval(() => {
-      refreshContext();
-    }, 2_000);
+    const timer = window.setInterval(refreshContext, 2_000);
     return () => window.clearInterval(timer);
   }, [props.visible, auditRunning, refreshContext]);
 
@@ -202,99 +279,84 @@ export function SessionDetailsPanel(props: {
     contextQuery.refresh();
   };
 
-  const handleToggleRollover = () => {
-    if (!metrics) return;
-    setTogglingRollover(true);
-    void runSetPendingRollover({
-      environmentId: props.environmentId,
-      input: {
-        threadId: props.threadId,
-        pendingRollover: !metrics.pendingRollover,
-      },
-    })
+  const runPanelCommand = (
+    setBusy: (busy: boolean) => void,
+    promise: Promise<unknown>,
+    refresh: () => void,
+  ) => {
+    setBusy(true);
+    void promise
       .catch(() => undefined)
       .finally(() => {
-        setTogglingRollover(false);
-        metricsQuery.refresh();
+        setBusy(false);
+        refresh();
       });
+  };
+
+  const handleToggleRollover = () => {
+    if (!metrics) return;
+    runPanelCommand(
+      setTogglingRollover,
+      runSetPendingRollover({
+        environmentId: props.environmentId,
+        input: { threadId: props.threadId, pendingRollover: !metrics.pendingRollover },
+      }),
+      metricsQuery.refresh,
+    );
   };
 
   const handleReanalyze = () => {
-    setReanalyzing(true);
-    void runReanalyze({
-      environmentId: props.environmentId,
-      input: { threadId: props.threadId, forceAudit: true },
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        setReanalyzing(false);
-        contextQuery.refresh();
-      });
+    runPanelCommand(
+      setReanalyzing,
+      runReanalyze({
+        environmentId: props.environmentId,
+        input: { threadId: props.threadId, forceAudit: true },
+      }),
+      contextQuery.refresh,
+    );
   };
 
-  const segmentLabel = (key: OrchestrationV2ContextSegmentKey): string => {
-    switch (key) {
-      case "base_overhead":
-        return gt`Base & rules`;
-      case "tool_outputs":
-        return gt`Tool outputs`;
-      case "tool_calls":
-        return gt`Tool calls`;
-      case "reasoning":
-        return gt`Reasoning`;
-      case "conversation":
-        return gt`Conversation`;
-      case "other":
-        return gt`Other`;
-    }
+  const segmentLabels: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
+    base_overhead: gt`Base & rules`,
+    tool_outputs: gt`Tool outputs`,
+    tool_calls: gt`Tool calls`,
+    reasoning: gt`Reasoning`,
+    conversation: gt`Conversation`,
+    other: gt`Other`,
   };
 
   const renderCoreStatusBadge = (core: OrchestrationV2ThreadSessionCoreMetrics) => {
-    switch (core.status) {
-      case "active":
-        return (
-          <Badge variant="success" size="sm">
-            {gt`Active`}
-          </Badge>
-        );
-      case "hot_retained":
-        return (
-          <Badge variant="info" size="sm">
-            {core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
-          </Badge>
-        );
-      case "retired":
-        return (
-          <Badge variant="secondary" size="sm">
-            {gt`Retired`}
-          </Badge>
-        );
-      case "pruned":
-        return (
-          <Badge variant="outline" size="sm">
-            {gt`Native pruned`}
-          </Badge>
-        );
+    if (core.status === "active") {
+      return (
+        <Badge variant="success" size="sm">
+          {gt`Active`}
+        </Badge>
+      );
     }
+    if (core.status === "hot_retained") {
+      return (
+        <Badge variant="info" size="sm">
+          {core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="secondary" size="sm">
+        {gt`Retired`}
+      </Badge>
+    );
   };
 
-  const renderFileHealthBadge = (file: OrchestrationV2ContextFileEntry) => {
-    if (file.health === "bloat") {
-      return (
-        <Badge variant="warning" size="sm">
-          {gt`Bloated`}
-        </Badge>
-      );
-    }
-    if (file.health === "warn") {
-      return (
-        <Badge variant="secondary" size="sm">
-          {gt`Large`}
-        </Badge>
-      );
-    }
-    return null;
-  };
+  const renderFileHealthBadge = (file: OrchestrationV2ContextFileEntry) =>
+    file.health === "bloat" ? (
+      <Badge variant="warning" size="sm">
+        {gt`Bloated`}
+      </Badge>
+    ) : file.health === "warn" ? (
+      <Badge variant="secondary" size="sm">
+        {gt`Large`}
+      </Badge>
+    ) : null;
 
   const renderFileRow = (file: OrchestrationV2ContextFileEntry) => (
     <div
@@ -349,6 +411,9 @@ export function SessionDetailsPanel(props: {
   const prunedSummary = metrics
     ? summarizePrunedCores(metrics.cores.filter((core) => core.status === "pruned"))
     : null;
+  const prunedRunRange = prunedSummary
+    ? formatRunRange(prunedSummary.firstRunOrdinal, prunedSummary.lastRunOrdinal)
+    : null;
 
   const isRefreshing = metricsQuery.isPending || contextQuery.isPending;
 
@@ -357,6 +422,9 @@ export function SessionDetailsPanel(props: {
     ctx && ctx.maxTokens && ctx.maxTokens > 0
       ? Math.min(100, Math.round((ctx.usedTokens / ctx.maxTokens) * 1000) / 10)
       : null;
+
+  const copiedLabel = gt`Copied`;
+  const copyLabel = gt`Copy`;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -408,25 +476,17 @@ export function SessionDetailsPanel(props: {
               ) : null}
             </div>
 
-            {contextQuery.error && !contextDetails ? (
-              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-2xs text-destructive-foreground">
-                {contextQuery.error}
-              </div>
-            ) : !ctx && contextQuery.isPending ? (
-              <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
-                {gt`Inspecting context composition...`}
-              </div>
-            ) : ctx ? (
+            {!ctx ? (
+              <QueryStateBanner
+                error={contextDetails ? null : contextQuery.error}
+                isPending={contextQuery.isPending}
+                pendingLabel={gt`Inspecting context composition...`}
+              />
+            ) : (
               <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2">
                 {/* Summary line */}
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
-                  <span>
-                    {ctx.driver
-                      ? ctx.model
-                        ? `${driverLabel(ctx.driver)} · ${ctx.model}`
-                        : driverLabel(ctx.driver)
-                      : gt`Active core`}
-                  </span>
+                  <span>{formatDriverModel(ctx.driver, ctx.model, gt`Active core`)}</span>
                   <div className="flex items-center gap-2 font-mono">
                     {ctx.cacheHitPct !== null ? (
                       <span>{gt`Cache ${{ pct: ctx.cacheHitPct }}%`}</span>
@@ -462,7 +522,7 @@ export function SessionDetailsPanel(props: {
                                 SEGMENT_BAR_CLASS[seg.key],
                               )}
                             />
-                            <span className="truncate">{segmentLabel(seg.key)}</span>
+                            <span className="truncate">{segmentLabels[seg.key]}</span>
                           </span>
                           <span className="shrink-0 font-mono tabular-nums text-foreground">
                             {formatCompactTokens(seg.tokens)} ({seg.sharePct}%)
@@ -532,7 +592,7 @@ export function SessionDetailsPanel(props: {
                   </div>
                 ) : null}
               </div>
-            ) : null}
+            )}
           </section>
 
           {/* 2. Global & Project Rules / Memory Files + 58597 Advice */}
@@ -554,47 +614,28 @@ export function SessionDetailsPanel(props: {
               </div>
 
               <div className="flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2">
-                {/* Global files */}
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                    <span className="font-medium text-foreground">{gt`Global`}</span>
-                    <span className="font-mono tabular-nums">
-                      {formatBytes(contextDetails.files.globalTotalBytes)} · ~
-                      {formatCompactTokens(contextDetails.files.globalInjectedTokens)} tok
-                    </span>
-                  </div>
-                  {contextDetails.files.globalFiles.length === 0 ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {gt`No global CLAUDE.md / AGENTS.md / GEMINI.md found.`}
-                    </span>
-                  ) : (
-                    <div className="flex flex-col gap-1">
-                      {contextDetails.files.globalFiles.map(renderFileRow)}
-                    </div>
-                  )}
-                </div>
-
-                {/* Project files */}
-                <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
-                  <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                    <span className="font-medium text-foreground">{gt`Project`}</span>
-                    <span className="font-mono tabular-nums">
+                <FileGroupSection
+                  title={gt`Global`}
+                  meta={`${formatBytes(contextDetails.files.globalTotalBytes)} · ~${formatCompactTokens(contextDetails.files.globalInjectedTokens)} tok`}
+                  files={contextDetails.files.globalFiles}
+                  emptyLabel={gt`No global CLAUDE.md / AGENTS.md / GEMINI.md found.`}
+                  renderRow={renderFileRow}
+                />
+                <FileGroupSection
+                  divider
+                  title={gt`Project`}
+                  meta={
+                    <>
                       {formatBytes(contextDetails.files.projectTotalBytes)}
                       {contextDetails.files.memoryTopicCount > 0
                         ? ` · ${gt`${{ count: contextDetails.files.memoryTopicCount }} memory docs`}`
                         : ""}
-                    </span>
-                  </div>
-                  {contextDetails.files.projectFiles.length === 0 ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {gt`No project AGENTS.md / CLAUDE.md / MEMORY.md found.`}
-                    </span>
-                  ) : (
-                    <div className="flex flex-col gap-1">
-                      {contextDetails.files.projectFiles.map(renderFileRow)}
-                    </div>
-                  )}
-                </div>
+                    </>
+                  }
+                  files={contextDetails.files.projectFiles}
+                  emptyLabel={gt`No project AGENTS.md / CLAUDE.md / MEMORY.md found.`}
+                  renderRow={renderFileRow}
+                />
 
                 {/* 58597 Summary & Suggestions */}
                 <div className="flex flex-col gap-1.5 border-t border-border/60 pt-1.5">
@@ -604,7 +645,7 @@ export function SessionDetailsPanel(props: {
                       <span className="text-2xs font-medium text-foreground">
                         {gt`Aux model advice`}
                       </span>
-                      {contextDetails.audit.status === "running" ? (
+                      {auditRunning ? (
                         <Badge variant="info" size="sm">
                           {gt`Analyzing...`}
                         </Badge>
@@ -616,36 +657,24 @@ export function SessionDetailsPanel(props: {
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {contextDetails.audit.suggestions.length > 0 ? (
-                        <Button
-                          size="xs"
-                          variant="ghost"
+                        <CopyActionButton
+                          copied={copiedKey === "audit-advice"}
                           onClick={() => handleCopy("audit-advice", buildCopyableAdvice())}
-                        >
-                          {copiedKey === "audit-advice" ? (
-                            <>
-                              <CheckIcon className="size-3" aria-hidden />
-                              {gt`Copied`}
-                            </>
-                          ) : (
-                            <>
-                              <CopyIcon className="size-3" aria-hidden />
-                              {gt`Copy`}
-                            </>
-                          )}
-                        </Button>
+                          copiedLabel={copiedLabel}
+                          copyLabel={copyLabel}
+                        />
                       ) : null}
                       {contextDetails.audit.status !== "idle" ? (
                         <Button
                           size="xs"
                           variant="ghost"
-                          disabled={reanalyzing || contextDetails.audit.status === "running"}
+                          disabled={reanalyzing || auditRunning}
                           onClick={handleReanalyze}
                         >
                           <RefreshCwIcon
                             className={cn(
                               "size-3",
-                              (reanalyzing || contextDetails.audit.status === "running") &&
-                                "animate-spin",
+                              (reanalyzing || auditRunning) && "animate-spin",
                             )}
                             aria-hidden
                           />
@@ -676,7 +705,7 @@ export function SessionDetailsPanel(props: {
                         </div>
                       ) : null}
                     </div>
-                  ) : contextDetails.audit.status === "running" ? (
+                  ) : auditRunning ? (
                     <span className="text-2xs text-muted-foreground">
                       {gt`Files changed; generating summary and suggestions...`}
                     </span>
@@ -697,11 +726,9 @@ export function SessionDetailsPanel(props: {
                             <div className="flex min-w-0 items-center gap-1">
                               <Badge
                                 variant={
-                                  item.severity === "high"
-                                    ? "warning"
-                                    : item.severity === "warn"
-                                      ? "secondary"
-                                      : "outline"
+                                  SUGGESTION_SEVERITY_VARIANT[
+                                    item.severity as keyof typeof SUGGESTION_SEVERITY_VARIANT
+                                  ] ?? "outline"
                                 }
                                 size="sm"
                               >
@@ -741,65 +768,50 @@ export function SessionDetailsPanel(props: {
               ) : null}
             </div>
 
-            {metricsQuery.error && !metrics ? (
-              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-2xs text-destructive-foreground">
-                {metricsQuery.error}
-              </div>
-            ) : !metrics && metricsQuery.isPending ? (
-              <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
-                {gt`Measuring session storage...`}
-              </div>
-            ) : metrics ? (
+            {!metrics ? (
+              <QueryStateBanner
+                error={metricsQuery.error}
+                isPending={metricsQuery.isPending}
+                pendingLabel={gt`Measuring session storage...`}
+              />
+            ) : (
               <>
                 {/* Compact 2x2 Summary KPIs */}
                 <div className="grid grid-cols-2 gap-1.5">
-                  <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt`Current storage`}</span>
-                    <span className="text-xs font-semibold tabular-nums text-foreground">
-                      {formatBytes(metrics.totals.totalBytes)}
-                    </span>
-                    <span className="text-2xs tabular-nums text-muted-foreground">
-                      {gt`Native ${{ native: formatBytes(metrics.totals.nativeBytes) }} · DB ${{ db: formatBytes(metrics.totals.sqliteBytes) }}`}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt`Session cores`}</span>
-                    <span className="text-xs font-semibold tabular-nums text-foreground">
-                      {gt`${{ count: metrics.cores.length }} total`}
-                    </span>
-                    <span className="text-2xs tabular-nums text-muted-foreground">
-                      {gt`${{ active: metrics.totals.activeCoreCount }} active · ${{ retained: metrics.totals.retainedCoreCount }} hot · ${{ pruned: metrics.totals.prunedCoreCount }} pruned`}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">
-                      {metrics.activeProviderSupportsRollback
+                  <KpiCard
+                    label={gt`Current storage`}
+                    value={formatBytes(metrics.totals.totalBytes)}
+                    detail={gt`Native ${{ native: formatBytes(metrics.totals.nativeBytes) }} · DB ${{ db: formatBytes(metrics.totals.sqliteBytes) }}`}
+                  />
+                  <KpiCard
+                    label={gt`Session cores`}
+                    value={gt`${{ count: metrics.cores.length }} total`}
+                    detail={gt`${{ active: metrics.totals.activeCoreCount }} active · ${{ retained: metrics.totals.retainedCoreCount }} hot · ${{ pruned: metrics.totals.prunedCoreCount }} pruned`}
+                  />
+                  <KpiCard
+                    label={
+                      metrics.activeProviderSupportsRollback
                         ? gt`Hot rollback zone`
-                        : gt`Retention policy`}
-                    </span>
-                    <span className="text-xs font-semibold tabular-nums text-foreground">
-                      {metrics.activeProviderSupportsRollback
+                        : gt`Retention policy`
+                    }
+                    value={
+                      metrics.activeProviderSupportsRollback
                         ? gt`Last ${{ count: metrics.hotZoneTurns.length }} turns`
-                        : gt`Active core only`}
-                    </span>
-                    <span className="truncate text-2xs tabular-nums text-muted-foreground">
-                      {metrics.activeProviderSupportsRollback
+                        : gt`Active core only`
+                    }
+                    detail={
+                      metrics.activeProviderSupportsRollback
                         ? gt`Policy window: ${{ max: metrics.hotRollbackFormalTurns }} formal turns`
-                        : gt`Retired cores are pruned automatically`}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt`Freed native space`}</span>
-                    <span className="text-xs font-semibold tabular-nums text-success-foreground">
-                      {formatBytes(metrics.totals.freedNativeBytes)}
-                    </span>
-                    <span className="text-2xs tabular-nums text-muted-foreground">
-                      {gt`${{ count: metrics.sqlite.prunedRunCount }} pruned history runs`}
-                    </span>
-                  </div>
+                        : gt`Retired cores are pruned automatically`
+                    }
+                    detailClassName="truncate"
+                  />
+                  <KpiCard
+                    label={gt`Freed native space`}
+                    value={formatBytes(metrics.totals.freedNativeBytes)}
+                    valueClassName="text-success-foreground"
+                    detail={gt`${{ count: metrics.sqlite.prunedRunCount }} pruned history runs`}
+                  />
                 </div>
 
                 {/* Provider Cores (live cores + single aggregated summary card for pruned cores) */}
@@ -832,11 +844,7 @@ export function SessionDetailsPanel(props: {
                                   aria-hidden
                                   className={cn(
                                     "size-1.5 shrink-0 rounded-full",
-                                    core.status === "active"
-                                      ? "bg-success"
-                                      : core.status === "hot_retained"
-                                        ? "bg-info"
-                                        : "bg-muted-foreground",
+                                    CORE_STATUS_DOT_CLASS[core.status],
                                   )}
                                 />
                                 <span className="shrink-0 font-semibold text-foreground">
@@ -850,11 +858,7 @@ export function SessionDetailsPanel(props: {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
-                              <span>
-                                {core.model
-                                  ? `${driverLabel(core.driver)} · ${core.model}`
-                                  : driverLabel(core.driver)}
-                              </span>
+                              <span>{formatDriverModel(core.driver, core.model)}</span>
                               {runRange !== null ? (
                                 <span>{gt`Turns ${{ range: runRange }}`}</span>
                               ) : null}
@@ -867,25 +871,14 @@ export function SessionDetailsPanel(props: {
                                 <span className="min-w-0 truncate font-mono">
                                   {core.nativeSessionId}
                                 </span>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
+                                <CopyActionButton
+                                  copied={copiedKey === core.nativeSessionId}
                                   onClick={() =>
                                     handleCopy(core.nativeSessionId!, core.nativeSessionId!)
                                   }
-                                >
-                                  {copiedKey === core.nativeSessionId ? (
-                                    <>
-                                      <CheckIcon className="size-3" aria-hidden />
-                                      {gt`Copied`}
-                                    </>
-                                  ) : (
-                                    <>
-                                      <CopyIcon className="size-3" aria-hidden />
-                                      {gt`Copy`}
-                                    </>
-                                  )}
-                                </Button>
+                                  copiedLabel={copiedLabel}
+                                  copyLabel={copyLabel}
+                                />
                               </div>
                             ) : null}
                           </div>
@@ -914,18 +907,8 @@ export function SessionDetailsPanel(props: {
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
-                            {formatRunRange(
-                              prunedSummary.firstRunOrdinal,
-                              prunedSummary.lastRunOrdinal,
-                            ) !== null ? (
-                              <span>
-                                {gt`Turns ${{
-                                  range: formatRunRange(
-                                    prunedSummary.firstRunOrdinal,
-                                    prunedSummary.lastRunOrdinal,
-                                  )!,
-                                }}`}
-                              </span>
+                            {prunedRunRange !== null ? (
+                              <span>{gt`Turns ${{ range: prunedRunRange }}`}</span>
                             ) : null}
                             <span>
                               {gt`${{ count: prunedSummary.compactionCount }} compactions`}
@@ -1012,38 +995,41 @@ export function SessionDetailsPanel(props: {
                       ) : null}
                     </div>
                     <div className="flex flex-col gap-0.5 text-2xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                          <span aria-hidden className="size-1.5 rounded-xs bg-success" />
-                          {gt`Conversation Q&A (kept permanently)`}
-                        </span>
-                        <span className="font-mono tabular-nums text-foreground">
-                          {gt`${{ runs: metrics.sqlite.qaRunCount }} turns · ${{ size: formatBytes(metrics.sqlite.qaBytes) }}`}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                          <span aria-hidden className="size-1.5 rounded-xs bg-info" />
-                          {gt`Work items (tools, commands, reasoning)`}
-                        </span>
-                        <span className="font-mono tabular-nums text-foreground">
-                          {gt`${{ items: metrics.sqlite.workItemCount }} items · ${{ size: formatBytes(metrics.sqlite.workItemBytes) }}`}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                          <span aria-hidden className="size-1.5 rounded-xs bg-border" />
-                          {gt`Pruned historical runs (Q&A only)`}
-                        </span>
-                        <span className="font-mono tabular-nums text-foreground">
-                          {gt`${{ runs: metrics.sqlite.prunedRunCount }} turns`}
-                        </span>
-                      </div>
+                      {[
+                        {
+                          key: "qa",
+                          dotClass: "bg-success",
+                          label: gt`Conversation Q&A (kept permanently)`,
+                          value: gt`${{ runs: metrics.sqlite.qaRunCount }} turns · ${{ size: formatBytes(metrics.sqlite.qaBytes) }}`,
+                        },
+                        {
+                          key: "work",
+                          dotClass: "bg-info",
+                          label: gt`Work items (tools, commands, reasoning)`,
+                          value: gt`${{ items: metrics.sqlite.workItemCount }} items · ${{ size: formatBytes(metrics.sqlite.workItemBytes) }}`,
+                        },
+                        {
+                          key: "pruned",
+                          dotClass: "bg-border",
+                          label: gt`Pruned historical runs (Q&A only)`,
+                          value: gt`${{ runs: metrics.sqlite.prunedRunCount }} turns`,
+                        },
+                      ].map((row) => (
+                        <div key={row.key} className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                            <span aria-hidden className={cn("size-1.5 rounded-xs", row.dotClass)} />
+                            {row.label}
+                          </span>
+                          <span className="font-mono tabular-nums text-foreground">
+                            {row.value}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 </div>
               </>
-            ) : null}
+            )}
           </section>
         </div>
       </ScrollArea>

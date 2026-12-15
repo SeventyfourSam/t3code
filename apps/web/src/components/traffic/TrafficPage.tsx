@@ -5,11 +5,8 @@ import {
   type EnvironmentId,
   type TrafficAlertRecord,
   type TrafficColdStartReason,
-  type TrafficSnapshot,
   type TrafficTimelineBucket,
 } from "@t3tools/contracts";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import {
   ActivityIcon,
@@ -23,12 +20,12 @@ import {
   ShieldAlertIcon,
   ZapIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { cn } from "../../lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -45,9 +42,24 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 const WINDOW_CHOICES = [1, 6, 24, 168] as const;
 type WindowHoursChoice = (typeof WINDOW_CHOICES)[number];
 
-const EMPTY_TRAFFIC_RESULT_ATOM = Atom.make<AsyncResult.AsyncResult<TrafficSnapshot, unknown>>(
-  AsyncResult.initial(),
-);
+const ALERT_SEVERITY_VARIANT: Readonly<
+  Record<TrafficAlertRecord["severity"], "error" | "warning" | "info">
+> = {
+  critical: "error",
+  warn: "warning",
+  info: "info",
+};
+
+const TRAFFIC_SERIES = [
+  { key: "t3ActiveBytes", dotClass: "bg-primary", label: <T>T3 active</T> },
+  { key: "externalMeteredBytes", dotClass: "bg-warning", label: <T>External metered</T> },
+  { key: "t3IdleBytes", dotClass: "bg-destructive", label: <T>T3 idle</T> },
+] as const;
+
+const pad2 = (value: number) => String(value).padStart(2, "0");
+
+const bucketTotalBytes = (bucket: TrafficTimelineBucket) =>
+  bucket.t3ActiveBytes + bucket.externalMeteredBytes + bucket.t3IdleBytes + bucket.otherBytes;
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -59,29 +71,19 @@ function formatBytes(bytes: number): string {
 
 function formatClockTime(epochMs: number): string {
   const date = new Date(epochMs);
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  const ss = String(date.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
 function formatBucketLabel(epochMs: number, windowHours: number): string {
   const date = new Date(epochMs);
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  if (windowHours <= 24) return `${hh}:${mm}`;
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${m}/${d} ${hh}:00`;
+  const hh = pad2(date.getHours());
+  if (windowHours <= 24) return `${hh}:${pad2(date.getMinutes())}`;
+  return `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${hh}:00`;
 }
 
 function formatShortDateTime(epochMs: number): string {
   const date = new Date(epochMs);
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  return `${m}-${d} ${hh}:${mm}`;
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
 function reasonBadgeVariant(
@@ -95,12 +97,52 @@ function reasonBadgeVariant(
   return "secondary";
 }
 
-function alertSeverityVariant(
-  severity: TrafficAlertRecord["severity"],
-): "error" | "warning" | "info" {
-  if (severity === "critical") return "error";
-  if (severity === "warn") return "warning";
-  return "info";
+function TrafficRankingList(props: {
+  readonly empty: ReactNode;
+  readonly items: ReadonlyArray<{
+    readonly key: string;
+    readonly name: string;
+    readonly badges: ReactNode;
+    readonly totalBytes: number;
+    readonly barClass: string;
+    readonly detail: ReactNode;
+  }>;
+}) {
+  if (props.items.length === 0) {
+    return <div className="py-8 text-center text-xs text-muted-foreground">{props.empty}</div>;
+  }
+  const maxBytes = props.items[0]?.totalBytes || 1;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {props.items.map((item) => (
+        <div
+          key={item.key}
+          className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/50 px-2.5 py-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate font-mono text-foreground">{item.name}</span>
+              {item.badges}
+            </div>
+            <span className="shrink-0 font-mono font-medium text-foreground tabular-nums">
+              {formatBytes(item.totalBytes)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+              <div
+                className={cn("h-full rounded-full", item.barClass)}
+                style={{ width: `${Math.max(2, Math.round((item.totalBytes / maxBytes) * 100))}%` }}
+              />
+            </div>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+              {item.detail}
+            </span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function TrafficPage() {
@@ -129,99 +171,73 @@ export function TrafficPage() {
     activeEnvironmentId !== null &&
     readEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope);
 
-  const snapshotAtom =
+  const snapshotQuery = useEnvironmentQuery(
     activeEnvironmentId !== null && canReadDiagnostics
       ? serverEnvironment.trafficSnapshot({
           environmentId: activeEnvironmentId,
           input: { windowHours },
         })
-      : null;
-
-  const snapshotResult = useAtomValue(snapshotAtom ?? EMPTY_TRAFFIC_RESULT_ATOM);
-  const snapshot: TrafficSnapshot | null = AsyncResult.getOrElse(snapshotResult, () => null);
-  const isRefreshing = snapshotResult.waiting;
+      : null,
+  );
+  const snapshot = snapshotQuery.data;
+  const isRefreshing = snapshotQuery.isPending;
+  const refreshSnapshot = snapshotQuery.refresh;
 
   const diagnoseTraffic = useAtomCommand(serverEnvironment.diagnoseTraffic);
   const acknowledgeAlerts = useAtomCommand(serverEnvironment.acknowledgeTrafficAlerts);
   const resetCircuitBreaker = useAtomCommand(serverEnvironment.resetTrafficCircuitBreaker);
 
-  const refreshSnapshot = () => {
-    if (snapshotAtom !== null) {
-      appAtomRegistry.refresh(snapshotAtom);
-    }
-  };
-
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- poll traffic snapshot every 10s while the traffic monitor modal is open
   useEffect(() => {
-    if (snapshotAtom === null) return;
-    const timer = globalThis.setInterval(() => {
-      appAtomRegistry.refresh(snapshotAtom);
-    }, 10_000);
+    if (activeEnvironmentId === null || !canReadDiagnostics) return;
+    const timer = globalThis.setInterval(refreshSnapshot, 10_000);
     return () => globalThis.clearInterval(timer);
-  }, [snapshotAtom]);
+  }, [activeEnvironmentId, canReadDiagnostics, refreshSnapshot]);
 
-  const handleDiagnose = () => {
-    if (activeEnvironmentId === null || !canOperate || isDiagnosing) return;
-    setIsDiagnosing(true);
-    void diagnoseTraffic({
-      environmentId: activeEnvironmentId,
-      input: { windowHours },
-    }).finally(() => {
-      setIsDiagnosing(false);
+  const runAction = (
+    busy: boolean,
+    setBusy: (value: boolean) => void,
+    run: (environmentId: EnvironmentId) => Promise<unknown>,
+  ) => {
+    if (activeEnvironmentId === null || !canOperate || busy) return;
+    setBusy(true);
+    void run(activeEnvironmentId).finally(() => {
+      setBusy(false);
       refreshSnapshot();
     });
   };
 
-  const handleAcknowledge = (alertId?: number) => {
-    if (activeEnvironmentId === null || !canOperate || isAcknowledging) return;
-    setIsAcknowledging(true);
-    void acknowledgeAlerts({
-      environmentId: activeEnvironmentId,
-      input: alertId === undefined ? {} : { alertId },
-    }).finally(() => {
-      setIsAcknowledging(false);
-      refreshSnapshot();
-    });
+  const handleDiagnose = () =>
+    runAction(isDiagnosing, setIsDiagnosing, (environmentId) =>
+      diagnoseTraffic({ environmentId, input: { windowHours } }),
+    );
+
+  const handleAcknowledge = (alertId?: number) =>
+    runAction(isAcknowledging, setIsAcknowledging, (environmentId) =>
+      acknowledgeAlerts({ environmentId, input: alertId === undefined ? {} : { alertId } }),
+    );
+
+  const handleResetBreaker = (threadId?: string) =>
+    runAction(isResetting, setIsResetting, (environmentId) =>
+      resetCircuitBreaker({ environmentId, input: threadId === undefined ? {} : { threadId } }),
+    );
+
+  const windowLabels: Readonly<Record<WindowHoursChoice, string>> = {
+    1: gt`1h`,
+    6: gt`6h`,
+    24: gt`24h`,
+    168: gt`7d`,
   };
 
-  const handleResetBreaker = (threadId?: string) => {
-    if (activeEnvironmentId === null || !canOperate || isResetting) return;
-    setIsResetting(true);
-    void resetCircuitBreaker({
-      environmentId: activeEnvironmentId,
-      input: threadId === undefined ? {} : { threadId },
-    }).finally(() => {
-      setIsResetting(false);
-      refreshSnapshot();
-    });
-  };
-
-  const windowLabel = (hours: WindowHoursChoice): string => {
-    if (hours === 1) return gt`1h`;
-    if (hours === 6) return gt`6h`;
-    if (hours === 24) return gt`24h`;
-    return gt`7d`;
-  };
-
-  const reasonLabel = (reason: TrafficColdStartReason): string => {
-    switch (reason) {
-      case "turn":
-        return gt`Turn`;
-      case "quota_renew":
-        return gt`Quota renew`;
-      case "manual_refresh":
-        return gt`Manual refresh`;
-      case "auth":
-        return gt`Auth`;
-      case "history_sync":
-        return gt`History sync`;
-      case "probe":
-        return gt`Probe`;
-      case "title":
-        return gt`Title`;
-      case "other":
-        return gt`Other`;
-    }
+  const reasonLabels: Readonly<Record<TrafficColdStartReason, string>> = {
+    turn: gt`Turn`,
+    quota_renew: gt`Quota renew`,
+    manual_refresh: gt`Manual refresh`,
+    auth: gt`Auth`,
+    history_sync: gt`History sync`,
+    probe: gt`Probe`,
+    title: gt`Title`,
+    other: gt`Other`,
   };
 
   const meteredPercent =
@@ -300,7 +316,7 @@ export function TrafficPage() {
             >
               {WINDOW_CHOICES.map((hours) => (
                 <Toggle key={hours} value={String(hours)}>
-                  {windowLabel(hours)}
+                  {windowLabels[hours]}
                 </Toggle>
               ))}
             </ToggleGroup>
@@ -429,33 +445,17 @@ export function TrafficPage() {
                       </span>
                     </div>
                     <div className="flex flex-col gap-1 pt-0.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-muted-foreground">
-                          <span className="size-2 rounded-full bg-primary" />
-                          <T>T3 active</T>
-                        </span>
-                        <span className="font-mono font-medium text-foreground tabular-nums">
-                          {formatBytes(snapshot.kpis.t3ActiveBytes)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-muted-foreground">
-                          <span className="size-2 rounded-full bg-warning" />
-                          <T>External metered</T>
-                        </span>
-                        <span className="font-mono font-medium text-foreground tabular-nums">
-                          {formatBytes(snapshot.kpis.externalMeteredBytes)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-muted-foreground">
-                          <span className="size-2 rounded-full bg-destructive" />
-                          <T>T3 idle</T>
-                        </span>
-                        <span className="font-mono font-medium text-foreground tabular-nums">
-                          {formatBytes(snapshot.kpis.t3IdleBytes)}
-                        </span>
-                      </div>
+                      {TRAFFIC_SERIES.map((series) => (
+                        <div key={series.key} className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5 text-muted-foreground">
+                            <span className={cn("size-2 rounded-full", series.dotClass)} />
+                            {series.label}
+                          </span>
+                          <span className="font-mono font-medium text-foreground tabular-nums">
+                            {formatBytes(snapshot.kpis[series.key])}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
 
@@ -551,105 +551,47 @@ export function TrafficPage() {
                     </div>
 
                     {rankingTab === "domains" ? (
-                      snapshot.topDomains.length === 0 ? (
-                        <div className="py-8 text-center text-xs text-muted-foreground">
-                          <T>No domain traffic recorded in this window.</T>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-1.5">
-                          {snapshot.topDomains.slice(0, 10).map((row) => {
-                            const maxBytes = snapshot.topDomains[0]?.totalBytes || 1;
-                            const pct = Math.max(2, Math.round((row.totalBytes / maxBytes) * 100));
-                            return (
-                              <div
-                                key={`${row.host}:${row.proxy}`}
-                                className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/50 px-2.5 py-1.5"
-                              >
-                                <div className="flex items-center justify-between gap-2 text-xs">
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <span className="truncate font-mono text-foreground">
-                                      {row.host}
-                                    </span>
-                                    <Badge
-                                      size="sm"
-                                      variant={row.metered ? "warning" : "secondary"}
-                                    >
-                                      {row.proxy}
-                                    </Badge>
-                                  </div>
-                                  <span className="shrink-0 font-mono font-medium text-foreground tabular-nums">
-                                    {formatBytes(row.totalBytes)}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
-                                    <div
-                                      className={cn(
-                                        "h-full rounded-full",
-                                        row.metered ? "bg-warning" : "bg-primary",
-                                      )}
-                                      style={{ width: `${pct}%` }}
-                                    />
-                                  </div>
-                                  <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                                    {gt`${{ count: row.connections }} conn`} ·{" "}
-                                    {row.processes.slice(0, 2).join(", ")}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )
-                    ) : snapshot.topProcesses.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-muted-foreground">
-                        <T>No process traffic recorded in this window.</T>
-                      </div>
+                      <TrafficRankingList
+                        empty={<T>No domain traffic recorded in this window.</T>}
+                        items={snapshot.topDomains.slice(0, 10).map((row) => ({
+                          key: `${row.host}:${row.proxy}`,
+                          name: row.host,
+                          badges: (
+                            <Badge size="sm" variant={row.metered ? "warning" : "secondary"}>
+                              {row.proxy}
+                            </Badge>
+                          ),
+                          totalBytes: row.totalBytes,
+                          barClass: row.metered ? "bg-warning" : "bg-primary",
+                          detail: (
+                            <>
+                              {gt`${{ count: row.connections }} conn`} ·{" "}
+                              {row.processes.slice(0, 2).join(", ")}
+                            </>
+                          ),
+                        }))}
+                      />
                     ) : (
-                      <div className="flex flex-col gap-1.5">
-                        {snapshot.topProcesses.slice(0, 10).map((row) => {
-                          const maxBytes = snapshot.topProcesses[0]?.totalBytes || 1;
-                          const pct = Math.max(2, Math.round((row.totalBytes / maxBytes) * 100));
-                          return (
-                            <div
-                              key={`${row.process}:${row.proxy}`}
-                              className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/50 px-2.5 py-1.5"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <span className="truncate font-mono text-foreground">
-                                    {row.process}
-                                  </span>
-                                  <Badge size="sm" variant={row.isT3 ? "info" : "outline"}>
-                                    {row.isT3 ? <T>T3</T> : <T>External</T>}
-                                  </Badge>
-                                  <Badge size="sm" variant={row.metered ? "warning" : "secondary"}>
-                                    {row.proxy}
-                                  </Badge>
-                                </div>
-                                <span className="shrink-0 font-mono font-medium text-foreground tabular-nums">
-                                  {formatBytes(row.totalBytes)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
-                                  <div
-                                    className={cn(
-                                      "h-full rounded-full",
-                                      row.isT3 ? "bg-primary" : "bg-warning",
-                                    )}
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                                <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                                  ↑ {formatBytes(row.uploadBytes)} · ↓{" "}
-                                  {formatBytes(row.downloadBytes)}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <TrafficRankingList
+                        empty={<T>No process traffic recorded in this window.</T>}
+                        items={snapshot.topProcesses.slice(0, 10).map((row) => ({
+                          key: `${row.process}:${row.proxy}`,
+                          name: row.process,
+                          badges: (
+                            <>
+                              <Badge size="sm" variant={row.isT3 ? "info" : "outline"}>
+                                {row.isT3 ? <T>T3</T> : <T>External</T>}
+                              </Badge>
+                              <Badge size="sm" variant={row.metered ? "warning" : "secondary"}>
+                                {row.proxy}
+                              </Badge>
+                            </>
+                          ),
+                          totalBytes: row.totalBytes,
+                          barClass: row.isT3 ? "bg-primary" : "bg-warning",
+                          detail: `↑ ${formatBytes(row.uploadBytes)} · ↓ ${formatBytes(row.downloadBytes)}`,
+                        }))}
+                      />
                     )}
                   </div>
 
@@ -692,7 +634,7 @@ export function TrafficPage() {
                                   row.whitelisted,
                                 )}
                               >
-                                {reasonLabel(row.reason)}
+                                {reasonLabels[row.reason]}
                               </Badge>
                               {row.isIdle && !row.whitelisted ? (
                                 <Badge size="sm" variant="destructive">
@@ -759,7 +701,7 @@ export function TrafficPage() {
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge size="sm" variant={alertSeverityVariant(alert.severity)}>
+                              <Badge size="sm" variant={ALERT_SEVERITY_VARIANT[alert.severity]}>
                                 {alert.severity.toUpperCase()}
                               </Badge>
                               <span className="font-medium text-foreground">{alert.title}</span>
@@ -831,11 +773,7 @@ function TrafficTimelineCard({
   readonly onHoverIndex: (index: number | null) => void;
 }) {
   const gt = useGT();
-  const maxBytes = buckets.reduce((max, bucket) => {
-    const total =
-      bucket.t3ActiveBytes + bucket.externalMeteredBytes + bucket.t3IdleBytes + bucket.otherBytes;
-    return total > max ? total : max;
-  }, 1);
+  const maxBytes = buckets.reduce((max, bucket) => Math.max(max, bucketTotalBytes(bucket)), 1);
 
   const hovered =
     hoveredIndex !== null && hoveredIndex >= 0 && hoveredIndex < buckets.length
@@ -850,30 +788,19 @@ function TrafficTimelineCard({
             <T>Traffic timeline</T>
           </span>
           <div className="flex flex-wrap items-center gap-2.5 text-muted-foreground">
-            <span className="flex items-center gap-1">
-              <span className="size-2 rounded-full bg-primary" />
-              <T>T3 active</T>
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="size-2 rounded-full bg-warning" />
-              <T>External metered</T>
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="size-2 rounded-full bg-destructive" />
-              <T>T3 idle</T>
-            </span>
+            {TRAFFIC_SERIES.map((series) => (
+              <span key={series.key} className="flex items-center gap-1">
+                <span className={cn("size-2 rounded-full", series.dotClass)} />
+                {series.label}
+              </span>
+            ))}
           </div>
         </div>
         <div className="font-mono text-muted-foreground tabular-nums">
           {hovered ? (
             <span>
               {formatBucketLabel(hovered.bucketStartMs, windowHours)} ·{" "}
-              {formatBytes(
-                hovered.t3ActiveBytes +
-                  hovered.externalMeteredBytes +
-                  hovered.t3IdleBytes +
-                  hovered.otherBytes,
-              )}
+              {formatBytes(bucketTotalBytes(hovered))}
               {hovered.coldStarts > 0
                 ? ` · ${gt`${{ count: hovered.coldStarts }} cold starts`}`
                 : ""}
@@ -894,11 +821,7 @@ function TrafficTimelineCard({
         onMouseLeave={() => onHoverIndex(null)}
       >
         {buckets.map((bucket, index) => {
-          const total =
-            bucket.t3ActiveBytes +
-            bucket.externalMeteredBytes +
-            bucket.t3IdleBytes +
-            bucket.otherBytes;
+          const total = bucketTotalBytes(bucket);
           const totalPct = total > 0 ? Math.max(4, Math.round((total / maxBytes) * 100)) : 0;
           const activePct = total > 0 ? (bucket.t3ActiveBytes / total) * 100 : 0;
           const externalPct = total > 0 ? (bucket.externalMeteredBytes / total) * 100 : 0;
