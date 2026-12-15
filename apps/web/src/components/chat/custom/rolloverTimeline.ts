@@ -8,95 +8,76 @@ import { type M, msg } from "gt-react";
 import type { TimelineEntry } from "~/session-logic";
 import type { MessagesTimelineRow } from "../MessagesTimeline.logic";
 
-export function hasStrongRollbackTarget(providerThread: OrchestrationV2ProviderThread): boolean {
-  return (
-    providerThread.providerSessionId !== null ||
-    providerThread.nativeThreadRef?.strength === "strong"
-  );
-}
+export const hasStrongRollbackTarget = (pt: OrchestrationV2ProviderThread): boolean =>
+  pt.providerSessionId !== null || pt.nativeThreadRef?.strength === "strong";
 
 export function deriveRollbackableProviderCores(
   projection: ThreadStructure,
-  activeProviderThread: OrchestrationV2ProviderThread,
+  active: OrchestrationV2ProviderThread,
 ): { readonly coreIds: ReadonlySet<string>; readonly allowInitialRevert: boolean } {
-  const coreIds = new Set<string>([activeProviderThread.id]);
-  let earliestCore: OrchestrationV2ProviderThread | undefined;
-  for (const candidate of projection.providerThreads) {
+  const coreIds = new Set<string>([active.id]);
+  let earliest: OrchestrationV2ProviderThread | undefined;
+  for (const c of projection.providerThreads) {
+    if (c.ownerNodeId !== null || c.providerInstanceId !== active.providerInstanceId) continue;
     if (
-      candidate.ownerNodeId !== null ||
-      candidate.providerInstanceId !== activeProviderThread.providerInstanceId
+      c.driver === active.driver &&
+      c.nativeHistoryPrunedAt == null &&
+      c.status !== "closed" &&
+      hasStrongRollbackTarget(c)
     ) {
-      continue;
+      coreIds.add(c.id);
     }
     if (
-      candidate.driver === activeProviderThread.driver &&
-      candidate.nativeHistoryPrunedAt == null &&
-      candidate.status !== "closed" &&
-      hasStrongRollbackTarget(candidate)
+      c.firstRunOrdinal !== null &&
+      (!earliest || c.firstRunOrdinal < (earliest.firstRunOrdinal ?? Infinity))
     ) {
-      coreIds.add(candidate.id);
-    }
-    if (
-      candidate.firstRunOrdinal !== null &&
-      (earliestCore === undefined ||
-        candidate.firstRunOrdinal < (earliestCore.firstRunOrdinal ?? Infinity))
-    ) {
-      earliestCore = candidate;
+      earliest = c;
     }
   }
-  return {
-    coreIds,
-    allowInitialRevert: earliestCore === undefined || earliestCore.nativeHistoryPrunedAt == null,
-  };
+  return { coreIds, allowInitialRevert: !earliest || earliest.nativeHistoryPrunedAt == null };
 }
 
 export function collectRolloverRuns(
-  timelineEntries: ReadonlyArray<TimelineEntry>,
+  entries: readonly TimelineEntry[],
 ): Map<RunId, OrchestrationV2RolloverKind> {
-  const rolloverRuns = new Map<RunId, OrchestrationV2RolloverKind>();
-  for (const entry of timelineEntries) {
-    if (
-      entry.kind === "message" &&
-      entry.message.runId !== null &&
-      entry.message.rolloverKind !== undefined
-    ) {
-      rolloverRuns.set(entry.message.runId, entry.message.rolloverKind);
+  const runs = new Map<RunId, OrchestrationV2RolloverKind>();
+  for (const e of entries) {
+    if (e.kind === "message" && e.message.runId !== null && e.message.rolloverKind !== undefined) {
+      runs.set(e.message.runId, e.message.rolloverKind);
     }
   }
-  return rolloverRuns;
+  return runs;
 }
 
-export function buildRolloverTimelineRow(input: {
-  readonly rolloverKind: OrchestrationV2RolloverKind | undefined;
-  readonly runId: RunId;
-  readonly entry: Extract<TimelineEntry, { kind: "message" }>;
-  readonly isWorking: boolean;
-  readonly unsettledRunId: RunId | null;
-  readonly resolve: M;
-}): Extract<MessagesTimelineRow, { kind: "context-compaction" }> | null {
-  if (input.entry.message.role !== "user") return null;
-  const pending = input.isWorking && input.runId === input.unsettledRunId;
-  if (input.rolloverKind === "anchor") {
+export function buildRolloverTimelineRow(
+  rolloverRuns: ReadonlyMap<RunId, OrchestrationV2RolloverKind>,
+  entry: Extract<TimelineEntry, { kind: "message" }>,
+  pending: boolean,
+  resolve: M,
+): Extract<MessagesTimelineRow, { kind: "context-compaction" }> | null {
+  const runId = entry.message.runId;
+  const rolloverKind = runId !== null ? rolloverRuns.get(runId) : undefined;
+  if (runId === null || entry.message.role !== "user") return null;
+  if (rolloverKind === "anchor") {
     return {
       kind: "context-compaction",
-      id: `rollover-anchor:${input.runId}`,
-      createdAt: input.entry.createdAt,
-      label: pending
-        ? input.resolve(msg("Rolling over session"))
-        : input.resolve(msg("Session rolled over · context carried over")),
+      id: `rollover-anchor:${runId}`,
+      createdAt: entry.createdAt,
+      label: resolve(
+        pending ? msg("Rolling over session") : msg("Session rolled over · context carried over"),
+      ),
       tokenCounts: null,
       active: pending,
     };
   }
-  if (input.rolloverKind === "summary_request" && pending) {
-    return {
-      kind: "context-compaction",
-      id: `rollover-summary:${input.runId}`,
-      createdAt: input.entry.createdAt,
-      label: input.resolve(msg("Preparing session handoff")),
-      tokenCounts: null,
-      active: true,
-    };
-  }
-  return null;
+  return rolloverKind === "summary_request" && pending
+    ? {
+        kind: "context-compaction",
+        id: `rollover-summary:${runId}`,
+        createdAt: entry.createdAt,
+        label: resolve(msg("Preparing session handoff")),
+        tokenCounts: null,
+        active: true,
+      }
+    : null;
 }

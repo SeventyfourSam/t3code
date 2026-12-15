@@ -169,10 +169,7 @@ import {
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
-import {
-  threadProviderStyle,
-  useChatViewTranslationOptimistic,
-} from "./chat/custom/ThreadTranslation";
+import * as CustomTr from "./chat/custom/ThreadTranslation";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -1674,12 +1671,10 @@ export default function ChatView(props: ChatViewProps) {
       composerModelSelectionApplies ? composerSelectedModelSelection : null,
       activeThread?.modelSelection,
     ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
+  const convInstanceId =
+    activeProviderThread?.providerInstanceId ?? activeRuntime?.providerInstanceId;
   const conversationProviderStatus =
-    providerStatuses.find(
-      (status) =>
-        status.instanceId ===
-        (activeProviderThread?.providerInstanceId ?? activeRuntime?.providerInstanceId),
-    ) ?? activeProviderStatus;
+    providerStatuses.find((status) => status.instanceId === convInstanceId) ?? activeProviderStatus;
   const supportsConversationRollback =
     canOperateThread &&
     activeProviderThread?.driver !== "antigravity" &&
@@ -1778,7 +1773,7 @@ export default function ChatView(props: ChatViewProps) {
     threadError,
   });
   const { visibleOptimisticUserMessages, isTimelineSendBusy, timelineDispatchStartedAt } =
-    useChatViewTranslationOptimistic(
+    CustomTr.useChatViewTranslationOptimistic(
       activeThreadKey ?? routeThreadKey,
       optimisticUserMessages,
       isSendBusy,
@@ -4050,10 +4045,7 @@ export default function ChatView(props: ChatViewProps) {
         style={
           {
             "--chat-header-height": embedded ? "0px" : "var(--workspace-topbar-height)",
-            ...threadProviderStyle(
-              conversationProviderStatus?.driver ?? selectedProvider,
-              conversationProviderStatus?.accentColor,
-            ),
+            ...CustomTr.threadProviderStyle(conversationProviderStatus, selectedProvider),
           } as CSSProperties
         }
         inert={rightPanelMaximized}
@@ -4376,9 +4368,7 @@ export default function ChatView(props: ChatViewProps) {
                                     instanceId={activeProviderInstanceId}
                                     model={activeUsageModel}
                                     providers={providerStatuses}
-                                    sources={
-                                      serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES
-                                    }
+                                    sources={serverConfig?.usageLimitSources}
                                     canCompact={!compactDisabled && canOperateThread}
                                     isWorking={isWorking}
                                     onCompact={onComposerCompactContextStable}
@@ -4727,12 +4717,8 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   onComposerFocusRequest={scheduleComposerFocusStable}
                   {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
-                  {...(isServerThread
-                    ? {
-                        onOpenSession: addSessionSurfaceStable,
-                        projection: serverProjection,
-                      }
-                    : {})}
+                  onOpenSession={isServerThread ? addSessionSurfaceStable : undefined}
+                  projection={isServerThread ? serverProjection : undefined}
                   onRunProjectScript={runProjectScriptStable}
                   onAddProjectScript={saveProjectScriptStable}
                   onUpdateProjectScript={updateProjectScriptStable}

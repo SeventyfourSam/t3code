@@ -45,13 +45,8 @@ export function HtmlRenderFrame(props: {
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const gt = useGT();
-  const translation = useTranslatedHtmlRender(
-    props.threadRef ?? null,
-    props.itemId,
-    props.htmlRender,
-  );
-  const activeHtmlRender = translation.htmlRender;
-  const { attachmentId, title } = activeHtmlRender;
+  const tr = useTranslatedHtmlRender(props.threadRef ?? null, props.itemId, props.htmlRender);
+  const { attachmentId, title } = tr.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   const observeBox = (box: HTMLDivElement) => {
     setWidth(box.clientWidth);
@@ -63,7 +58,7 @@ export function HtmlRenderFrame(props: {
   const [contentHeight, setContentHeight] = useState(() =>
     measuredContentHeights.get(attachmentId),
   );
-  const height = htmlRenderFrameHeight(activeHtmlRender, width, contentHeight);
+  const height = htmlRenderFrameHeight(tr.htmlRender, width, contentHeight);
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,
@@ -118,10 +113,10 @@ export function HtmlRenderFrame(props: {
           <div
             className={cn(
               "absolute end-2 top-2 flex items-center gap-1 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100",
-              translation.isTranslating ? "opacity-100" : "opacity-0",
+              tr.isTranslating ? "opacity-100" : "opacity-0",
             )}
           >
-            {translation.action}
+            {tr.action}
             <SharedTooltipTrigger
               render={
                 <Button
@@ -159,7 +154,7 @@ export function HtmlRenderFrame(props: {
           {expandedSrc !== null ? (
             <HtmlRenderDialog
               src={expandedSrc}
-              htmlRender={activeHtmlRender}
+              htmlRender={tr.htmlRender}
               threadRef={props.threadRef}
               onClose={() => setExpandedSrc(null)}
             />

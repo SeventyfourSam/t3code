@@ -303,6 +303,7 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import { CustomSidebarTree, useCustomSidebarTree } from "./sidebar/custom/CustomSidebar";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -980,7 +981,8 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
-export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+export default function Sidebar(props: { routeReveal: SidebarRouteReveal; customTree?: boolean }) {
+  const { routeReveal, customTree = false } = props;
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -1409,7 +1411,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: allOrderedThreadKeys,
-    threadByKey,
+    threadByKey: listThreadByKey,
     settledThreadKeys,
     snoozedThreadKeys,
     sectionByThreadKey,
@@ -1564,7 +1566,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const orderedThreadKeysRef = useRef(orderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
-  const threadByKeyRef = useRef(threadByKey);
+  const threadByKeyRef = useRef(listThreadByKey);
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
 
@@ -1573,11 +1575,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeDraftIdForRows,
     draftTerminalLabels,
   );
+  const custom = useCustomSidebarTree(customTree, {
+    scopedProjectKeys,
+    searchableThreads,
+    draftIds,
+    routeDraftId: routeDraftIdForRows,
+    routeRowThreadKey,
+    routeDraftThread,
+    searchKeys: isSearchingThreads ? threadSearchResultKeys : null,
+    baseSections: sectionByThreadKey,
+  });
+  const threadByKey = custom?.threadByKey ?? listThreadByKey;
+
   // Draft rows sit above the threads, so jumps and traversal reach them first.
   // Search hides them, so they drop out while it is open.
   const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
-  const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
+  const orderedRowKeys = custom?.orderedRowKeys ?? [
+    ...draftIdByRowKey.keys(),
+    ...orderedThreadKeys,
+  ];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
 
@@ -1662,6 +1679,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
     );
     const query = threadSearch.query;
+    custom?.revealThread(thread);
     navigateToThread(ref);
     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
   };
@@ -1934,6 +1952,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Folder rows drag out to the composer or onto another project's folder. Folders own their
   // order, so nothing sorts in the list.
   const isContextDrag =
+    customTree ||
     projectFolders !== null ||
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
@@ -2097,11 +2116,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
-    orderedThreadKeysRef.current = orderedThreadKeys;
+    orderedThreadKeysRef.current = custom?.orderedThreadKeys ?? orderedThreadKeys;
     threadByKeyRef.current = threadByKey;
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
-    sectionByThreadKeyRef.current = sectionByThreadKey;
+    sectionByThreadKeyRef.current = custom?.sectionByThreadKey ?? sectionByThreadKey;
   });
   const startActionSweep = useStableCallback(
     (threadRef: ScopedThreadRef, action: SidebarSweepAction, event: PointerEvent) => {
@@ -2229,6 +2248,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
     contextDragKeyRef.current = activeKey;
+    if (customTree) return;
     // A group moves within its section only, so its drag shows no section labels.
     const draggedGroup = groupOutlines.has(activeKey);
     const activeSection =
@@ -3567,7 +3587,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       // The folder sidebar's header button always opens the picker.
-      scopedProjectGroups: boringSidebarEnabled ? [] : scopedProjectGroups,
+      scopedProjectGroups: boringSidebarEnabled && !customTree ? [] : scopedProjectGroups,
       viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
     });
     if (scopedProjectRef) {
@@ -3751,7 +3771,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {showEmptyState ? (
+          {(customTree ? !isSearchingThreads && projects.length === 0 : showEmptyState) ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3818,6 +3838,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   role="presentation"
                   className={cn(
                     "relative flex flex-col gap-px",
+                    customTree && "[&_[data-testid=sidebar-row-folder]]:ps-16",
                     sidebarListItems.length > 0 && "flex-1",
                     actionSweep !== null && "**:pointer-events-none",
                     // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
@@ -3850,7 +3871,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       );
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
-                      const outline = outlines.get(threadKey);
+                      const outline = customTree ? undefined : outlines.get(threadKey);
                       const rowVariant = outline
                         ? "outline"
                         : folderRow
@@ -3867,7 +3888,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           contextDrag={isContextDrag}
                           sortableDisabled={
                             renamingThreadKey === threadKey ||
-                            !draggableThreadKeys.has(threadKey) ||
+                            (!customTree && !draggableThreadKeys.has(threadKey)) ||
                             optimisticDrop !== null
                           }
                           thread={thread}
@@ -3973,6 +3994,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         />
                       );
                     };
+                    if (custom)
+                      return (
+                        <CustomSidebarTree
+                          tree={custom}
+                          renderThreadRow={renderThreadRow}
+                          routeDraftComposer={routeDraftComposer}
+                          jumpLabelByKey={showJumpHints ? jumpLabelByKey : null}
+                          onNavigateToDraft={navigateToDraft}
+                          onDraftContextMenu={handleDraftContextMenu}
+                          onNewThread={handleNewThread}
+                          onOpenProjectSettings={openProjectSettings}
+                          onCopyPath={copyPathToClipboard}
+                        />
+                      );
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
                     const items: ReactNode[] = [

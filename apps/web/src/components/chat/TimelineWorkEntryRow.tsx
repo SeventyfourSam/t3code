@@ -920,11 +920,8 @@ function QuestionAnswerHistory({
   questions: ReturnType<typeof userInputRequestQuestions>;
 }) {
   const { activeThreadEnvironmentId, threadRef, turnItemSource } = use(TimelineRowCtx);
-  const { answer, action: translationAction } = useTranslatedQuestionAnswer(
-    turnItemSource ? null : threadRef,
-    itemId,
-    rawAnswer,
-  );
+  const tr = useTranslatedQuestionAnswer(turnItemSource ? null : threadRef, itemId, rawAnswer);
+  const { answer } = tr;
   const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
   const attachments = Object.values(answer.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
@@ -972,7 +969,7 @@ function QuestionAnswerHistory({
           </div>
         );
       })}
-      {translationAction}
+      {tr.action}
     </div>
   );
 }

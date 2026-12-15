@@ -10,15 +10,9 @@ import {
 describe("deriveMessagesTimelineRows (custom)", () => {
   it("shows each compaction trigger as one live status, then a reasoned token divider", () => {
     const fixture = makeStreamingTimelineFixture();
-    const [history0, history1, history2, liveUser, , liveAssistant] = fixture.visibleTurnItems;
+    const [h0, h1, h2, liveUser, , liveAssistant] = fixture.visibleTurnItems;
     if (liveUser?.item.type !== "user_message" || liveAssistant?.item.type !== "assistant_message")
       throw new Error("Expected live fixture items");
-    const compactPrompt = (
-      idleCompaction: "beforeCacheExpires" | "onReturn" | "contextGuardian" | undefined,
-    ) => ({
-      ...liveUser,
-      item: { ...liveUser.item, text: "/compact", idleCompaction },
-    });
     const compaction = {
       ...liveAssistant,
       item: {
@@ -28,10 +22,14 @@ describe("deriveMessagesTimelineRows (custom)", () => {
         beforeTokenCount: 899_000,
       },
     };
-    const rowsFor = (visibleTurnItems: OrchestrationV2ProjectedTurnItem[], isWorking = true) =>
+    const terminalCompaction = {
+      ...compaction,
+      item: { ...compaction.item, status: "completed" as const, afterTokenCount: 19_000 },
+    };
+    const rowsFor = (items: OrchestrationV2ProjectedTurnItem[], isWorking = true) =>
       deriveMessagesTimelineRows({
         timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
-          visibleTurnItems: [history0!, history1!, history2!, ...visibleTurnItems],
+          visibleTurnItems: [h0!, h1!, h2!, ...items],
           optimisticMessages: [],
         }),
         isWorking,
@@ -46,51 +44,31 @@ describe("deriveMessagesTimelineRows (custom)", () => {
         turnDiffSummaries: [],
         supportsConversationRollback: false,
       });
+    const afterHistory = (rows: ReturnType<typeof rowsFor>) =>
+      rows.slice(rows.findIndex((r) => r.id.includes("history-assistant")) + 1);
 
-    // Only compacting on return holds a sent message back, so only it speaks through the working
-    // row; the others keep their live divider.
     for (const [reason, live, title] of [
       [
         "beforeCacheExpires",
-        {
-          kind: "context-compaction",
-          active: true,
-          label: "Compacting before the cache expires…",
-        },
+        { kind: "context-compaction", active: true, label: "Compacting before the cache expires…" },
         "Auto-compacted before cache expiry",
       ],
       [
         "contextGuardian",
-        {
-          kind: "context-compaction",
-          active: true,
-          label: "Auto-compacting context…",
-        },
+        { kind: "context-compaction", active: true, label: "Auto-compacting context…" },
         "Auto-compacted context",
       ],
       ["onReturn", { kind: "working", compacting: true }, "Context compacted before sending"],
       [undefined, { kind: "context-compaction", active: true }, undefined],
     ] as const) {
-      const prompt = compactPrompt(reason);
-      for (const rows of [rowsFor([prompt]), rowsFor([prompt, compaction])]) {
-        const liveRows = rows.slice(
-          rows.findIndex((row) => row.id.includes("history-assistant")) + 1,
-        );
-        expect(liveRows).toMatchObject([live]);
-      }
-      const completed = rowsFor(
-        [
-          prompt,
-          {
-            ...compaction,
-            item: { ...compaction.item, status: "completed", afterTokenCount: 19_000 },
-          },
-        ],
-        false,
-      );
-      const liveRows = completed.slice(
-        completed.findIndex((row) => row.id.includes("history-assistant")) + 1,
-      );
+      const prompt = {
+        ...liveUser,
+        item: { ...liveUser.item, text: "/compact", idleCompaction: reason },
+      };
+      for (const rows of [rowsFor([prompt]), rowsFor([prompt, compaction])])
+        expect(afterHistory(rows)).toMatchObject([live]);
+
+      const liveRows = afterHistory(rowsFor([prompt, terminalCompaction], false));
       expect(liveRows).toMatchObject([
         {
           kind: "context-compaction",
@@ -99,25 +77,17 @@ describe("deriveMessagesTimelineRows (custom)", () => {
         },
       ]);
       expect(liveRows[0]?.kind === "context-compaction" ? liveRows[0].title : null).toBe(title);
-      const terminalCompaction = {
-        ...compaction,
-        item: { ...compaction.item, status: "completed" as const, afterTokenCount: 19_000 },
-      };
-      const finishingRows = rowsFor([prompt, terminalCompaction]);
-      const finishingLiveRows = finishingRows.slice(
-        finishingRows.findIndex((row) => row.id.includes("history-assistant")) + 1,
-      );
-      expect(finishingLiveRows).toEqual(liveRows);
-      const continuingRows = rowsFor([
+      expect(afterHistory(rowsFor([prompt, terminalCompaction]))).toEqual(liveRows);
+
+      const continuing = rowsFor([
         prompt,
         terminalCompaction,
         { ...liveAssistant, item: { ...liveAssistant.item, id: TurnItemId.make("continued") } },
       ]);
-      expect(continuingRows.filter((row) => row.kind === "context-compaction")).toHaveLength(1);
-      expect(continuingRows.filter((row) => row.kind === "working")).toMatchObject([
-        { kind: "working" },
-      ]);
-      expect(continuingRows.some((row) => row.kind === "working" && row.compacting)).toBe(false);
+      expect(continuing.filter((r) => r.kind === "context-compaction")).toHaveLength(1);
+      expect(continuing.filter((r) => r.kind === "working")).toMatchObject([{ kind: "working" }]);
+      expect(continuing.some((r) => r.kind === "working" && r.compacting)).toBe(false);
+
       const retries = rowsFor(
         [
           prompt,
@@ -135,10 +105,10 @@ describe("deriveMessagesTimelineRows (custom)", () => {
           },
         ],
         false,
-      ).filter((row) => row.kind === "context-compaction");
+      ).filter((r) => r.kind === "context-compaction");
       expect(retries).toHaveLength(2);
       expect(retries[0]).toMatchObject({ failed: true, failure: "retry needed" });
-      expect(new Set(retries.map((row) => row.id)).size).toBe(2);
+      expect(new Set(retries.map((r) => r.id)).size).toBe(2);
       const stable = computeStableMessagesTimelineRows(retries, { result: [], byId: new Map() });
       expect(computeStableMessagesTimelineRows(retries, stable).result).toEqual(retries);
     }

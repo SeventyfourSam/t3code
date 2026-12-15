@@ -1,6 +1,5 @@
 import type {
   EnvironmentId,
-  OrchestrationV2ContextFileEntry,
   OrchestrationV2ContextSegmentKey,
   OrchestrationV2ThreadSessionCoreMetrics,
   ThreadId,
@@ -17,8 +16,7 @@ import {
   LayersIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
-
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -29,9 +27,9 @@ import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatFullTimestamp } from "~/timestampFormat";
-import { formatSessionBytes as formatBytes } from "./ThreadDetailsSession";
+import { formatSessionBytes as fmtBytes } from "./ThreadDetailsSession";
 
-const DRIVER_LABELS: Readonly<Record<string, string>> = {
+const DRIVERS: Record<string, string> = {
   claudeAgent: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
@@ -43,8 +41,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   kiro: "Kiro",
   fx: "fx",
 };
-
-const SEGMENT_BAR_CLASS: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
+const SEG_CLS: Record<OrchestrationV2ContextSegmentKey, string> = {
   base_overhead: "bg-muted-foreground/60",
   tool_outputs: "bg-warning",
   tool_calls: "bg-info",
@@ -52,285 +49,246 @@ const SEGMENT_BAR_CLASS: Readonly<Record<OrchestrationV2ContextSegmentKey, strin
   conversation: "bg-success",
   other: "bg-border",
 };
-
-const SUGGESTION_SEVERITY_VARIANT = { high: "warning", warn: "secondary" } as const;
-
-const CORE_STATUS_DOT_CLASS = {
+const SEV_VAR = { high: "warning", warn: "secondary" } as const;
+const CORE_DOT = {
   active: "bg-success",
   hot_retained: "bg-info",
   retired: "bg-muted-foreground",
   pruned: "bg-muted-foreground",
 } as const;
+const CARD = "flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2";
+const ROW = "rounded-md border border-border/60 bg-background/60 px-2 py-1";
+const PILL =
+  "inline-flex items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums";
+const SUB = "flex flex-col gap-1 border-t border-border/60 pt-1.5";
+const MUTED = "text-2xs text-muted-foreground";
 
-const formatRunRange = (first: number | null, last: number | null) =>
-  first === null && last === null
-    ? null
-    : first !== null && last !== null && first !== last
-      ? `${first}-${last}`
-      : String(first ?? last);
-
-function formatCompactTokens(tokens: number): string {
-  const abs = Math.abs(tokens);
-  const sign = tokens < 0 ? "-" : "";
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}K`;
-  return `${sign}${abs}`;
-}
-
-const formatSignedTokens = (delta: number) =>
-  delta === 0 ? "0" : delta > 0 ? `+${formatCompactTokens(delta)}` : formatCompactTokens(delta);
-
-const formatDriverModel = (
-  driver: string | null | undefined,
-  model: string | null | undefined,
-  fallback = "",
-) => {
-  if (!driver) return fallback;
-  const label = DRIVER_LABELS[driver] ?? driver;
-  return model ? `${label} · ${model}` : label;
+const runRange = (a: number | null, b: number | null) =>
+  a === null && b === null ? null : a !== null && b !== null && a !== b ? `${a}-${b}` : `${a ?? b}`;
+const tok = (n: number) => {
+  const a = Math.abs(n),
+    s = n < 0 ? "-" : "";
+  return a >= 1e6
+    ? `${s}${(a / 1e6).toFixed(1)}M`
+    : a >= 1e3
+      ? `${s}${(a / 1e3).toFixed(a >= 1e5 ? 0 : 1)}K`
+      : `${s}${a}`;
 };
+const signedTok = (d: number) => (d === 0 ? "0" : d > 0 ? `+${tok(d)}` : tok(d));
+const driverModel = (d?: string | null, m?: string | null, fb = "") =>
+  !d ? fb : m ? `${DRIVERS[d] ?? d} · ${m}` : (DRIVERS[d] ?? d);
 
-function SectionHeader(props: { readonly title: ReactNode; readonly meta?: ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
-      {props.title}
-      {props.meta ?? null}
-    </div>
-  );
-}
-
-function PanelCard(props: { readonly className?: string; readonly children: ReactNode }) {
-  return (
-    <div
-      className={cn(
-        "flex flex-col gap-2 rounded-lg border border-border bg-secondary/30 p-2",
-        props.className,
-      )}
-    >
-      {props.children}
-    </div>
-  );
-}
-
-function LegendRow(props: {
-  readonly dotClass: string;
-  readonly label: ReactNode;
-  readonly value: ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-1.5">
-      <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
-        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-xs", props.dotClass)} />
-        <span className="truncate">{props.label}</span>
-      </span>
-      <span className="shrink-0 font-mono tabular-nums text-foreground">{props.value}</span>
-    </div>
-  );
-}
-
-function KpiCard(props: {
-  readonly label: ReactNode;
-  readonly value: ReactNode;
-  readonly detail: ReactNode;
-  readonly valueClassName?: string;
-  readonly detailClassName?: string;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5">
-      <span className="text-2xs text-muted-foreground">{props.label}</span>
-      <span
-        className={cn("text-xs font-semibold tabular-nums text-foreground", props.valueClassName)}
-      >
-        {props.value}
-      </span>
-      <span className={cn("text-2xs tabular-nums text-muted-foreground", props.detailClassName)}>
-        {props.detail}
-      </span>
-    </div>
-  );
-}
-
-function CopyActionButton(props: {
-  readonly copied: boolean;
-  readonly onClick: () => void;
-  readonly copiedLabel: string;
-  readonly copyLabel: string;
-}) {
-  const Icon = props.copied ? CheckIcon : CopyIcon;
-  return (
-    <Button size="xs" variant="ghost" onClick={props.onClick}>
-      <Icon className="size-3" aria-hidden />
-      {props.copied ? props.copiedLabel : props.copyLabel}
-    </Button>
-  );
-}
-
-function QueryStateBanner(props: {
-  readonly error: string | null | undefined;
-  readonly isPending: boolean;
-  readonly pendingLabel: string;
-}) {
-  if (props.error) {
-    return (
-      <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-2xs text-destructive-foreground">
-        {props.error}
-      </div>
-    );
-  }
-  return props.isPending ? (
-    <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
-      {props.pendingLabel}
-    </div>
-  ) : null;
-}
-
-function FileGroupSection(props: {
-  readonly title: string;
-  readonly meta: ReactNode;
-  readonly files: ReadonlyArray<OrchestrationV2ContextFileEntry>;
-  readonly emptyLabel: string;
-  readonly renderRow: (file: OrchestrationV2ContextFileEntry) => ReactNode;
-  readonly divider?: boolean;
-}) {
-  return (
-    <div className={cn("flex flex-col gap-1", props.divider && "border-t border-border/60 pt-1.5")}>
-      <div className="flex items-center justify-between text-2xs text-muted-foreground">
-        <span className="font-medium text-foreground">{props.title}</span>
-        <span className="font-mono tabular-nums">{props.meta}</span>
-      </div>
-      {props.files.length === 0 ? (
-        <span className="text-2xs text-muted-foreground">{props.emptyLabel}</span>
-      ) : (
-        <div className="flex flex-col gap-1">{props.files.map(props.renderRow)}</div>
-      )}
-    </div>
-  );
-}
-
-function summarizePrunedCores(prunedCores: ReadonlyArray<OrchestrationV2ThreadSessionCoreMetrics>) {
-  if (prunedCores.length === 0) return null;
-  let freedNativeBytes = 0;
-  let compactionCount = 0;
-  let firstRunOrdinal: number | null = null;
-  let lastRunOrdinal: number | null = null;
-  let latestPrunedMs = -1;
-  let latestPrunedAtIso: string | null = null;
-
-  for (const core of prunedCores) {
-    freedNativeBytes += core.freedNativeBytes ?? 0;
-    compactionCount += core.compactionCount;
-    if (core.firstRunOrdinal !== null) {
-      firstRunOrdinal =
-        firstRunOrdinal === null
-          ? core.firstRunOrdinal
-          : Math.min(firstRunOrdinal, core.firstRunOrdinal);
-    }
-    if (core.lastRunOrdinal !== null) {
-      lastRunOrdinal =
-        lastRunOrdinal === null
-          ? core.lastRunOrdinal
-          : Math.max(lastRunOrdinal, core.lastRunOrdinal);
-    }
-    if (core.nativeHistoryPrunedAt !== null) {
-      const ms = DateTime.toEpochMillis(core.nativeHistoryPrunedAt);
-      if (ms > latestPrunedMs) {
-        latestPrunedMs = ms;
-        latestPrunedAtIso = DateTime.formatIso(core.nativeHistoryPrunedAt);
-      }
-    }
+function summarizePruned(cores: readonly OrchestrationV2ThreadSessionCoreMetrics[]) {
+  if (!cores.length) return null;
+  let freed = 0,
+    compactions = 0,
+    minFirst: number | null = null,
+    maxLast: number | null = null,
+    latest: (typeof cores)[number]["nativeHistoryPrunedAt"] = null;
+  for (const c of cores) {
+    freed += c.freedNativeBytes ?? 0;
+    compactions += c.compactionCount;
+    if (c.firstRunOrdinal !== null)
+      minFirst = minFirst === null ? c.firstRunOrdinal : Math.min(minFirst, c.firstRunOrdinal);
+    if (c.lastRunOrdinal !== null)
+      maxLast = maxLast === null ? c.lastRunOrdinal : Math.max(maxLast, c.lastRunOrdinal);
+    if (
+      c.nativeHistoryPrunedAt &&
+      (!latest || DateTime.toEpochMillis(c.nativeHistoryPrunedAt) > DateTime.toEpochMillis(latest))
+    )
+      latest = c.nativeHistoryPrunedAt;
   }
   return {
-    count: prunedCores.length,
-    freedNativeBytes,
-    compactionCount,
-    firstRunOrdinal,
-    lastRunOrdinal,
-    latestPrunedAtIso,
+    count: cores.length,
+    freed,
+    compactions,
+    range: runRange(minFirst, maxLast),
+    latestIso: latest ? DateTime.formatIso(latest) : null,
   };
 }
 
-export function SessionDetailsPanel(props: {
+const Tag = ({
+  v,
+  c,
+}: {
+  v: "success" | "info" | "warning" | "secondary" | "outline";
+  c: ReactNode;
+}) => (
+  <Badge variant={v} size="sm">
+    {c}
+  </Badge>
+);
+
+const Tip = ({ label, cls, children }: { label: string; cls: string; children: ReactNode }) => (
+  <SharedTooltipTrigger label={label} render={<span className={cls} />}>
+    {children}
+  </SharedTooltipTrigger>
+);
+
+const Bar = ({ parts }: { parts: readonly (readonly [string, string, number])[] }) => (
+  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
+    {parts.map(([k, cls, pct]) => (
+      <div key={k} className={cn("h-full", cls)} style={{ width: `${pct}%` }} />
+    ))}
+  </div>
+);
+
+const LegendList = ({
+  cls,
+  items,
+}: {
+  cls: string;
+  items: readonly (readonly [string, string, ReactNode, ReactNode])[];
+}) => (
+  <div className={cls}>
+    {items.map(([k, dot, label, value]) => (
+      <div key={k} className="flex items-center justify-between gap-1.5">
+        <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-xs", dot)} />
+          <span className="truncate">{label}</span>
+        </span>
+        <span className="shrink-0 font-mono tabular-nums text-foreground">{value}</span>
+      </div>
+    ))}
+  </div>
+);
+
+function Section(p: {
+  icon?: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+  title: ReactNode;
+  meta?: ReactNode;
+  metaCls?: string;
+  cls?: string;
+  empty?: { error?: string | null; pending: boolean; label: string } | false;
+  children?: ReactNode;
+}) {
+  const Icon = p.icon;
+  return (
+    <section className={cn("flex flex-col gap-1.5", p.cls)}>
+      <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
+        <span className={Icon ? "inline-flex items-center gap-1" : undefined}>
+          {Icon && <Icon className="size-3" aria-hidden />}
+          {p.title}
+        </span>
+        {p.meta != null && <span className={p.metaCls}>{p.meta}</span>}
+      </div>
+      {p.empty ? (
+        p.empty.error ? (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-2xs text-destructive-foreground">
+            {p.empty.error}
+          </div>
+        ) : p.empty.pending ? (
+          <div className="rounded-lg border border-border bg-secondary/30 p-2.5 text-center text-2xs text-muted-foreground">
+            {p.empty.label}
+          </div>
+        ) : null
+      ) : (
+        p.children
+      )}
+    </section>
+  );
+}
+
+function CoreCard(p: {
+  cls?: string | undefined;
+  dot: string;
+  title: ReactNode;
+  badge: ReactNode;
+  right: ReactNode;
+  meta: readonly (string | false | null | undefined)[];
+  footer?: ReactNode;
+}) {
+  return (
+    <div className={cn(CARD, "gap-1", p.cls)}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", p.dot)} />
+          <span className="truncate font-semibold text-foreground">{p.title}</span>
+          {p.badge}
+        </div>
+        <span className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-foreground">
+          {p.right}
+        </span>
+      </div>
+      <div className={cn("flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums", MUTED)}>
+        {p.meta
+          .filter((x): x is string => Boolean(x))
+          .map((item) => (
+            <span key={item}>{item}</span>
+          ))}
+      </div>
+      {p.footer}
+    </div>
+  );
+}
+
+export function SessionDetailsPanel({
+  environmentId,
+  threadId,
+  visible,
+}: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly visible: boolean;
 }) {
   const gt = useGT();
-  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const tsFmt = usePrimarySettings((s) => s.timestampFormat);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [reanalyzing, setReanalyzing] = useState(false);
-  const [togglingRollover, setTogglingRollover] = useState(false);
+  const [busy, setBusy] = useState<"reanalyze" | "rollover" | null>(null);
 
-  const queryArgs = props.visible
-    ? { environmentId: props.environmentId, input: { threadId: props.threadId } }
-    : null;
-  const metricsQuery = useEnvironmentQuery(
-    queryArgs ? orchestrationEnvironment.threadSessionMetrics(queryArgs) : null,
+  const qArgs = visible ? { environmentId, input: { threadId } } : null;
+  const metricsQ = useEnvironmentQuery(
+    qArgs ? orchestrationEnvironment.threadSessionMetrics(qArgs) : null,
   );
-  const contextQuery = useEnvironmentQuery(
-    queryArgs ? orchestrationEnvironment.threadContextDetails(queryArgs) : null,
+  const contextQ = useEnvironmentQuery(
+    qArgs ? orchestrationEnvironment.threadContextDetails(qArgs) : null,
   );
-
   const runReanalyze = useAtomCommand(orchestrationEnvironment.reanalyzeThreadContextFiles);
-  const runSetPendingRollover = useAtomCommand(orchestrationEnvironment.setThreadPendingRollover);
-  const canToggleRollover = useAtomValue(
-    orchestrationEnvironment.setThreadPendingRollover.permissionAtom(props.environmentId),
+  const runRollover = useAtomCommand(orchestrationEnvironment.setThreadPendingRollover);
+  const canRollover = useAtomValue(
+    orchestrationEnvironment.setThreadPendingRollover.permissionAtom(environmentId),
   );
-
-  const metrics = metricsQuery.data;
-  const contextDetails = contextQuery.data;
-  const auditRunning = contextDetails?.audit.status === "running";
-  const refreshContext = contextQuery.refresh;
+  const m = metricsQ.data;
+  const d = contextQ.data;
+  const auditRunning = d?.audit.status === "running";
+  const refreshCtx = contextQ.refresh;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Polling timer while background 58597 file audit is running.
   useEffect(() => {
-    if (!props.visible || !auditRunning) return;
-    const timer = window.setInterval(refreshContext, 2_000);
+    if (!visible || !auditRunning) return;
+    const timer = window.setInterval(refreshCtx, 2_000);
     return () => window.clearInterval(timer);
-  }, [props.visible, auditRunning, refreshContext]);
+  }, [visible, auditRunning, refreshCtx]);
 
-  const handleCopy = (key: string, value: string) => {
-    void navigator.clipboard?.writeText(value);
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey((current) => (current === key ? null : current)), 1_500);
-  };
-
-  const runPanelCommand = (
-    setBusy: (busy: boolean) => void,
-    promise: Promise<unknown>,
-    refresh: () => void,
-  ) => {
-    setBusy(true);
-    void promise
+  const runCmd = (kind: "reanalyze" | "rollover", p: Promise<unknown>, refresh: () => void) => {
+    setBusy(kind);
+    void p
       .catch(() => undefined)
       .finally(() => {
-        setBusy(false);
+        setBusy((c) => (c === kind ? null : c));
         refresh();
       });
   };
-
-  const handleToggleRollover = () => {
-    if (!metrics) return;
-    runPanelCommand(
-      setTogglingRollover,
-      runSetPendingRollover({
-        environmentId: props.environmentId,
-        input: { threadId: props.threadId, pendingRollover: !metrics.pendingRollover },
-      }),
-      metricsQuery.refresh,
+  const copyBtn = (key: string, getValue: () => string) => {
+    const copied = copiedKey === key;
+    const Icon = copied ? CheckIcon : CopyIcon;
+    return (
+      <Button
+        size="xs"
+        variant="ghost"
+        onClick={() => {
+          void navigator.clipboard?.writeText(getValue());
+          setCopiedKey(key);
+          window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1_500);
+        }}
+      >
+        <Icon className="size-3" aria-hidden />
+        {copied ? gt`Copied` : gt`Copy`}
+      </Button>
     );
   };
 
-  const handleReanalyze = () =>
-    runPanelCommand(
-      setReanalyzing,
-      runReanalyze({
-        environmentId: props.environmentId,
-        input: { threadId: props.threadId, forceAudit: true },
-      }),
-      contextQuery.refresh,
-    );
-
-  const segmentLabels: Readonly<Record<OrchestrationV2ContextSegmentKey, string>> = {
+  const segLabels: Record<OrchestrationV2ContextSegmentKey, string> = {
     base_overhead: gt`Base & rules`,
     tool_outputs: gt`Tool outputs`,
     tool_calls: gt`Tool calls`,
@@ -338,91 +296,98 @@ export function SessionDetailsPanel(props: {
     conversation: gt`Conversation`,
     other: gt`Other`,
   };
-
-  const renderCoreStatusBadge = (core: OrchestrationV2ThreadSessionCoreMetrics) =>
-    core.status === "active" ? (
-      <Badge variant="success" size="sm">
-        {gt`Active`}
-      </Badge>
-    ) : core.status === "hot_retained" ? (
-      <Badge variant="info" size="sm">
-        {core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
-      </Badge>
-    ) : (
-      <Badge variant="secondary" size="sm">
-        {gt`Retired`}
-      </Badge>
-    );
-
-  const renderFileRow = (file: OrchestrationV2ContextFileEntry) => (
-    <div
-      key={file.path}
-      className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/60 px-2 py-1"
-    >
-      <div className="flex min-w-0 items-center gap-1.5">
-        <SharedTooltipTrigger
-          label={file.path}
-          render={<span className="truncate font-mono text-2xs text-foreground" />}
-        >
-          {file.displayName}
-        </SharedTooltipTrigger>
-        {file.isUpstreamRepo ? (
-          <Badge variant="outline" size="sm">
-            {gt`Upstream`}
-          </Badge>
-        ) : null}
-        {file.health === "bloat" ? (
-          <Badge variant="warning" size="sm">
-            {gt`Bloated`}
-          </Badge>
-        ) : file.health === "warn" ? (
-          <Badge variant="secondary" size="sm">
-            {gt`Large`}
-          </Badge>
-        ) : null}
-      </div>
-      <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
-        {formatBytes(file.bytes)} · {gt`${{ lines: file.lines }}L`} · ~
-        {formatCompactTokens(file.estimatedTokens)}
-      </span>
-    </div>
-  );
-
-  const buildCopyableAdvice = () => {
-    if (!contextDetails) return "";
-    const { audit } = contextDetails;
-    return [
-      ...(audit.globalSummary ? [`全局：${audit.globalSummary}`] : []),
-      ...(audit.projectSummary ? [`项目：${audit.projectSummary}`] : []),
-      ...audit.suggestions.map(
-        (s) =>
-          `- [${s.scope === "global" ? "全局" : "项目"}] ${s.file}: ${s.action} - ${s.reason}${s.estimatedSavings ? `（${s.estimatedSavings}）` : ""}`,
-      ),
-    ].join("\n");
-  };
-
-  const qaPct =
-    metrics && metrics.sqlite.totalBytes > 0
-      ? Math.max(
-          4,
-          Math.min(96, Math.round((metrics.sqlite.qaBytes / metrics.sqlite.totalBytes) * 100)),
-        )
-      : 0;
-  const liveCores = metrics?.cores.filter((core) => core.status !== "pruned") ?? [];
-  const prunedSummary = metrics
-    ? summarizePrunedCores(metrics.cores.filter((core) => core.status === "pruned"))
-    : null;
-  const prunedRunRange = prunedSummary
-    ? formatRunRange(prunedSummary.firstRunOrdinal, prunedSummary.lastRunOrdinal)
-    : null;
-  const isRefreshing = metricsQuery.isPending || contextQuery.isPending;
-  const ctx = contextDetails?.context ?? null;
+  const refreshing = metricsQ.isPending || contextQ.isPending;
+  const ctx = d?.context ?? null;
   const ctxPct =
     ctx?.maxTokens && ctx.maxTokens > 0
       ? Math.min(100, Math.round((ctx.usedTokens / ctx.maxTokens) * 1000) / 10)
       : null;
-  const copiedLabel = gt`Copied`;
-  const copyLabel = gt`Copy`;
+  const qaPct =
+    m && m.sqlite.totalBytes > 0
+      ? Math.max(4, Math.min(96, Math.round((m.sqlite.qaBytes / m.sqlite.totalBytes) * 100)))
+      : 0;
+  const liveCores = m?.cores.filter((c) => c.status !== "pruned") ?? [];
+  const pruned = m ? summarizePruned(m.cores.filter((c) => c.status === "pruned")) : null;
+
+  const fileGroups = d
+    ? ([
+        [
+          "global",
+          false,
+          gt`Global`,
+          `${fmtBytes(d.files.globalTotalBytes)} · ~${tok(d.files.globalInjectedTokens)} tok`,
+          d.files.globalFiles,
+          gt`No global CLAUDE.md / AGENTS.md / GEMINI.md found.`,
+        ],
+        [
+          "project",
+          true,
+          gt`Project`,
+          `${fmtBytes(d.files.projectTotalBytes)}${d.files.memoryTopicCount > 0 ? ` · ${gt`${{ count: d.files.memoryTopicCount }} memory docs`}` : ""}`,
+          d.files.projectFiles,
+          gt`No project AGENTS.md / CLAUDE.md / MEMORY.md found.`,
+        ],
+      ] as const)
+    : [];
+  const auditSummaries = d
+    ? [
+        [gt`Global`, d.audit.globalSummary],
+        [gt`Project`, d.audit.projectSummary],
+      ].filter((x): x is [string, string] => Boolean(x[1]))
+    : [];
+  const kpis = m
+    ? ([
+        [
+          gt`Current storage`,
+          fmtBytes(m.totals.totalBytes),
+          gt`Native ${{ native: fmtBytes(m.totals.nativeBytes) }} · DB ${{ db: fmtBytes(m.totals.sqliteBytes) }}`,
+        ],
+        [
+          gt`Session cores`,
+          gt`${{ count: m.cores.length }} total`,
+          gt`${{ active: m.totals.activeCoreCount }} active · ${{ retained: m.totals.retainedCoreCount }} hot · ${{ pruned: m.totals.prunedCoreCount }} pruned`,
+        ],
+        [
+          m.activeProviderSupportsRollback ? gt`Hot rollback zone` : gt`Retention policy`,
+          m.activeProviderSupportsRollback
+            ? gt`Last ${{ count: m.hotZoneTurns.length }} turns`
+            : gt`Active core only`,
+          m.activeProviderSupportsRollback
+            ? gt`Policy window: ${{ max: m.hotRollbackFormalTurns }} formal turns`
+            : gt`Retired cores are pruned automatically`,
+          undefined,
+          "truncate",
+        ],
+        [
+          gt`Freed native space`,
+          fmtBytes(m.totals.freedNativeBytes),
+          gt`${{ count: m.sqlite.prunedRunCount }} pruned history runs`,
+          "text-success-foreground",
+        ],
+      ] as const)
+    : [];
+  const sqliteRows = m
+    ? ([
+        [
+          "qa",
+          "bg-success",
+          gt`Conversation Q&A (kept permanently)`,
+          gt`${{ runs: m.sqlite.qaRunCount }} turns · ${{ size: fmtBytes(m.sqlite.qaBytes) }}`,
+        ],
+        [
+          "work",
+          "bg-info",
+          gt`Work items (tools, commands, reasoning)`,
+          gt`${{ items: m.sqlite.workItemCount }} items · ${{ size: fmtBytes(m.sqlite.workItemBytes) }}`,
+        ],
+        [
+          "pruned",
+          "bg-border",
+          gt`Pruned historical runs (Q&A only)`,
+          gt`${{ runs: m.sqlite.prunedRunCount }} turns`,
+        ],
+      ] as const)
+    : [];
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -430,35 +395,38 @@ export function SessionDetailsPanel(props: {
         <div className="flex min-w-0 items-center gap-2">
           <DatabaseIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <h3 className="truncate text-xs font-semibold text-foreground">{gt`Session details`}</h3>
-          {metrics?.pendingRollover ? (
-            <Badge variant="warning" size="sm">
-              {gt`Rollover on next turn`}
-            </Badge>
-          ) : null}
+          {m?.pendingRollover && <Tag v="warning" c={gt`Rollover on next turn`} />}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {canToggleRollover &&
-          metrics?.rolloverEnabled &&
-          (metrics.totals.activeCoreCount ?? 0) > 0 ? (
+          {canRollover && m?.rolloverEnabled && (m.totals.activeCoreCount ?? 0) > 0 && (
             <Button
               size="xs"
-              variant={metrics.pendingRollover ? "secondary" : "outline"}
-              disabled={togglingRollover}
-              onClick={handleToggleRollover}
+              variant={m.pendingRollover ? "secondary" : "outline"}
+              disabled={busy === "rollover"}
+              onClick={() =>
+                runCmd(
+                  "rollover",
+                  runRollover({
+                    environmentId,
+                    input: { threadId, pendingRollover: !m.pendingRollover },
+                  }),
+                  metricsQ.refresh,
+                )
+              }
             >
-              {metrics.pendingRollover ? gt`Cancel rollover` : gt`Rollover next turn`}
+              {m.pendingRollover ? gt`Cancel rollover` : gt`Rollover next turn`}
             </Button>
-          ) : null}
+          )}
           <Button
             size="xs"
             variant="outline"
-            disabled={isRefreshing}
+            disabled={refreshing}
             onClick={() => {
-              metricsQuery.refresh();
-              contextQuery.refresh();
+              metricsQ.refresh();
+              contextQ.refresh();
             }}
           >
-            <RefreshCwIcon className={cn("size-3", isRefreshing && "animate-spin")} aria-hidden />
+            <RefreshCwIcon className={cn("size-3", refreshing && "animate-spin")} aria-hidden />
             {gt`Refresh`}
           </Button>
         </div>
@@ -466,555 +434,430 @@ export function SessionDetailsPanel(props: {
 
       <ScrollArea scrollFade className="min-h-0 flex-1">
         <div className="flex flex-col gap-3 p-2.5 text-xs">
-          <section className="flex flex-col gap-1.5">
-            <SectionHeader
-              title={
-                <span className="inline-flex items-center gap-1">
-                  <LayersIcon className="size-3" aria-hidden />
-                  {gt`Current context`}
-                </span>
+          <Section
+            icon={LayersIcon}
+            title={gt`Current context`}
+            metaCls="font-mono tabular-nums text-foreground"
+            meta={
+              ctx &&
+              (ctx.maxTokens
+                ? `${tok(ctx.usedTokens)} / ${tok(ctx.maxTokens)}${ctxPct !== null ? ` (${ctxPct}%)` : ""}`
+                : `${tok(ctx.usedTokens)} tok`)
+            }
+            empty={
+              !ctx && {
+                error: d ? null : contextQ.error,
+                pending: contextQ.isPending,
+                label: gt`Inspecting context composition...`,
               }
-              meta={
-                ctx ? (
-                  <span className="font-mono tabular-nums text-foreground">
-                    {ctx.maxTokens
-                      ? `${formatCompactTokens(ctx.usedTokens)} / ${formatCompactTokens(ctx.maxTokens)}${ctxPct !== null ? ` (${ctxPct}%)` : ""}`
-                      : `${formatCompactTokens(ctx.usedTokens)} tok`}
-                  </span>
-                ) : null
-              }
-            />
-
-            {!ctx ? (
-              <QueryStateBanner
-                error={contextDetails ? null : contextQuery.error}
-                isPending={contextQuery.isPending}
-                pendingLabel={gt`Inspecting context composition...`}
-              />
-            ) : (
-              <PanelCard>
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
-                  <span>{formatDriverModel(ctx.driver, ctx.model, gt`Active core`)}</span>
+            }
+          >
+            {ctx && (
+              <div className={CARD}>
+                <div
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 tabular-nums",
+                    MUTED,
+                  )}
+                >
+                  <span>{driverModel(ctx.driver, ctx.model, gt`Active core`)}</span>
                   <div className="flex items-center gap-2 font-mono">
-                    {ctx.cacheHitPct !== null ? (
+                    {ctx.cacheHitPct !== null && (
                       <span>{gt`Cache ${{ pct: ctx.cacheHitPct }}%`}</span>
-                    ) : null}
-                    {ctx.avgDeltaPerStep !== null ? (
-                      <span>
-                        {gt`Avg ${{ delta: formatSignedTokens(ctx.avgDeltaPerStep) }}/step`}
-                      </span>
-                    ) : null}
+                    )}
+                    {ctx.avgDeltaPerStep !== null && (
+                      <span>{gt`Avg ${{ delta: signedTok(ctx.avgDeltaPerStep) }}/step`}</span>
+                    )}
                   </div>
                 </div>
-
                 {ctx.segments.length > 0 ? (
                   <>
-                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
-                      {ctx.segments.map((seg) => (
-                        <div
-                          key={seg.key}
-                          className={cn("h-full", SEGMENT_BAR_CLASS[seg.key])}
-                          style={{ width: `${Math.max(2, seg.sharePct)}%` }}
-                        />
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-2xs">
-                      {ctx.segments.map((seg) => (
-                        <LegendRow
-                          key={seg.key}
-                          dotClass={SEGMENT_BAR_CLASS[seg.key]}
-                          label={segmentLabels[seg.key]}
-                          value={`${formatCompactTokens(seg.tokens)} (${seg.sharePct}%)`}
-                        />
-                      ))}
-                    </div>
+                    <Bar
+                      parts={ctx.segments.map((s) => [
+                        s.key,
+                        SEG_CLS[s.key],
+                        Math.max(2, s.sharePct),
+                      ])}
+                    />
+                    <LegendList
+                      cls="grid grid-cols-2 gap-x-3 gap-y-1 text-2xs"
+                      items={ctx.segments.map((s) => [
+                        s.key,
+                        SEG_CLS[s.key],
+                        segLabels[s.key],
+                        `${tok(s.tokens)} (${s.sharePct}%)`,
+                      ])}
+                    />
                   </>
                 ) : (
-                  <span className="text-2xs text-muted-foreground">
-                    {gt`No active context tokens recorded yet.`}
-                  </span>
+                  <span className={MUTED}>{gt`No active context tokens recorded yet.`}</span>
                 )}
-
-                {ctx.topTools.length > 0 ? (
-                  <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
-                    <span className="text-2xs text-muted-foreground">{gt`Top tools`}</span>
+                {ctx.topTools.length > 0 && (
+                  <div className={SUB}>
+                    <span className={MUTED}>{gt`Top tools`}</span>
                     <div className="flex flex-wrap gap-1">
-                      {ctx.topTools.map((tool) => (
-                        <span
-                          key={tool.toolName}
-                          className="inline-flex items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground"
-                        >
-                          <span className="max-w-28 truncate">{tool.toolName}</span>
+                      {ctx.topTools.map((t) => (
+                        <span key={t.toolName} className={cn(PILL, "text-foreground")}>
+                          <span className="max-w-28 truncate">{t.toolName}</span>
                           <span className="text-muted-foreground">
-                            {tool.calls}× · {formatCompactTokens(tool.tokens)}
+                            {t.calls}× · {tok(t.tokens)}
                           </span>
                         </span>
                       ))}
                     </div>
                   </div>
-                ) : null}
-
-                {ctx.recentGrowth.length > 1 ? (
-                  <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
-                    <div className="flex items-center justify-between text-2xs text-muted-foreground">
+                )}
+                {ctx.recentGrowth.length > 1 && (
+                  <div className={SUB}>
+                    <div className={cn("flex items-center justify-between", MUTED)}>
                       <span>{gt`Recent step growth`}</span>
-                      <span className="font-mono tabular-nums">
-                        {gt`${{ count: ctx.stepCount }} steps`}
-                      </span>
+                      <span className="font-mono tabular-nums">{gt`${{ count: ctx.stepCount }} steps`}</span>
                     </div>
                     <div className="flex flex-wrap gap-1">
-                      {ctx.recentGrowth.map((step) => (
-                        <SharedTooltipTrigger
-                          key={step.stepIndex}
-                          label={gt`Step #${{ step: step.stepIndex }}: ${{ total: formatCompactTokens(step.inputTokens) }} tok`}
-                          render={
-                            <span
-                              className={cn(
-                                "inline-flex cursor-default items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums",
-                                step.deltaTokens >= 5_000
-                                  ? "border-warning/50 text-warning-foreground"
-                                  : step.deltaTokens < 0
-                                    ? "border-success/50 text-success-foreground"
-                                    : "text-muted-foreground",
-                              )}
-                            />
-                          }
+                      {ctx.recentGrowth.map((st) => (
+                        <Tip
+                          key={st.stepIndex}
+                          label={gt`Step #${{ step: st.stepIndex }}: ${{ total: tok(st.inputTokens) }} tok`}
+                          cls={cn(
+                            PILL,
+                            "cursor-default",
+                            st.deltaTokens >= 5_000
+                              ? "border-warning/50 text-warning-foreground"
+                              : st.deltaTokens < 0
+                                ? "border-success/50 text-success-foreground"
+                                : "text-muted-foreground",
+                          )}
                         >
-                          <span>#{step.stepIndex}</span>
-                          <span>{formatSignedTokens(step.deltaTokens)}</span>
-                        </SharedTooltipTrigger>
+                          <span>#{st.stepIndex}</span>
+                          <span>{signedTok(st.deltaTokens)}</span>
+                        </Tip>
                       ))}
                     </div>
                   </div>
-                ) : null}
-              </PanelCard>
+                )}
+              </div>
             )}
-          </section>
+          </Section>
 
-          {contextDetails ? (
-            <section className="flex flex-col gap-1.5">
-              <SectionHeader
-                title={
-                  <span className="inline-flex items-center gap-1">
-                    <FileTextIcon className="size-3" aria-hidden />
-                    {gt`Rules & memory files`}
-                  </span>
-                }
-                meta={
-                  <span className="font-mono tabular-nums">
-                    {gt`Injected ~${{
-                      tokens: formatCompactTokens(
-                        contextDetails.files.globalInjectedTokens +
-                          contextDetails.files.projectInjectedTokens,
-                      ),
-                    }}`}
-                  </span>
-                }
-              />
-
-              <PanelCard>
-                <FileGroupSection
-                  title={gt`Global`}
-                  meta={`${formatBytes(contextDetails.files.globalTotalBytes)} · ~${formatCompactTokens(contextDetails.files.globalInjectedTokens)} tok`}
-                  files={contextDetails.files.globalFiles}
-                  emptyLabel={gt`No global CLAUDE.md / AGENTS.md / GEMINI.md found.`}
-                  renderRow={renderFileRow}
-                />
-                <FileGroupSection
-                  divider
-                  title={gt`Project`}
-                  meta={
-                    <>
-                      {formatBytes(contextDetails.files.projectTotalBytes)}
-                      {contextDetails.files.memoryTopicCount > 0
-                        ? ` · ${gt`${{ count: contextDetails.files.memoryTopicCount }} memory docs`}`
-                        : ""}
-                    </>
-                  }
-                  files={contextDetails.files.projectFiles}
-                  emptyLabel={gt`No project AGENTS.md / CLAUDE.md / MEMORY.md found.`}
-                  renderRow={renderFileRow}
-                />
-
-                <div className="flex flex-col gap-1.5 border-t border-border/60 pt-1.5">
+          {d && (
+            <Section
+              icon={FileTextIcon}
+              title={gt`Rules & memory files`}
+              metaCls="font-mono tabular-nums"
+              meta={gt`Injected ~${{ tokens: tok(d.files.globalInjectedTokens + d.files.projectInjectedTokens) }}`}
+            >
+              <div className={CARD}>
+                {fileGroups.map(([k, div, title, meta, list, empty]) => (
+                  <div key={k} className={div ? SUB : "flex flex-col gap-1"}>
+                    <div className={cn("flex items-center justify-between", MUTED)}>
+                      <span className="font-medium text-foreground">{title}</span>
+                      <span className="font-mono tabular-nums">{meta}</span>
+                    </div>
+                    {list.length === 0 ? (
+                      <span className={MUTED}>{empty}</span>
+                    ) : (
+                      <div className="flex flex-col gap-1">
+                        {list.map((f) => (
+                          <div
+                            key={f.path}
+                            className={cn("flex items-center justify-between gap-2", ROW)}
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <Tip label={f.path} cls="truncate font-mono text-2xs text-foreground">
+                                {f.displayName}
+                              </Tip>
+                              {f.isUpstreamRepo && <Tag v="outline" c={gt`Upstream`} />}
+                              {f.health === "bloat" ? (
+                                <Tag v="warning" c={gt`Bloated`} />
+                              ) : f.health === "warn" ? (
+                                <Tag v="secondary" c={gt`Large`} />
+                              ) : null}
+                            </div>
+                            <span className={cn("shrink-0 font-mono tabular-nums", MUTED)}>
+                              {fmtBytes(f.bytes)} · {gt`${{ lines: f.lines }}L`} · ~
+                              {tok(f.estimatedTokens)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+                <div className={cn(SUB, "gap-1.5")}>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <BotIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-                      <span className="text-2xs font-medium text-foreground">
-                        {gt`Aux model advice`}
-                      </span>
+                      <span className="text-2xs font-medium text-foreground">{gt`Aux model advice`}</span>
                       {auditRunning ? (
-                        <Badge variant="info" size="sm">
-                          {gt`Analyzing...`}
-                        </Badge>
-                      ) : contextDetails.audit.status === "error" ? (
-                        <Badge variant="warning" size="sm">
-                          {gt`Failed`}
-                        </Badge>
+                        <Tag v="info" c={gt`Analyzing...`} />
+                      ) : d.audit.status === "error" ? (
+                        <Tag v="warning" c={gt`Failed`} />
                       ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {contextDetails.audit.suggestions.length > 0 ? (
-                        <CopyActionButton
-                          copied={copiedKey === "audit-advice"}
-                          onClick={() => handleCopy("audit-advice", buildCopyableAdvice())}
-                          copiedLabel={copiedLabel}
-                          copyLabel={copyLabel}
-                        />
-                      ) : null}
-                      {contextDetails.audit.status !== "idle" ? (
+                      {d.audit.suggestions.length > 0 &&
+                        copyBtn("audit-advice", () =>
+                          [
+                            ...(d.audit.globalSummary ? [`全局：${d.audit.globalSummary}`] : []),
+                            ...(d.audit.projectSummary ? [`项目：${d.audit.projectSummary}`] : []),
+                            ...d.audit.suggestions.map(
+                              (s) =>
+                                `- [${s.scope === "global" ? "全局" : "项目"}] ${s.file}: ${s.action} - ${s.reason}${s.estimatedSavings ? `（${s.estimatedSavings}）` : ""}`,
+                            ),
+                          ].join("\n"),
+                        )}
+                      {d.audit.status !== "idle" && (
                         <Button
                           size="xs"
                           variant="ghost"
-                          disabled={reanalyzing || auditRunning}
-                          onClick={handleReanalyze}
+                          disabled={busy === "reanalyze" || auditRunning}
+                          onClick={() =>
+                            runCmd(
+                              "reanalyze",
+                              runReanalyze({
+                                environmentId,
+                                input: { threadId, forceAudit: true },
+                              }),
+                              contextQ.refresh,
+                            )
+                          }
                         >
                           <RefreshCwIcon
                             className={cn(
                               "size-3",
-                              (reanalyzing || auditRunning) && "animate-spin",
+                              (busy === "reanalyze" || auditRunning) && "animate-spin",
                             )}
                             aria-hidden
                           />
                           {gt`Re-analyze`}
                         </Button>
-                      ) : null}
+                      )}
                     </div>
                   </div>
-
-                  {contextDetails.audit.error ? (
-                    <div className="text-2xs text-warning-foreground">
-                      {contextDetails.audit.error}
-                    </div>
-                  ) : null}
-
-                  {contextDetails.audit.globalSummary || contextDetails.audit.projectSummary ? (
-                    <div className="flex flex-col gap-1 text-2xs leading-relaxed text-muted-foreground">
-                      {contextDetails.audit.globalSummary ? (
-                        <div>
-                          <span className="font-medium text-foreground">{gt`Global`}: </span>
-                          {contextDetails.audit.globalSummary}
+                  {d.audit.error && (
+                    <div className="text-2xs text-warning-foreground">{d.audit.error}</div>
+                  )}
+                  {auditSummaries.length > 0 ? (
+                    <div className={cn("flex flex-col gap-1 leading-relaxed", MUTED)}>
+                      {auditSummaries.map(([lbl, text]) => (
+                        <div key={lbl}>
+                          <span className="font-medium text-foreground">{lbl}: </span>
+                          {text}
                         </div>
-                      ) : null}
-                      {contextDetails.audit.projectSummary ? (
-                        <div>
-                          <span className="font-medium text-foreground">{gt`Project`}: </span>
-                          {contextDetails.audit.projectSummary}
-                        </div>
-                      ) : null}
+                      ))}
                     </div>
                   ) : (
-                    <span className="text-2xs text-muted-foreground">
+                    <span className={MUTED}>
                       {auditRunning
                         ? gt`Files changed; generating summary and suggestions...`
                         : gt`No rule or memory files to analyze.`}
                     </span>
                   )}
-
-                  {contextDetails.audit.suggestions.length > 0 ? (
+                  {d.audit.suggestions.length > 0 && (
                     <div className="flex flex-col gap-1">
-                      {contextDetails.audit.suggestions.map((item) => (
+                      {d.audit.suggestions.map((s) => (
                         <div
-                          key={`${item.scope}:${item.file}:${item.action}:${item.reason}`}
-                          className="flex flex-col gap-0.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-2xs"
+                          key={`${s.scope}:${s.file}:${s.action}:${s.reason}`}
+                          className={cn("flex flex-col gap-0.5 text-2xs", ROW)}
                         >
                           <div className="flex items-center justify-between gap-1.5">
                             <div className="flex min-w-0 items-center gap-1">
-                              <Badge
-                                variant={
-                                  SUGGESTION_SEVERITY_VARIANT[
-                                    item.severity as keyof typeof SUGGESTION_SEVERITY_VARIANT
-                                  ] ?? "outline"
-                                }
-                                size="sm"
-                              >
-                                {item.scope === "global" ? gt`Global` : gt`Project`}
-                              </Badge>
+                              <Tag
+                                v={SEV_VAR[s.severity as keyof typeof SEV_VAR] ?? "outline"}
+                                c={s.scope === "global" ? gt`Global` : gt`Project`}
+                              />
                               <span className="truncate font-mono font-medium text-foreground">
-                                {item.file}
+                                {s.file}
                               </span>
                             </div>
-                            {item.estimatedSavings ? (
+                            {s.estimatedSavings && (
                               <span className="shrink-0 font-mono text-2xs text-success-foreground">
-                                {item.estimatedSavings}
+                                {s.estimatedSavings}
                               </span>
-                            ) : null}
+                            )}
                           </div>
                           <div className="text-muted-foreground">
-                            <span className="font-medium text-foreground">{item.action}: </span>
-                            {item.reason}
+                            <span className="font-medium text-foreground">{s.action}: </span>
+                            {s.reason}
                           </div>
                         </div>
                       ))}
                     </div>
-                  ) : null}
+                  )}
                 </div>
-              </PanelCard>
-            </section>
-          ) : null}
+              </div>
+            </Section>
+          )}
 
-          <section className="flex flex-col gap-2">
-            <SectionHeader
-              title={<span>{gt`Session storage & cores`}</span>}
-              meta={
-                metrics ? (
-                  <span className="font-mono tabular-nums">
-                    {formatBytes(metrics.totals.totalBytes)}
-                  </span>
-                ) : null
+          <Section
+            cls="gap-2"
+            title={gt`Session storage & cores`}
+            metaCls="font-mono tabular-nums"
+            meta={m && fmtBytes(m.totals.totalBytes)}
+            empty={
+              !m && {
+                error: metricsQ.error,
+                pending: metricsQ.isPending,
+                label: gt`Measuring session storage...`,
               }
-            />
-
-            {!metrics ? (
-              <QueryStateBanner
-                error={metricsQuery.error}
-                isPending={metricsQuery.isPending}
-                pendingLabel={gt`Measuring session storage...`}
-              />
-            ) : (
+            }
+          >
+            {m && (
               <>
                 <div className="grid grid-cols-2 gap-1.5">
-                  <KpiCard
-                    label={gt`Current storage`}
-                    value={formatBytes(metrics.totals.totalBytes)}
-                    detail={gt`Native ${{ native: formatBytes(metrics.totals.nativeBytes) }} · DB ${{ db: formatBytes(metrics.totals.sqliteBytes) }}`}
-                  />
-                  <KpiCard
-                    label={gt`Session cores`}
-                    value={gt`${{ count: metrics.cores.length }} total`}
-                    detail={gt`${{ active: metrics.totals.activeCoreCount }} active · ${{ retained: metrics.totals.retainedCoreCount }} hot · ${{ pruned: metrics.totals.prunedCoreCount }} pruned`}
-                  />
-                  <KpiCard
-                    label={
-                      metrics.activeProviderSupportsRollback
-                        ? gt`Hot rollback zone`
-                        : gt`Retention policy`
-                    }
-                    value={
-                      metrics.activeProviderSupportsRollback
-                        ? gt`Last ${{ count: metrics.hotZoneTurns.length }} turns`
-                        : gt`Active core only`
-                    }
-                    detail={
-                      metrics.activeProviderSupportsRollback
-                        ? gt`Policy window: ${{ max: metrics.hotRollbackFormalTurns }} formal turns`
-                        : gt`Retired cores are pruned automatically`
-                    }
-                    detailClassName="truncate"
-                  />
-                  <KpiCard
-                    label={gt`Freed native space`}
-                    value={formatBytes(metrics.totals.freedNativeBytes)}
-                    valueClassName="text-success-foreground"
-                    detail={gt`${{ count: metrics.sqlite.prunedRunCount }} pruned history runs`}
-                  />
+                  {kpis.map(([label, value, detail, valCls, detCls]) => (
+                    <div
+                      key={label}
+                      className="flex flex-col gap-0.5 rounded-lg border border-border bg-secondary/40 px-2 py-1.5"
+                    >
+                      <span className={MUTED}>{label}</span>
+                      <span
+                        className={cn("text-xs font-semibold tabular-nums text-foreground", valCls)}
+                      >
+                        {value}
+                      </span>
+                      <span className={cn("tabular-nums", MUTED, detCls)}>{detail}</span>
+                    </div>
+                  ))}
                 </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <SectionHeader
-                    title={<span>{gt`Provider cores`}</span>}
-                    meta={<span>{gt`Newest first`}</span>}
-                  />
-
-                  {liveCores.length === 0 && prunedSummary === null ? (
-                    <PanelCard className="p-2.5 text-2xs text-muted-foreground">
-                      {gt`No provider core created yet.`}
-                    </PanelCard>
+                <Section title={gt`Provider cores`} meta={gt`Newest first`}>
+                  {liveCores.length === 0 && !pruned ? (
+                    <div
+                      className={cn(CARD, "p-2.5", MUTED)}
+                    >{gt`No provider core created yet.`}</div>
                   ) : (
                     <div className="flex flex-col gap-1.5">
                       {liveCores.map((core) => {
-                        const runRange = formatRunRange(core.firstRunOrdinal, core.lastRunOrdinal);
+                        const range = runRange(core.firstRunOrdinal, core.lastRunOrdinal);
                         return (
-                          <PanelCard
+                          <CoreCard
                             key={core.providerThreadId}
-                            className={cn(
-                              "gap-1",
-                              core.status === "active" && "border-success/40 bg-success/5",
-                            )}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <span
-                                  aria-hidden
+                            cls={
+                              core.status === "active"
+                                ? "border-success/40 bg-success/5"
+                                : undefined
+                            }
+                            dot={CORE_DOT[core.status]}
+                            title={gt`Core #${{ index: core.coreIndex }}`}
+                            badge={
+                              core.status === "active" ? (
+                                <Tag v="success" c={gt`Active`} />
+                              ) : core.status === "hot_retained" ? (
+                                <Tag
+                                  v="info"
+                                  c={core.rollbackable ? gt`Hot zone · Rollbackable` : gt`Hot zone`}
+                                />
+                              ) : (
+                                <Tag v="secondary" c={gt`Retired`} />
+                              )
+                            }
+                            right={fmtBytes(core.nativeStorageBytes)}
+                            meta={[
+                              driverModel(core.driver, core.model),
+                              range !== null && gt`Turns ${{ range }}`,
+                              gt`${{ count: core.compactionCount }} compactions`,
+                              formatFullTimestamp(DateTime.formatIso(core.createdAt), tsFmt),
+                            ]}
+                            footer={
+                              core.nativeSessionId !== null && (
+                                <div
                                   className={cn(
-                                    "size-1.5 shrink-0 rounded-full",
-                                    CORE_STATUS_DOT_CLASS[core.status],
+                                    "flex items-center justify-between gap-2 border-t border-border/60 pt-1",
+                                    MUTED,
                                   )}
-                                />
-                                <span className="shrink-0 font-semibold text-foreground">
-                                  {gt`Core #${{ index: core.coreIndex }}`}
-                                </span>
-                                {renderCoreStatusBadge(core)}
-                              </div>
-                              <span className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-foreground">
-                                {formatBytes(core.nativeStorageBytes)}
-                              </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
-                              <span>{formatDriverModel(core.driver, core.model)}</span>
-                              {runRange !== null ? (
-                                <span>{gt`Turns ${{ range: runRange }}`}</span>
-                              ) : null}
-                              <span>{gt`${{ count: core.compactionCount }} compactions`}</span>
-                              <span>
-                                {formatFullTimestamp(
-                                  DateTime.formatIso(core.createdAt),
-                                  timestampFormat,
-                                )}
-                              </span>
-                            </div>
-
-                            {core.nativeSessionId !== null ? (
-                              <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1 text-2xs text-muted-foreground">
-                                <span className="min-w-0 truncate font-mono">
-                                  {core.nativeSessionId}
-                                </span>
-                                <CopyActionButton
-                                  copied={copiedKey === core.nativeSessionId}
-                                  onClick={() =>
-                                    handleCopy(core.nativeSessionId!, core.nativeSessionId!)
-                                  }
-                                  copiedLabel={copiedLabel}
-                                  copyLabel={copyLabel}
-                                />
-                              </div>
-                            ) : null}
-                          </PanelCard>
+                                >
+                                  <span className="min-w-0 truncate font-mono">
+                                    {core.nativeSessionId}
+                                  </span>
+                                  {copyBtn(core.nativeSessionId, () => core.nativeSessionId!)}
+                                </div>
+                              )
+                            }
+                          />
                         );
                       })}
-
-                      {prunedSummary !== null ? (
-                        <PanelCard className="gap-1 bg-secondary/20 opacity-80">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                aria-hidden
-                                className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
-                              />
-                              <span className="truncate font-semibold text-foreground">
-                                {gt`Pruned cores (${{ count: prunedSummary.count }})`}
-                              </span>
-                              <Badge variant="outline" size="sm">
-                                {gt`Native pruned`}
-                              </Badge>
-                            </div>
-                            <span className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-foreground">
-                              {prunedSummary.freedNativeBytes > 0
-                                ? gt`Freed ${{ size: formatBytes(prunedSummary.freedNativeBytes) }}`
-                                : "0 B"}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs tabular-nums text-muted-foreground">
-                            {prunedRunRange !== null ? (
-                              <span>{gt`Turns ${{ range: prunedRunRange }}`}</span>
-                            ) : null}
-                            <span>
-                              {gt`${{ count: prunedSummary.compactionCount }} compactions`}
-                            </span>
-                            {prunedSummary.latestPrunedAtIso !== null ? (
-                              <span>
-                                {gt`Last pruned ${{
-                                  time: formatFullTimestamp(
-                                    prunedSummary.latestPrunedAtIso,
-                                    timestampFormat,
-                                  ),
-                                }}`}
-                              </span>
-                            ) : null}
-                          </div>
-                        </PanelCard>
-                      ) : null}
+                      {pruned && (
+                        <CoreCard
+                          cls="bg-secondary/20 opacity-80"
+                          dot="bg-muted-foreground"
+                          title={gt`Pruned cores (${{ count: pruned.count }})`}
+                          badge={<Tag v="outline" c={gt`Native pruned`} />}
+                          right={
+                            pruned.freed > 0 ? gt`Freed ${{ size: fmtBytes(pruned.freed) }}` : "0 B"
+                          }
+                          meta={[
+                            pruned.range !== null && gt`Turns ${{ range: pruned.range }}`,
+                            gt`${{ count: pruned.compactions }} compactions`,
+                            pruned.latestIso !== null &&
+                              gt`Last pruned ${{ time: formatFullTimestamp(pruned.latestIso, tsFmt) }}`,
+                          ]}
+                        />
+                      )}
                     </div>
                   )}
-                </div>
-
-                {metrics.activeProviderSupportsRollback ? (
-                  <div className="flex flex-col gap-1">
-                    <SectionHeader
-                      title={<span>{gt`Hot rollback anchors`}</span>}
-                      meta={<span>{gt`Formal user turns only`}</span>}
-                    />
-                    <PanelCard className="gap-1.5">
-                      {metrics.hotZoneTurns.length === 0 ? (
-                        <span className="text-2xs text-muted-foreground">
-                          {gt`No formal rollbackable turns recorded yet.`}
-                        </span>
+                </Section>
+                {m.activeProviderSupportsRollback && (
+                  <Section
+                    cls="gap-1"
+                    title={gt`Hot rollback anchors`}
+                    meta={gt`Formal user turns only`}
+                  >
+                    <div className={cn(CARD, "gap-1.5")}>
+                      {m.hotZoneTurns.length === 0 ? (
+                        <span
+                          className={MUTED}
+                        >{gt`No formal rollbackable turns recorded yet.`}</span>
                       ) : (
                         <div className="flex flex-wrap gap-1">
-                          {metrics.hotZoneTurns.map((turn) => (
-                            <SharedTooltipTrigger
-                              key={turn.runId}
-                              label={
-                                turn.userMessagePreview || gt`Turn #${{ ordinal: turn.ordinal }}`
-                              }
-                              render={
-                                <span className="inline-flex cursor-default items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground" />
-                              }
+                          {m.hotZoneTurns.map((t) => (
+                            <Tip
+                              key={t.runId}
+                              label={t.userMessagePreview || gt`Turn #${{ ordinal: t.ordinal }}`}
+                              cls={cn(PILL, "cursor-default border-border text-foreground")}
                             >
-                              <span>#{turn.ordinal}</span>
-                              {turn.coreIndex !== null ? (
+                              <span>#{t.ordinal}</span>
+                              {t.coreIndex !== null && (
                                 <span className="text-muted-foreground">
-                                  · {gt`Core #${{ index: turn.coreIndex }}`}
+                                  · {gt`Core #${{ index: t.coreIndex }}`}
                                 </span>
-                              ) : null}
-                            </SharedTooltipTrigger>
+                              )}
+                            </Tip>
                           ))}
                         </div>
                       )}
-
-                      {metrics.turnsUntilNextCoreRetire !== null &&
-                      metrics.nextRetireCoreIndex !== null ? (
-                        <p className="text-2xs text-muted-foreground">
-                          {metrics.nextRetireCoreBytes !== null && metrics.nextRetireCoreBytes > 0
-                            ? gt`${{ turns: metrics.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: metrics.nextRetireCoreIndex }} leaves the hot zone and frees ${{ size: formatBytes(metrics.nextRetireCoreBytes) }}.`
-                            : gt`${{ turns: metrics.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: metrics.nextRetireCoreIndex }} leaves the hot zone.`}
+                      {m.turnsUntilNextCoreRetire !== null && m.nextRetireCoreIndex !== null && (
+                        <p className={MUTED}>
+                          {m.nextRetireCoreBytes !== null && m.nextRetireCoreBytes > 0
+                            ? gt`${{ turns: m.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: m.nextRetireCoreIndex }} leaves the hot zone and frees ${{ size: fmtBytes(m.nextRetireCoreBytes) }}.`
+                            : gt`${{ turns: m.turnsUntilNextCoreRetire }} more formal turns until Core #${{ core: m.nextRetireCoreIndex }} leaves the hot zone.`}
                         </p>
-                      ) : null}
-                    </PanelCard>
+                      )}
+                    </div>
+                  </Section>
+                )}
+                <Section
+                  cls="gap-1"
+                  title={gt`Local database (SQLite)`}
+                  metaCls="font-mono tabular-nums"
+                  meta={fmtBytes(m.sqlite.totalBytes)}
+                >
+                  <div className={cn(CARD, "gap-1.5")}>
+                    <Bar
+                      parts={
+                        m.sqlite.totalBytes > 0
+                          ? [
+                              ["qa", "bg-success", qaPct],
+                              ["work", "bg-info", 100 - qaPct],
+                            ]
+                          : []
+                      }
+                    />
+                    <LegendList cls="flex flex-col gap-0.5 text-2xs" items={sqliteRows} />
                   </div>
-                ) : null}
-
-                <div className="flex flex-col gap-1">
-                  <SectionHeader
-                    title={<span>{gt`Local database (SQLite)`}</span>}
-                    meta={
-                      <span className="font-mono tabular-nums">
-                        {formatBytes(metrics.sqlite.totalBytes)}
-                      </span>
-                    }
-                  />
-                  <PanelCard className="gap-1.5">
-                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
-                      {metrics.sqlite.totalBytes > 0 ? (
-                        <>
-                          <div className="h-full bg-success" style={{ width: `${qaPct}%` }} />
-                          <div className="h-full bg-info" style={{ width: `${100 - qaPct}%` }} />
-                        </>
-                      ) : null}
-                    </div>
-                    <div className="flex flex-col gap-0.5 text-2xs">
-                      <LegendRow
-                        dotClass="bg-success"
-                        label={gt`Conversation Q&A (kept permanently)`}
-                        value={gt`${{ runs: metrics.sqlite.qaRunCount }} turns · ${{ size: formatBytes(metrics.sqlite.qaBytes) }}`}
-                      />
-                      <LegendRow
-                        dotClass="bg-info"
-                        label={gt`Work items (tools, commands, reasoning)`}
-                        value={gt`${{ items: metrics.sqlite.workItemCount }} items · ${{ size: formatBytes(metrics.sqlite.workItemBytes) }}`}
-                      />
-                      <LegendRow
-                        dotClass="bg-border"
-                        label={gt`Pruned historical runs (Q&A only)`}
-                        value={gt`${{ runs: metrics.sqlite.prunedRunCount }} turns`}
-                      />
-                    </div>
-                  </PanelCard>
-                </div>
+                </Section>
               </>
             )}
-          </section>
+          </Section>
         </div>
       </ScrollArea>
     </div>

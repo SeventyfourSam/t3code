@@ -2694,14 +2694,8 @@ export function deriveMessagesTimelineRows(
 
     const compactionRunId = timelineEntry.message.runId;
     if (compactionRunId !== null && rolloverRuns.has(compactionRunId)) {
-      const row = buildRolloverTimelineRow({
-        rolloverKind: rolloverRuns.get(compactionRunId),
-        runId: compactionRunId,
-        entry: timelineEntry,
-        isWorking: input.isWorking,
-        unsettledRunId,
-        resolve,
-      });
+      const pending = input.isWorking && compactionRunId === unsettledRunId;
+      const row = buildRolloverTimelineRow(rolloverRuns, timelineEntry, pending, resolve);
       if (row !== null) nextRows.push(row);
       continue;
     }

@@ -2,7 +2,6 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { isCanonicalRootProviderCore, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { type M, msg, useGT } from "gt-react";
 import { Database, DatabaseIcon } from "lucide-react";
-
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { orchestrationEnvironment } from "~/state/orchestration";
@@ -11,49 +10,44 @@ import { ThreadDetailsControl } from "../ThreadDetailsControl";
 import { ThreadDetailsSection } from "../ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "../threadDetailsPanelStyles";
 
+const BYTE_UNITS = ["KB", "MB", "GB", "TB"] as const;
+
 export function formatSessionBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "-";
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "-";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ["KB", "MB", "GB", "TB"] as const;
-  let value = bytes / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
+  let value = bytes / 1024,
+    unit = 0;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
     value /= 1024;
-    unitIndex += 1;
+    unit += 1;
   }
-  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unitIndex]}`;
+  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${BYTE_UNITS[unit]}`;
 }
 
-function deriveThreadDetailsSessionSummary(projection: ThreadStructure | null | undefined) {
+function summarizeSession(projection: ThreadStructure | null | undefined) {
   if (!projection) return null;
   const activeId = projection.thread.activeProviderThreadId;
-  const rootCores = projection.providerThreads.filter((pt) =>
+  const cores = projection.providerThreads.filter((pt) =>
     isCanonicalRootProviderCore(pt, activeId),
   );
-  if (rootCores.length === 0) return null;
-
-  const activeCore = rootCores.find((core) => core.id === activeId);
-  const prunedCores = rootCores.filter(
-    (core) => core.id !== activeId && core.nativeHistoryPrunedAt != null,
-  ).length;
-  const rolledBackRunIds = activeCore
-    ? new Set(projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id))
+  if (!cores.length) return null;
+  const active = cores.find((c) => c.id === activeId);
+  const rolledBack = active
+    ? new Set(projection.runs.filter((r) => r.status === "rolled_back").map((r) => r.id))
     : null;
-  const activeCompactionCount = activeCore
-    ? projection.turnItems.filter(
-        (item) =>
-          item.type === "compaction" &&
-          item.status === "completed" &&
-          item.providerThreadId === activeCore.id &&
-          (item.runId === null || !rolledBackRunIds!.has(item.runId)),
-      ).length
-    : 0;
-
   return {
-    totalCores: rootCores.length,
-    prunedCores,
-    activeCompactionCount,
-    pendingRollover: activeCore?.pendingRollover === true,
+    totalCores: cores.length,
+    prunedCores: cores.filter((c) => c.id !== activeId && c.nativeHistoryPrunedAt != null).length,
+    compactions: active
+      ? projection.turnItems.filter(
+          (i) =>
+            i.type === "compaction" &&
+            i.status === "completed" &&
+            i.providerThreadId === active.id &&
+            (i.runId === null || !rolledBack!.has(i.runId)),
+        ).length
+      : 0,
+    pendingRollover: active?.pendingRollover === true,
   };
 }
 
@@ -64,9 +58,9 @@ export function ThreadDetailsSession(props: {
   readonly onOpenSession?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const summary = deriveThreadDetailsSessionSummary(props.projection);
+  const summary = summarizeSession(props.projection);
   const metrics = useEnvironmentQuery(
-    summary !== null
+    summary
       ? orchestrationEnvironment.threadSessionMetrics({
           environmentId: props.environmentId,
           input: { threadId: props.threadId },
@@ -76,17 +70,14 @@ export function ThreadDetailsSession(props: {
   if (!summary) return null;
 
   const pendingRollover = metrics?.pendingRollover ?? summary.pendingRollover;
-  const totalCores = metrics?.cores.length ?? summary.totalCores;
-  const prunedCores = metrics?.totals.prunedCoreCount ?? summary.prunedCores;
-  const storageLabel = metrics ? formatSessionBytes(metrics.totals.totalBytes) : "-";
-  const tooltipLines = [
+  const lines = [
     ...(metrics
       ? [
           gt`Storage: ${{ total: formatSessionBytes(metrics.totals.totalBytes) }} (Native ${{ native: formatSessionBytes(metrics.totals.nativeBytes) }} · DB ${{ db: formatSessionBytes(metrics.totals.sqliteBytes) }})`,
         ]
       : []),
-    gt`Cores: ${{ total: totalCores }} total (${{ pruned: prunedCores }} pruned)`,
-    gt`Active core compactions: ${{ count: summary.activeCompactionCount }}`,
+    gt`Cores: ${{ total: metrics?.cores.length ?? summary.totalCores }} total (${{ pruned: metrics?.totals.prunedCoreCount ?? summary.prunedCores }} pruned)`,
+    gt`Active core compactions: ${{ count: summary.compactions }}`,
     pendingRollover
       ? gt`Pending rollover: next formal turn starts a fresh core`
       : gt`Click to inspect session cores, hot rollback zone, and storage`,
@@ -102,7 +93,7 @@ export function ThreadDetailsSession(props: {
         <SharedTooltipTrigger
           label={
             <div className="flex flex-col gap-0.5 text-left">
-              {tooltipLines.map((line) => (
+              {lines.map((line) => (
                 <span key={line}>{line}</span>
               ))}
             </div>
@@ -122,10 +113,12 @@ export function ThreadDetailsSession(props: {
             <span className="shrink-0">{gt`Session`}</span>
           </span>
           <span className="ms-auto inline-flex shrink-0 items-center gap-1.5 text-xs font-normal tabular-nums text-muted-foreground">
-            {pendingRollover ? (
+            {pendingRollover && (
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-            ) : null}
-            <span className={cn(pendingRollover && "text-warning-foreground")}>{storageLabel}</span>
+            )}
+            <span className={cn(pendingRollover && "text-warning-foreground")}>
+              {metrics ? formatSessionBytes(metrics.totals.totalBytes) : "-"}
+            </span>
           </span>
         </SharedTooltipTrigger>
       </div>
@@ -133,44 +126,44 @@ export function ThreadDetailsSession(props: {
   );
 }
 
-const SESSION_UNAVAILABLE_HINT = msg("Available for server threads.");
-const SESSION_DISABLED_REASON = msg("Session details are only available for server threads.");
+const SESSION_LABEL = msg("Session");
+const SESSION_DESC = msg("Inspect session cores, hot rollback zone, and local storage.");
+const SESSION_HINT = msg("Available for server threads.");
+const SESSION_DISABLED = msg("Session details are only available for server threads.");
 
-export function sessionEmptyStateItems(
-  onAddSession: (() => void) | undefined,
+export const sessionEmptyStateItems = (
+  onClick: (() => void) | undefined,
   available: boolean,
   resolve: M,
-) {
-  return onAddSession
+) =>
+  onClick
     ? [
         {
-          label: msg("Session"),
-          description: msg("Inspect session cores, hot rollback zone, and local storage."),
+          label: SESSION_LABEL,
+          description: SESSION_DESC,
           icon: Database,
           shortcut: "I",
           available,
-          disabledReason: resolve(SESSION_UNAVAILABLE_HINT),
-          onClick: onAddSession,
+          disabledReason: resolve(SESSION_HINT),
+          onClick,
         },
       ]
     : [];
-}
 
-export function sessionMenuItems(
-  onAddSession: (() => void) | undefined,
+export const sessionMenuItems = (
+  onClick: (() => void) | undefined,
   available: boolean | undefined,
   resolve: M,
-) {
-  return onAddSession
+) =>
+  onClick
     ? [
         {
-          label: msg("Session"),
+          label: SESSION_LABEL,
           icon: Database,
           shortcut: "I",
           available: available === true,
-          disabledReason: resolve(SESSION_DISABLED_REASON),
-          onClick: onAddSession,
+          disabledReason: resolve(SESSION_DISABLED),
+          onClick,
         },
       ]
     : [];
-}

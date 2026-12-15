@@ -42,14 +42,14 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem?.item.id,
   );
   const rawText = liveText ?? row.message.text;
-  const translation = useTranslatedText(
+  const tr = useTranslatedText(
     row.message.streaming || ctx.turnItemSource ? null : ctx.threadRef,
     { messageId: row.message.id },
     rawText,
     { bypass: ctx.citationRequest?.citation.messageId === row.message.id },
   );
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
-  const text = translation.text;
+  const { text } = tr;
   const messageText =
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
@@ -71,7 +71,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           }}
         >
           <AssistantCitationOrTranslated
-            translated={translation.showingTranslation}
+            translated={tr.showingTranslation}
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
             itemKey={row.id}
@@ -115,15 +115,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         {row.showAssistantMeta ? (
           <AssistantMessageMeta
             className="mt-1.5"
-            translationAction={translation.action}
-            alwaysVisible={translation.isTranslating}
+            translationAction={tr.action}
+            alwaysVisible={tr.isTranslating}
             projectedItem={row.projectedItem}
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}
             copyStreaming={row.assistantCopyStreaming}
           />
         ) : (
-          translation.action
+          tr.action
         )}
       </div>
     </>
@@ -380,7 +380,7 @@ export function ProposedPlanTimelineRow({
   row: Extract<TimelineRow, { kind: "proposed-plan" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const translation = useTranslatedText(
+  const tr = useTranslatedText(
     ctx.turnItemSource ? null : ctx.threadRef,
     { itemId: TurnItemId.make(row.id) },
     row.proposedPlan.planMarkdown,
@@ -389,7 +389,7 @@ export function ProposedPlanTimelineRow({
   return (
     <div className="min-w-0 px-1 py-0.5">
       <ProposedPlanCard
-        planMarkdown={translation.text}
+        planMarkdown={tr.text}
         environmentId={ctx.activeThreadEnvironmentId}
         threadRef={ctx.threadRef ?? undefined}
         cwd={ctx.markdownCwd}
@@ -403,9 +403,7 @@ export function ProposedPlanTimelineRow({
           listRef: ctx.listRef,
         }}
       />
-      {translation.action ? (
-        <div className="mt-1 flex justify-end">{translation.action}</div>
-      ) : null}
+      {tr.action && <div className="mt-1 flex justify-end">{tr.action}</div>}
     </div>
   );
 }

@@ -44,8 +44,13 @@ const ICONS = {
   fiveHour: Clock5Icon,
   weekly: CalendarDaysIcon,
 };
-
-const toneClassName = (tone: ComposerMetricTone, interactive = true) =>
+const TONE_TEXT_BAR: Record<ComposerMetricTone, { text: string; bar: string }> = {
+  normal: { text: "text-muted-foreground", bar: "bg-muted-foreground" },
+  warning: { text: "text-warning-foreground", bar: "bg-warning" },
+  danger: { text: "text-destructive-foreground", bar: "bg-destructive" },
+  suggest: { text: "text-destructive-foreground", bar: "bg-destructive" },
+};
+const toneCls = (tone: ComposerMetricTone, interactive: boolean) =>
   tone === "warning"
     ? "text-warning-foreground"
     : tone === "danger"
@@ -57,20 +62,13 @@ const toneClassName = (tone: ComposerMetricTone, interactive = true) =>
           )
         : undefined;
 
-const toneColors = (tone: ComposerMetricTone) =>
-  tone === "danger" || tone === "suggest"
-    ? { text: "text-destructive-foreground", bar: "bg-destructive" }
-    : tone === "warning"
-      ? { text: "text-warning-foreground", bar: "bg-warning" }
-      : { text: "text-muted-foreground", bar: "bg-muted-foreground" };
-
 export function ComposerMetrics(props: {
   environmentId: EnvironmentId;
   projection: ThreadStructure | null | undefined;
   instanceId: ProviderInstanceId | null;
   model: string | null;
   providers: readonly ServerProvider[];
-  sources: UsageLimitSourceSnapshots;
+  sources?: UsageLimitSourceSnapshots | undefined;
   canCompact?: boolean;
   isWorking?: boolean;
   onCompact?: () => void;
@@ -82,7 +80,7 @@ export function ComposerMetrics(props: {
   );
   const refresh = useAtomCommand(serverEnvironment.refreshProviders);
   const [pending, setPending] = useState(false);
-  const [compactDialogOpen, setCompactDialogOpen] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
   const onRefresh = async () => {
     if (!canRefresh || !props.instanceId || pending) return;
     setPending(true);
@@ -99,24 +97,107 @@ export function ComposerMetrics(props: {
       props.instanceId,
       props.model,
       props.providers,
-      props.sources,
+      props.sources ?? [],
       Date.parse(minute + ":00Z"),
     ),
   };
-  const contextRange = formatComposerContextRange(
+  const ctxRange = formatComposerContextRange(
     metrics.contextUsedTokens,
     metrics.contextLimitTokens,
   );
-  const imageSizeLabel = formatComposerByteSize(metrics.activeImageBytes);
-  const activeImagesSummary =
-    metrics.activeImageCount != null && metrics.activeImageCount > 0
-      ? imageSizeLabel !== null
-        ? gt`Active images: ${{ count: metrics.activeImageCount }} (~${{ size: imageSizeLabel }}/turn)`
-        : gt`Active images: ${{ count: metrics.activeImageCount }}`
-      : null;
-  const contextClickable =
-    Boolean(props.onCompact) && Boolean(props.canCompact) && !props.isWorking;
-  const contextDisabledWhileRunning = Boolean(props.onCompact) && Boolean(props.isWorking);
+  const imgSize = formatComposerByteSize(metrics.activeImageBytes);
+  const imgCount = metrics.activeImageCount ?? 0;
+  const imgBytes = metrics.activeImageBytes ?? 0;
+  const ctxClickable = Boolean(props.onCompact && props.canCompact && !props.isWorking);
+  const ctxDisabledWhileRunning = Boolean(props.onCompact && props.isWorking);
+
+  const renderContextTooltip = (
+    label: string,
+    tone: ComposerMetricTone,
+  ): { label: ReactNode; key: string } => {
+    const pct = metrics.context !== null ? Math.round(metrics.context) : null;
+    const advice = metrics.compactionAdvice;
+    const key = `${ctxRange ?? ""}|${pct ?? ""}|${imgCount}|${imgSize ?? ""}|${advice?.decision ?? ""}|${advice?.reason ?? ""}|${ctxDisabledWhileRunning ? "r" : "i"}|${tone}`;
+    if (ctxRange === null && imgCount === 0 && !advice && !ctxDisabledWhileRunning)
+      return { label, key };
+    const colors = TONE_TEXT_BAR[tone];
+    const imgDanger =
+      imgCount >= metrics.thresholds.imageCountDanger ||
+      imgBytes >= metrics.thresholds.imageBytesDanger;
+    const imgWarn =
+      imgCount >= metrics.thresholds.imageCountWarn ||
+      imgBytes >= metrics.thresholds.imageBytesWarn;
+    return {
+      key,
+      label: (
+        <div className="flex min-w-52 max-w-72 flex-col gap-1.5 py-0.5 text-left">
+          {ctxRange !== null ? (
+            <div>
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="text-2xs text-muted-foreground">{gt`Context usage`}</span>
+                <span className="inline-flex items-baseline gap-1.5 font-semibold tabular-nums text-popover-foreground">
+                  <span>{ctxRange}</span>
+                  {pct !== null && (
+                    <span className={cn("text-2xs font-medium", colors.text)}>{pct}%</span>
+                  )}
+                </span>
+              </div>
+              {pct !== null && (
+                <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-foreground/10">
+                  <div
+                    className={cn("h-full rounded-full", colors.bar)}
+                    style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="text-popover-foreground">{label}</div>
+          )}
+          {imgCount > 0 && (
+            <div className="flex items-center justify-between gap-3 text-2xs tabular-nums">
+              <span className="text-muted-foreground">{gt`Active images`}</span>
+              <span
+                className={
+                  imgDanger
+                    ? "font-medium text-destructive-foreground"
+                    : imgWarn
+                      ? "text-warning-foreground"
+                      : "text-popover-foreground"
+                }
+              >
+                {imgSize !== null
+                  ? gt`${{ count: imgCount }} · ~${{ size: imgSize }}/turn`
+                  : String(imgCount)}
+              </span>
+            </div>
+          )}
+          {advice && (
+            <>
+              <div className="h-px bg-border" />
+              <div className="flex flex-col gap-0.5">
+                <div className="inline-flex items-center gap-1.5 text-2xs font-semibold text-destructive-foreground">
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
+                  {advice.decision === "suggest_new_thread"
+                    ? gt`New thread suggested`
+                    : gt`Compact suggested`}
+                </div>
+                <div className="text-xs leading-relaxed text-popover-foreground/90">
+                  {advice.reason}
+                </div>
+              </div>
+            </>
+          )}
+          {ctxDisabledWhileRunning && (
+            <>
+              <div className="h-px bg-border" />
+              <div className="text-2xs text-muted-foreground">{gt`Wait for the current turn to finish before compacting`}</div>
+            </>
+          )}
+        </div>
+      ),
+    };
+  };
 
   return (
     <>
@@ -129,154 +210,55 @@ export function ComposerMetrics(props: {
           const tone = resolveComposerMetricTone(metric, metrics);
           const isQuotaRefresh =
             (metric === "fiveHour" || metric === "weekly") && canRefresh && !!props.instanceId;
-          const isContextButton =
-            metric === "context" && (contextClickable || contextDisabledWhileRunning);
-          const actionable = isQuotaRefresh || isContextButton;
+          const isCtxBtn = metric === "context" && (ctxClickable || ctxDisabledWhileRunning);
           const label = m(composerMetricLabels[metric]);
-
-          let tooltipLabel: ReactNode;
-          let tooltipKey: string;
-          if (metric === "context") {
-            const pct = metrics.context !== null ? Math.round(metrics.context) : null;
-            const imageCount = metrics.activeImageCount ?? 0;
-            const imageBytes = metrics.activeImageBytes ?? 0;
-            const imageDanger =
-              imageCount >= metrics.thresholds.imageCountDanger ||
-              imageBytes >= metrics.thresholds.imageBytesDanger;
-            const imageWarn =
-              imageCount >= metrics.thresholds.imageCountWarn ||
-              imageBytes >= metrics.thresholds.imageBytesWarn;
-            const colors = toneColors(tone);
-            const hasRichDetails =
-              contextRange !== null ||
-              imageCount > 0 ||
-              metrics.compactionAdvice !== null ||
-              contextDisabledWhileRunning;
-            tooltipKey = `${contextRange ?? ""}|${pct ?? ""}|${imageCount}|${imageSizeLabel ?? ""}|${metrics.compactionAdvice?.decision ?? ""}|${metrics.compactionAdvice?.reason ?? ""}|${contextDisabledWhileRunning ? "r" : "i"}|${tone}`;
-            tooltipLabel = hasRichDetails ? (
-              <div className="flex min-w-52 max-w-72 flex-col gap-1.5 py-0.5 text-left">
-                {contextRange !== null ? (
-                  <div>
-                    <div className="flex items-baseline justify-between gap-4">
-                      <span className="text-2xs text-muted-foreground">{gt`Context usage`}</span>
-                      <span className="inline-flex items-baseline gap-1.5 font-semibold tabular-nums text-popover-foreground">
-                        <span>{contextRange}</span>
-                        {pct !== null ? (
-                          <span className={cn("text-2xs font-medium", colors.text)}>{pct}%</span>
-                        ) : null}
-                      </span>
-                    </div>
-                    {pct !== null ? (
-                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-foreground/10">
-                        <div
-                          className={cn("h-full rounded-full", colors.bar)}
-                          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className="text-popover-foreground">{label}</div>
-                )}
-                {imageCount > 0 ? (
-                  <div className="flex items-center justify-between gap-3 text-2xs tabular-nums">
-                    <span className="text-muted-foreground">{gt`Active images`}</span>
-                    <span
-                      className={
-                        imageDanger
-                          ? "font-medium text-destructive-foreground"
-                          : imageWarn
-                            ? "text-warning-foreground"
-                            : "text-popover-foreground"
-                      }
-                    >
-                      {imageSizeLabel !== null
-                        ? gt`${{ count: imageCount }} · ~${{ size: imageSizeLabel }}/turn`
-                        : String(imageCount)}
-                    </span>
-                  </div>
-                ) : null}
-                {metrics.compactionAdvice !== null ? (
-                  <>
-                    <div className="h-px bg-border" />
-                    <div className="flex flex-col gap-0.5">
-                      <div className="inline-flex items-center gap-1.5 text-2xs font-semibold text-destructive-foreground">
-                        <span
-                          aria-hidden
-                          className="size-1.5 shrink-0 rounded-full bg-destructive"
-                        />
-                        {metrics.compactionAdvice.decision === "suggest_new_thread"
-                          ? gt`New thread suggested`
-                          : gt`Compact suggested`}
-                      </div>
-                      <div className="text-xs leading-relaxed text-popover-foreground/90">
-                        {metrics.compactionAdvice.reason}
-                      </div>
-                    </div>
-                  </>
-                ) : null}
-                {contextDisabledWhileRunning ? (
-                  <>
-                    <div className="h-px bg-border" />
-                    <div className="text-2xs text-muted-foreground">
-                      {gt`Wait for the current turn to finish before compacting`}
-                    </div>
-                  </>
-                ) : null}
-              </div>
-            ) : (
-              label
-            );
-          } else {
-            const detail =
-              metric === "fiveHour"
-                ? formatQuotaResetTime(metrics.fiveHourResetsAt)
-                : metric === "weekly"
-                  ? formatQuotaResetTime(metrics.weeklyResetsAt)
-                  : null;
-            tooltipKey =
-              detail !== null
-                ? `${label} · ${detail}`
-                : isQuotaRefresh
-                  ? `${label} · ${gt`Refresh`}`
-                  : label;
-            tooltipLabel = tooltipKey;
-          }
-
-          const displayValue =
+          const tooltip =
             metric === "context"
-              ? formatComposerMetric("context", metrics.contextUsedTokens)
-              : formatComposerMetric(metric, metrics[metric]);
-          const isButtonDisabled = isContextButton ? !contextClickable : pending;
-
+              ? renderContextTooltip(label, tone)
+              : (() => {
+                  const detail =
+                    metric === "fiveHour"
+                      ? formatQuotaResetTime(metrics.fiveHourResetsAt)
+                      : metric === "weekly"
+                        ? formatQuotaResetTime(metrics.weeklyResetsAt)
+                        : null;
+                  const text =
+                    detail !== null
+                      ? `${label} · ${detail}`
+                      : isQuotaRefresh
+                        ? `${label} · ${gt`Refresh`}`
+                        : label;
+                  return { label: text, key: text };
+                })();
+          const disabled = isCtxBtn ? !ctxClickable : pending;
           return (
             <SharedTooltipTrigger
               key={metric}
-              label={tooltipLabel}
-              contentKey={tooltipKey}
+              label={tooltip.label}
+              contentKey={tooltip.key}
               render={
-                actionable ? (
+                isQuotaRefresh || isCtxBtn ? (
                   <button
                     type="button"
-                    aria-disabled={isButtonDisabled || undefined}
+                    aria-disabled={disabled || undefined}
                     aria-busy={isQuotaRefresh && pending ? true : undefined}
                     onClick={() => {
-                      if (isButtonDisabled) return;
-                      if (isContextButton) setCompactDialogOpen(true);
+                      if (disabled) return;
+                      if (isCtxBtn) setCompactOpen(true);
                       else void onRefresh();
                     }}
                     className={cn(
                       "inline-flex items-center gap-1 whitespace-nowrap rounded-sm focus-visible:outline-ring",
-                      isButtonDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
-                      !isButtonDisabled && tone !== "suggest" && "hover:text-foreground",
-                      toneClassName(tone, !isButtonDisabled),
+                      disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                      !disabled && tone !== "suggest" && "hover:text-foreground",
+                      toneCls(tone, !disabled),
                     )}
                   />
                 ) : (
                   <span
                     className={cn(
                       "inline-flex items-center gap-1 whitespace-nowrap",
-                      toneClassName(tone, false),
+                      toneCls(tone, false),
                     )}
                   />
                 )
@@ -284,30 +266,37 @@ export function ComposerMetrics(props: {
             >
               <Icon aria-hidden="true" className="size-3 shrink-0" />
               <span className="sr-only">{label} </span>
-              {displayValue}
+              {formatComposerMetric(
+                metric,
+                metric === "context" ? metrics.contextUsedTokens : metrics[metric],
+              )}
             </SharedTooltipTrigger>
           );
         })}
       </div>
 
-      <AlertDialog open={compactDialogOpen} onOpenChange={setCompactDialogOpen}>
+      <AlertDialog open={compactOpen} onOpenChange={setCompactOpen}>
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>{gt`Compact conversation context?`}</AlertDialogTitle>
             <AlertDialogDescription>
               <span className="block">
-                {contextRange !== null
-                  ? gt`Current context usage is ${{ range: contextRange }}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`
+                {ctxRange !== null
+                  ? gt`Current context usage is ${{ range: ctxRange }}. Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`
                   : gt`Compaction summarizes earlier turns and clears old tool outputs and images from the active window.`}
               </span>
-              {activeImagesSummary !== null ? (
-                <span className="mt-2 block text-foreground">{activeImagesSummary}</span>
-              ) : null}
-              {metrics.compactionAdvice !== null ? (
+              {imgCount > 0 && (
+                <span className="mt-2 block text-foreground">
+                  {imgSize !== null
+                    ? gt`Active images: ${{ count: imgCount }} (~${{ size: imgSize }}/turn)`
+                    : gt`Active images: ${{ count: imgCount }}`}
+                </span>
+              )}
+              {metrics.compactionAdvice && (
                 <span className="mt-2 block text-foreground">
                   {gt`Evaluation note: ${{ reason: metrics.compactionAdvice.reason }}`}
                 </span>
-              ) : null}
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -315,7 +304,7 @@ export function ComposerMetrics(props: {
             <Button
               variant="destructive"
               onClick={() => {
-                setCompactDialogOpen(false);
+                setCompactOpen(false);
                 props.onCompact?.();
               }}
             >

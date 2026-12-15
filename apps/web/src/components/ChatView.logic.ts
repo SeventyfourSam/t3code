@@ -1,8 +1,5 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
-import {
-  deriveRollbackableProviderCores,
-  hasStrongRollbackTarget,
-} from "./chat/custom/rolloverTimeline";
+import * as Rollover from "./chat/custom/rolloverTimeline";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { mSource, getMessages, msg, plural, part } from "gt-react";
@@ -1795,15 +1792,12 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
   );
   if (
     !providerThread ||
-    !hasStrongRollbackTarget(providerThread) ||
+    !Rollover.hasStrongRollbackTarget(providerThread) ||
     providerThread.providerInstanceId !== projection?.thread.modelSelection.instanceId
   )
     return available;
-  const { coreIds: rollbackableCoreIds, allowInitialRevert } = deriveRollbackableProviderCores(
-    projection,
-    providerThread,
-  );
-  if (allowInitialRevert) available.set(null, 0);
+  const rb = Rollover.deriveRollbackableProviderCores(projection, providerThread);
+  if (rb.allowInitialRevert) available.set(null, 0);
   const captured = new Set(
     projection.checkpoints.flatMap((checkpoint) =>
       checkpoint.runId !== null &&
@@ -1842,9 +1836,8 @@ export function deriveAvailableRevertTurnCounts(projection: ThreadStructure | nu
       latestTurnByAttempt.get(run.activeAttemptId) ??
       (attempt?.providerTurnId == null ? undefined : providerTurnsById.get(attempt.providerTurnId));
     // A ready file checkpoint alone cannot restore the provider conversation.
-    if (providerTurn !== undefined && rollbackableCoreIds.has(providerTurn.providerThreadId)) {
+    if (providerTurn && rb.coreIds.has(providerTurn.providerThreadId))
       available.set(run.id, run.ordinal);
-    }
   }
   return available;
 }

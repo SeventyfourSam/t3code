@@ -1787,19 +1787,13 @@ function FilePreviewPanelContent({
       : relativePath && attachment === undefined
         ? resolvePathLinkTarget(relativePath, cwd)
         : null;
-  const fileTranslation = useFilePreviewTranslation({
-    environmentId,
-    threadId: threadRef.threadId,
-    relativePath,
-    hasAttachment: attachment !== undefined,
-    fileData: file.data,
-    hasReadError: Boolean(file.readError),
-    isFolder,
-    isMedia,
+  const tr = useFilePreviewTranslation(
+    threadRef,
+    attachment ? null : relativePath,
+    file,
+    !isFolder && (!isMedia || isSvg) && !isPdf && !isDocument,
     isSvg,
-    isPdf,
-    isDocument,
-  });
+  );
   const downloadFile = useFileDownload(environmentId);
   // PDFs, large text, and binary or document files render their own Save button.
   const rendersOwnSave = isPdf || showsLargeText || rendersDocumentPreview;
@@ -1981,15 +1975,7 @@ function FilePreviewPanelContent({
               )}
             </FileSurfaceAction>
           ) : null}
-          {fileTranslation.available ? (
-            <FileSurfaceAction
-              label={fileTranslation.label}
-              pressed={fileTranslation.pressed}
-              onPress={fileTranslation.toggle}
-            >
-              {fileTranslation.icon}
-            </FileSurfaceAction>
-          ) : null}
+          {tr.actionProps && <FileSurfaceAction {...tr.actionProps} />}
           {copyableContents !== null && previewPath !== null ? (
             <FileSurfaceAction
               label={isCopied ? gt`Copied` : gt`Copy contents`}
@@ -2116,7 +2102,7 @@ function FilePreviewPanelContent({
               workspaceRoot={cwd}
               alt={relativePath}
               workspaceMutationId={workspaceMutationId}
-              translatedSvg={fileTranslation.translatedSvg}
+              translatedSvg={tr.translatedSvg}
               refreshRevision={fileRefreshRevision}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
@@ -2218,11 +2204,11 @@ function FilePreviewPanelContent({
                 cwd={cwd}
                 relativePath={relativePath}
                 threadRef={threadRef}
-                contents={fileTranslation.displayContents ?? file.data.contents}
+                contents={tr.displayContents ?? file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
                 readOnly={
-                  fileTranslation.showing ||
+                  tr.showing ||
                   file.data.truncated ||
                   file.data.readOnly === true ||
                   isHostFile ||
@@ -2238,7 +2224,7 @@ function FilePreviewPanelContent({
                 truncated={file.data.truncated}
                 delimiter={tableDelimiter}
               />
-            ) : fileTranslation.showing ||
+            ) : tr.showing ||
               file.data.truncated ||
               file.data.readOnly === true ||
               isHostFile ||
@@ -2247,7 +2233,7 @@ function FilePreviewPanelContent({
                 key={`${threadRef.threadId}:${relativePath}`}
                 cwd={cwd}
                 name={relativePath}
-                text={fileTranslation.displayContents ?? file.data.contents}
+                text={tr.displayContents ?? file.data.contents}
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
