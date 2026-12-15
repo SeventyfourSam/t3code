@@ -6,7 +6,6 @@ import {
   CheckIcon,
   Code2Icon,
   EyeIcon,
-  LanguagesIcon,
   QuoteIcon,
   Table2Icon,
 } from "lucide-react";
@@ -20,7 +19,6 @@ import {
   AuthPreviewOperateScope,
   type EditorId,
   type EnvironmentId,
-  fileTranslationId,
   type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
@@ -61,7 +59,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import { FolderTree, Globe2, WrapTextIcon } from "lucide-react";
-import * as Base64 from "effect/encoding/Base64";
 import * as Schema from "effect/Schema";
 import {
   lazy,
@@ -75,10 +72,9 @@ import {
   type RefObject,
 } from "react";
 
+import { encodeSvgDataUrl, useFilePreviewTranslation } from "./custom/FilePreviewTranslation";
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
-import { orchestrationEnvironment } from "~/state/orchestration";
-import { useEnvironmentQuery } from "~/state/query";
 import { clientHostEnvironmentAtom } from "~/state/clientHostEnvironment";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
@@ -255,10 +251,7 @@ function WorkspaceImagePreview(props: {
       ? ""
       : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}${fileRevision !== undefined ? "file" : "workspace"}-revision=${encodeURIComponent(revision)}`;
   const imageUrl = assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
-  const translatedImageUrl =
-    props.translatedSvg !== null && props.translatedSvg !== undefined
-      ? `data:image/svg+xml;base64,${Base64.encode(new TextEncoder().encode(props.translatedSvg))}`
-      : null;
+  const translatedImageUrl = encodeSvgDataUrl(props.translatedSvg);
   const displayImageUrl = translatedImageUrl ?? imageUrl;
   const actionsSource: MediaActionSource = {
     kind: "image",
@@ -1799,121 +1792,19 @@ function FilePreviewPanelContent({
       : relativePath && attachment === undefined
         ? resolvePathLinkTarget(relativePath, cwd)
         : null;
-  const fileTranslationKey =
-    relativePath !== null && attachment === undefined ? fileTranslationId(relativePath) : null;
-  const fileTranslationState = useEnvironmentQuery(
-    fileTranslationKey
-      ? orchestrationEnvironment.v2.translation({
-          environmentId,
-          input: {
-            threadId: threadRef.threadId,
-            messageIds: [fileTranslationKey],
-            itemIds: [],
-          },
-        })
-      : null,
-  ).data;
-  const controlFileTranslation = useAtomCommand(orchestrationEnvironment.v2.controlTranslation);
-  const fileTranslationEntry = fileTranslationKey
-    ? fileTranslationState?.entries.find((entry) => entry.id === fileTranslationKey)
-    : undefined;
-  const [fileTranslationPreferredContentsByKey, setFileTranslationPreferredContentsByKey] =
-    useState<Readonly<Record<string, string>>>({});
-  const fileTranslationPreferenceKey =
-    relativePath !== null ? `${threadRef.threadId}\0${relativePath}` : null;
-  const fileTranslationMismatchesSource = Boolean(
-    fileTranslationEntry &&
-    file.data !== null &&
-    (file.data.truncated ||
-      (fileTranslationEntry.original !== undefined &&
-        fileTranslationEntry.original !== file.data.contents)),
-  );
-  const fileTranslationMatchesSource = Boolean(
-    fileTranslationEntry &&
-    file.data !== null &&
-    !file.data.truncated &&
-    !fileTranslationMismatchesSource,
-  );
-  const showFileTranslationPreferred =
-    fileTranslationPreferenceKey !== null &&
-    file.data !== null &&
-    !file.data.truncated &&
-    fileTranslationPreferredContentsByKey[fileTranslationPreferenceKey] === file.data.contents;
-  const fileTranslationReadyText = fileTranslationMatchesSource
-    ? fileTranslationEntry?.text
-    : undefined;
-  const showingFileTranslation = Boolean(
-    showFileTranslationPreferred && fileTranslationReadyText !== undefined,
-  );
-  const isFileTranslating = Boolean(
-    fileTranslationMatchesSource &&
-    fileTranslationEntry &&
-    (fileTranslationEntry.status === "queued" ||
-      fileTranslationEntry.status === "working" ||
-      fileTranslationEntry.status === "retrying"),
-  );
-  const isFileTranslationRetrying = Boolean(
-    fileTranslationMatchesSource && fileTranslationEntry?.status === "retrying",
-  );
-  const canTranslateFile = Boolean(
-    attachment === undefined &&
-    relativePath !== null &&
-    file.data !== null &&
-    !file.data.truncated &&
-    !isFolder &&
-    (!isMedia || isSvg) &&
-    !isPdf &&
-    !isDocument &&
-    fileTranslationState?.available === true,
-  );
-  const lastInvalidatedFileTranslationRef = useRef<string | null>(null);
-  const triggerFileTranslate = useEffectEvent((path: string, content: string) => {
-    void controlFileTranslation({
-      environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        action: { type: "translateFile", path, content },
-      },
-    });
-  });
-  const triggerFileRemove = useEffectEvent((path: string) => {
-    void controlFileTranslation({
-      environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        action: { type: "removeFile", path },
-      },
-    });
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deletes cached file translations when source contents change or become truncated
-  useEffect(() => {
-    if (!relativePath || attachment !== undefined || !file.data || !fileTranslationEntry) {
-      lastInvalidatedFileTranslationRef.current = null;
-      return;
-    }
-    if (fileTranslationMismatchesSource) {
-      const key = `${threadRef.threadId}\0${relativePath}\0${fileTranslationEntry.original ?? ""}`;
-      if (lastInvalidatedFileTranslationRef.current === key) return;
-      lastInvalidatedFileTranslationRef.current = key;
-      triggerFileRemove(relativePath);
-    } else {
-      lastInvalidatedFileTranslationRef.current = null;
-    }
-  }, [
-    attachment,
-    file.data,
-    fileTranslationEntry,
-    fileTranslationMismatchesSource,
+  const fileTranslation = useFilePreviewTranslation({
+    environmentId,
+    threadId: threadRef.threadId,
     relativePath,
-    threadRef.threadId,
-  ]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up cached file translations when the source file disappears
-  useEffect(() => {
-    if (!relativePath || attachment !== undefined || !file.readError || !fileTranslationEntry) {
-      return;
-    }
-    triggerFileRemove(relativePath);
-  }, [attachment, file.readError, fileTranslationEntry, relativePath]);
+    hasAttachment: attachment !== undefined,
+    fileData: file.data,
+    hasReadError: Boolean(file.readError),
+    isFolder,
+    isMedia,
+    isSvg,
+    isPdf,
+    isDocument,
+  });
   const downloadFile = useFileDownload(environmentId);
   // PDFs, large text, and binary or document files render their own Save button.
   const rendersOwnSave = isPdf || showsLargeText || rendersDocumentPreview;
@@ -1928,7 +1819,7 @@ function FilePreviewPanelContent({
     canReadFiles &&
       attachment === undefined &&
       relativePath !== null &&
-      // Skip mutation reads for media and documents; folders and SVGs still refresh text contents.
+      // Skip mutation reads for media and documents; folders still detect conversion to files.
       (isFolder || isSvg || (!isMedia && !isPdf && !isDocument)) &&
       !selectedFilePending
       ? revisionedQuery(
@@ -2095,43 +1986,13 @@ function FilePreviewPanelContent({
               )}
             </FileSurfaceAction>
           ) : null}
-          {canTranslateFile && relativePath && file.data ? (
+          {fileTranslation.available ? (
             <FileSurfaceAction
-              label={
-                isFileTranslating
-                  ? isFileTranslationRetrying
-                    ? gt`Retrying translation…`
-                    : gt`Translating…`
-                  : showingFileTranslation
-                    ? gt`Show original`
-                    : gt`Show translation`
-              }
-              pressed={showingFileTranslation || isFileTranslating}
-              onPress={() => {
-                if (!fileTranslationPreferenceKey) return;
-                if (showingFileTranslation) {
-                  setFileTranslationPreferredContentsByKey((current) => {
-                    if (!(fileTranslationPreferenceKey in current)) return current;
-                    const next = { ...current };
-                    delete next[fileTranslationPreferenceKey];
-                    return next;
-                  });
-                  return;
-                }
-                setFileTranslationPreferredContentsByKey((current) => ({
-                  ...current,
-                  [fileTranslationPreferenceKey]: file.data!.contents,
-                }));
-                if (
-                  !fileTranslationMatchesSource ||
-                  fileTranslationEntry?.status === "failed" ||
-                  fileTranslationEntry?.status === "cancelled"
-                ) {
-                  triggerFileTranslate(relativePath, file.data!.contents);
-                }
-              }}
+              label={fileTranslation.label}
+              pressed={fileTranslation.pressed}
+              onPress={fileTranslation.toggle}
             >
-              <LanguagesIcon className={cn("size-3.5", isFileTranslating && "animate-pulse")} />
+              {fileTranslation.icon}
             </FileSurfaceAction>
           ) : null}
           {copyableContents !== null && previewPath !== null ? (
@@ -2260,11 +2121,7 @@ function FilePreviewPanelContent({
               workspaceRoot={cwd}
               alt={relativePath}
               workspaceMutationId={workspaceMutationId}
-              translatedSvg={
-                isSvg && showingFileTranslation && fileTranslationReadyText !== undefined
-                  ? fileTranslationReadyText
-                  : null
-              }
+              translatedSvg={fileTranslation.translatedSvg}
               refreshRevision={fileRefreshRevision}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
@@ -2366,15 +2223,11 @@ function FilePreviewPanelContent({
                 cwd={cwd}
                 relativePath={relativePath}
                 threadRef={threadRef}
-                contents={
-                  showingFileTranslation && fileTranslationReadyText !== undefined
-                    ? fileTranslationReadyText
-                    : file.data.contents
-                }
+                contents={fileTranslation.displayContents ?? file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
                 readOnly={
-                  showingFileTranslation ||
+                  fileTranslation.showing ||
                   file.data.truncated ||
                   file.data.readOnly === true ||
                   isHostFile ||
@@ -2390,7 +2243,7 @@ function FilePreviewPanelContent({
                 truncated={file.data.truncated}
                 delimiter={tableDelimiter}
               />
-            ) : showingFileTranslation ||
+            ) : fileTranslation.showing ||
               file.data.truncated ||
               file.data.readOnly === true ||
               isHostFile ||
@@ -2399,11 +2252,7 @@ function FilePreviewPanelContent({
                 key={`${threadRef.threadId}:${relativePath}`}
                 cwd={cwd}
                 name={relativePath}
-                text={
-                  showingFileTranslation && fileTranslationReadyText !== undefined
-                    ? fileTranslationReadyText
-                    : file.data.contents
-                }
+                text={fileTranslation.displayContents ?? file.data.contents}
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
