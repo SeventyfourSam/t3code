@@ -1,102 +1,78 @@
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  WS_METHODS,
-  type OrchestrationV2ProviderTurnTokenUsage,
-  type ThreadTokenUsageSnapshot,
-} from "@t3tools/contracts";
+import * as C from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../../connection/registry.ts";
+import type { EnvironmentUnaryRpcTag } from "../../rpc/client.ts";
 import {
-  createEnvironmentRpcCommand,
-  createEnvironmentRpcQueryAtomFamily,
-  createEnvironmentRpcSubscriptionAtomFamily,
+  createEnvironmentRpcCommand as cmd,
+  createEnvironmentRpcQueryAtomFamily as qry,
+  createEnvironmentRpcSubscriptionAtomFamily as sub,
 } from "../runtime.ts";
 
-const asFiniteNumber = (value: unknown): number | null =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
+const fin = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-export function customContextWindowFields(
-  primary?: Partial<OrchestrationV2ProviderTurnTokenUsage | ThreadTokenUsageSnapshot> | null,
-  fallback?: Partial<ThreadTokenUsageSnapshot> | null,
-) {
+export const customContextWindowFields = (
+  a?: Partial<C.OrchestrationV2ProviderTurnTokenUsage | C.ThreadTokenUsageSnapshot> | null,
+  b?: Partial<C.ThreadTokenUsageSnapshot> | null,
+) => ({
+  activeImageCount: fin(a?.activeImageCount) ?? fin(b?.activeImageCount),
+  activeImageBytes: fin(a?.activeImageBytes) ?? fin(b?.activeImageBytes),
+  effectiveLimitTokens: fin(a?.effectiveLimitTokens) ?? fin(b?.effectiveLimitTokens),
+  compactionAdvice: a?.compactionAdvice ?? b?.compactionAdvice ?? null,
+  metricThresholds: a?.metricThresholds ?? b?.metricThresholds ?? null,
+});
+
+type Rt<R, E> = Atom.AtomRuntime<EnvironmentRegistry | R, E>;
+const { ORCHESTRATION_V2_WS_METHODS: O, WS_METHODS: W } = C;
+const mk = <R, E>(rt: Rt<R, E>, scope: string) => {
+  const lbl = (name: string) => `environment-data:${scope}:${name}`;
   return {
-    activeImageCount:
-      asFiniteNumber(primary?.activeImageCount) ?? asFiniteNumber(fallback?.activeImageCount),
-    activeImageBytes:
-      asFiniteNumber(primary?.activeImageBytes) ?? asFiniteNumber(fallback?.activeImageBytes),
-    effectiveLimitTokens:
-      asFiniteNumber(primary?.effectiveLimitTokens) ??
-      asFiniteNumber(fallback?.effectiveLimitTokens),
-    compactionAdvice: primary?.compactionAdvice ?? fallback?.compactionAdvice ?? null,
-    metricThresholds: primary?.metricThresholds ?? fallback?.metricThresholds ?? null,
+    c: <T extends EnvironmentUnaryRpcTag>(name: string, tag: T) =>
+      cmd(rt, { label: lbl(name), tag }),
+    q: <T extends Exclude<EnvironmentUnaryRpcTag, C.ClientGuardedRpcTag>>(
+      name: string,
+      tag: T,
+      staleTimeMs: number,
+      idleTtlMs?: number,
+    ) => qry(rt, { label: lbl(name), tag, staleTimeMs, ...(idleTtlMs ? { idleTtlMs } : {}) }),
   };
-}
+};
 
-export function createCustomOrchestrationAtoms<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
-) {
+export const createCustomOrchestrationAtoms = <R, E>(rt: Rt<R, E>) => {
+  const { q, c } = mk(rt, "orchestration");
   return {
-    threadSessionMetrics: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:thread-session-metrics",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics,
-      staleTimeMs: 5_000,
-      idleTtlMs: 30_000,
-    }),
-    setThreadPendingRollover: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:orchestration:set-thread-pending-rollover",
-      tag: ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover,
-    }),
-    threadContextDetails: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:thread-context-details",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
-      staleTimeMs: 3_000,
-      idleTtlMs: 30_000,
-    }),
-    reanalyzeThreadContextFiles: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:orchestration:reanalyze-thread-context-files",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails,
-    }),
+    threadSessionMetrics: q("thread-session-metrics", O.getThreadSessionMetrics, 5_000, 30_000),
+    setThreadPendingRollover: c("set-thread-pending-rollover", O.setThreadPendingRollover),
+    threadContextDetails: q("thread-context-details", O.getThreadContextDetails, 3_000, 30_000),
+    reanalyzeThreadContextFiles: c("reanalyze-thread-context-files", O.getThreadContextDetails),
   };
-}
+};
 
-export function createCustomOrchestrationV2Atoms<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
-) {
-  return {
-    translation: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:orchestration-v2:translation",
-      tag: WS_METHODS.threadTranslationObserve,
-      idleTtlMs: 0,
-    }),
-    controlTranslation: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:orchestration-v2:translation-control",
-      tag: WS_METHODS.threadTranslationControl,
-    }),
-  };
-}
+export const createCustomOrchestrationV2Atoms = <R, E>(rt: Rt<R, E>) => ({
+  translation: sub(rt, {
+    label: "environment-data:orchestration-v2:translation",
+    tag: W.threadTranslationObserve,
+    idleTtlMs: 0,
+  }),
+  controlTranslation: cmd(rt, {
+    label: "environment-data:orchestration-v2:translation-control",
+    tag: W.threadTranslationControl,
+  }),
+});
 
-export function createCustomServerAtoms<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
-) {
+export const createCustomServerAtoms = <R, E>(rt: Rt<R, E>) => {
+  const { q, c } = mk(rt, "server");
   return {
-    trafficSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:traffic-snapshot",
-      tag: WS_METHODS.serverGetTrafficSnapshot,
-      staleTimeMs: 5_000,
-    }),
-    diagnoseTraffic: createEnvironmentRpcCommand(runtime, {
+    trafficSnapshot: q("traffic-snapshot", W.serverGetTrafficSnapshot, 5_000),
+    diagnoseTraffic: cmd(rt, {
       label: "environment-data:server:diagnose-traffic",
-      tag: WS_METHODS.serverDiagnoseTraffic,
+      tag: W.serverDiagnoseTraffic,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
-    acknowledgeTrafficAlerts: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:acknowledge-traffic-alerts",
-      tag: WS_METHODS.serverAcknowledgeTrafficAlerts,
-    }),
-    resetTrafficCircuitBreaker: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:reset-traffic-circuit-breaker",
-      tag: WS_METHODS.serverResetTrafficCircuitBreaker,
-    }),
+    acknowledgeTrafficAlerts: c("acknowledge-traffic-alerts", W.serverAcknowledgeTrafficAlerts),
+    resetTrafficCircuitBreaker: c(
+      "reset-traffic-circuit-breaker",
+      W.serverResetTrafficCircuitBreaker,
+    ),
   };
-}
+};

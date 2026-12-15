@@ -1,56 +1,47 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-
 import { OrchestrationV2ProviderThreadJson } from "../orchestrationV2.ts";
 
 describe("provider thread native history pruning (custom)", () => {
   it("round-trips nativeHistoryPrunedAt as ISO strings through JSON storage", () => {
-    const jsonSchema = Schema.fromJsonString(OrchestrationV2ProviderThreadJson);
-    const decodeFromJson = Schema.decodeUnknownSync(jsonSchema);
-    const encodeToJson = Schema.encodeSync(jsonSchema);
-
-    const decoded = decodeFromJson(
-      JSON.stringify({
-        id: "provider-thread-pruned",
-        driver: "antigravity",
-        providerInstanceId: "antigravity",
-        providerSessionId: null,
-        appThreadId: "thread-1",
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        status: "idle",
-        firstRunOrdinal: 1,
-        lastRunOrdinal: 12,
-        handoffIds: [],
-        forkedFrom: null,
-        pendingRollover: false,
-        nativeHistoryPrunedAt: "2026-12-05T00:58:13.558Z",
-        freedNativeBytes: 133123042,
-        createdAt: "2026-12-02T15:16:24.334Z",
-        updatedAt: "2026-12-05T00:58:13.559Z",
-      }),
-    );
-
+    const s = Schema.fromJsonString(OrchestrationV2ProviderThreadJson);
+    const [decode, encode] = [Schema.decodeUnknownSync(s), Schema.encodeSync(s)];
+    const prunedAt = "2026-12-05T00:58:13.558Z";
+    const base = {
+      id: "provider-thread-pruned",
+      driver: "antigravity",
+      providerInstanceId: "antigravity",
+      appThreadId: "thread-1",
+      status: "idle",
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 12,
+      handoffIds: [],
+      pendingRollover: false,
+      nativeHistoryPrunedAt: prunedAt,
+      freedNativeBytes: 133123042,
+      createdAt: "2026-12-02T15:16:24.334Z",
+      updatedAt: "2026-12-05T00:58:13.559Z",
+      ...Object.fromEntries(
+        "providerSessionId ownerNodeId nativeThreadRef nativeConversationHeadRef forkedFrom"
+          .split(" ")
+          .map((k) => [k, null]),
+      ),
+    };
+    const decoded = decode(JSON.stringify(base));
     expect(decoded.nativeHistoryPrunedAt).not.toBeNull();
     expect(decoded.nativeHistoryPrunedAt).toBeDefined();
-    expect(DateTime.formatIso(decoded.nativeHistoryPrunedAt!)).toBe("2026-12-05T00:58:13.558Z");
+    expect(DateTime.formatIso(decoded.nativeHistoryPrunedAt!)).toBe(prunedAt);
     expect(decoded.freedNativeBytes).toBe(133123042);
 
-    const reEncoded = encodeToJson(decoded);
+    const reEncoded = encode(decoded);
     expect(JSON.parse(reEncoded)).toMatchObject({
-      nativeHistoryPrunedAt: "2026-12-05T00:58:13.558Z",
+      nativeHistoryPrunedAt: prunedAt,
       freedNativeBytes: 133123042,
     });
-    expect(decodeFromJson(reEncoded)).toEqual(decoded);
-
-    const decodedNull = decodeFromJson(
-      JSON.stringify({
-        ...JSON.parse(reEncoded),
-        nativeHistoryPrunedAt: null,
-      }),
-    );
-    expect(decodedNull.nativeHistoryPrunedAt).toBeNull();
+    expect(decode(reEncoded)).toEqual(decoded);
+    expect(
+      decode(JSON.stringify({ ...base, nativeHistoryPrunedAt: null })).nativeHistoryPrunedAt,
+    ).toBeNull();
   });
 });

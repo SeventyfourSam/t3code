@@ -27,14 +27,8 @@ import {
   resolveUsageLimitsAfterProbe,
 } from "./usageLimits.ts";
 import type { ManagedServerProvider } from "./snapshot.ts";
-import {
-  ClaimStartupQuota,
-  ReadSubscriptionQuota,
-  resolveManagedUsageLimits,
-  runStartupProbeWithQuota,
-  usageAccountChanged,
-} from "./custom/providerCoreCustom.ts";
-export { ClaimStartupQuota, ReadSubscriptionQuota };
+import * as Custom from "./custom/providerCoreCustom.ts";
+export { ClaimStartupQuota, ReadSubscriptionQuota } from "./custom/providerCoreCustom.ts";
 
 interface ProviderSnapshotState {
   readonly snapshot: ServerProvider;
@@ -198,7 +192,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ...nextSnapshot,
               auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
             },
-        usageAccountChanged(state.snapshot.auth, nextSnapshot.auth)
+        Custom.usageAccountChanged(state.snapshot.auth, nextSnapshot.auth)
           ? undefined
           : state.snapshot.usageLimits,
       );
@@ -334,7 +328,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
-      Effect.provideService(ReadSubscriptionQuota, options?.usage === true),
+      Effect.provideService(Custom.ReadSubscriptionQuota, options?.usage === true),
     );
     // One failed periodic check over a ready provider is often transient; recheck before showing it.
     if (
@@ -358,14 +352,17 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           const nextGeneration = input.enrichSnapshot
             ? state.enrichmentGeneration + 1
             : state.enrichmentGeneration;
-          const switchedAccount = usageAccountChanged(state.snapshot.auth, probedSnapshot.auth);
-          const usageLimits = resolveManagedUsageLimits({
+          const switchedAccount = Custom.usageAccountChanged(
+            state.snapshot.auth,
+            probedSnapshot.auth,
+          );
+          const usageLimits = Custom.resolveManagedUsageLimits(
             switchedAccount,
-            published: state.snapshot.usageLimits,
+            state.snapshot.usageLimits,
             usageBeforeProbe,
-            probed: probedSnapshot,
-            requestedUsage: options?.usage === true,
-          });
+            probedSnapshot,
+            options?.usage === true,
+          );
           const workspaceId =
             usageLimits === probedSnapshot.usageLimits
               ? undefined
@@ -526,7 +523,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       }
       const differs = (a: string | undefined, b: string | undefined) =>
         a !== undefined && b !== undefined && a !== b;
-      if (usageAccountChanged(before.auth, state.snapshot.auth)) return [null, state] as const;
+      if (Custom.usageAccountChanged(before.auth, state.snapshot.auth))
+        return [null, state] as const;
       const probedSwitched =
         probedAuth !== undefined &&
         (differs(probedAuth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
@@ -738,27 +736,24 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     Effect.forkScoped,
   );
 
-  const claimStartupQuota = yield* ClaimStartupQuota;
+  const includeQuota =
+    (yield* Custom.ClaimStartupQuota)(initialSnapshot.instanceId) && initialSnapshot.enabled;
   // Probes spawn provider CLIs; starting them during server startup slows the first client load.
   yield* (host.awaitServerReady ?? Effect.void).pipe(
     Effect.andThen(
-      runStartupProbeWithQuota({
-        includeQuota: claimStartupQuota(initialSnapshot.instanceId) && initialSnapshot.enabled,
-        ...(input.supportsUsageRefresh === undefined
-          ? {}
-          : { supportsUsageRefresh: input.supportsUsageRefresh }),
-        hasCheckUsageLimits: Boolean(input.checkUsageLimits),
-        runBaseCheck: (usage) =>
-          refreshSemaphore.withPermits(1)(
-            Ref.get(settingsRef).pipe(
-              Effect.flatMap((settings) =>
-                applySnapshotBase(settings, { forceRefresh: true, usage }),
-              ),
-            ),
+      // Read under the lock, so a settings check in flight cannot be overwritten with older settings.
+      refreshSemaphore.withPermits(1)(
+        Ref.get(settingsRef).pipe(
+          Effect.flatMap((settings) =>
+            applySnapshotBase(settings, {
+              forceRefresh: true,
+              usage: includeQuota && input.supportsUsageRefresh === true && !input.checkUsageLimits,
+            }),
           ),
-        refreshUsage,
-      }),
+        ),
+      ),
     ),
+    Effect.andThen(() => (includeQuota && input.checkUsageLimits ? refreshUsage() : Effect.void)),
     Effect.ignoreCause({ log: true }),
     Effect.forkScoped,
   );

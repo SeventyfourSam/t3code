@@ -492,10 +492,7 @@
       "types": "./src/state/subagentRuntime.ts",
       "default": "./src/state/subagentRuntime.ts"
     },
-    "./state/sidebar-hierarchy": {
-      "types": "./src/state/sidebarHierarchy.ts",
-      "default": "./src/state/sidebarHierarchy.ts"
-    },
+    "./state/sidebar-hierarchy": "./src/state/sidebarHierarchy.ts",
     "./state/thread-sort": {
       "types": "./src/state/threadSort.ts",
       "default": "./src/state/threadSort.ts"
@@ -580,14 +577,7 @@
       "types": "./src/state/composerDispatch.ts",
       "default": "./src/state/composerDispatch.ts"
     },
-    "./state/composer-metrics": {
-      "types": "./src/state/composerMetrics.ts",
-      "default": "./src/state/composerMetrics.ts"
-    },
-    "./state/thread-limits": {
-      "types": "./src/state/threadLimits.ts",
-      "default": "./src/state/threadLimits.ts"
-    },
+    "./state/composer-metrics": "./src/state/composerMetrics.ts",
     "./state/context-window": {
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"

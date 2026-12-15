@@ -5,42 +5,42 @@ import * as Effect from "effect/Effect";
 
 import { loadCursorSdk } from "../sdk.ts";
 
-export function withOptionalCursorQuota<Snapshot, U, E, R>(
-  snapshot: Snapshot,
-  readLimits: () => Effect.Effect<U, E, R>,
-) {
-  return ReadSubscriptionQuota.pipe(
-    Effect.flatMap((quota) =>
-      quota
-        ? readLimits().pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits })))
+export const withOptionalCursorQuota = <S, U, E, R>(
+  snapshot: S,
+  readLimits: Effect.Effect<U, E, R>,
+) =>
+  ReadSubscriptionQuota.pipe(
+    Effect.flatMap((q) =>
+      q
+        ? readLimits.pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits })))
         : Effect.succeed(snapshot),
     ),
   );
-}
 
-export function makeCursorDeleteNativeHistory<E, R>(input: {
-  readonly driver: ProviderDriverKind;
-  readonly instanceId: ProviderInstanceId;
-  readonly readApiKey: Effect.Effect<string | undefined, E, R>;
-}) {
-  const wrapError = (cause: unknown) =>
+export function makeCursorDeleteNativeHistory<E, R>(
+  driver: ProviderDriverKind,
+  instanceId: ProviderInstanceId,
+  readApiKey: Effect.Effect<string | undefined, E, R>,
+) {
+  const wrap = (cause: unknown) =>
     new ProviderDriverError({
-      driver: input.driver,
-      instanceId: input.instanceId,
+      driver,
+      instanceId,
       detail: "Could not delete Cursor agent history.",
       cause,
     });
-  return Effect.fn("CursorDriver.deleteNativeHistory")(function* ({
-    cwd,
-    nativeId,
-  }: {
+  return Effect.fn("CursorDriver.deleteNativeHistory")(function* (input: {
     readonly cwd: string;
     readonly nativeId: string;
   }) {
-    const apiKey = yield* input.readApiKey;
+    const apiKey = yield* readApiKey;
     yield* Effect.tryPromise({
-      try: () => loadCursorSdk().Agent.delete(nativeId, { cwd, ...(apiKey ? { apiKey } : {}) }),
-      catch: wrapError,
+      try: () =>
+        loadCursorSdk().Agent.delete(input.nativeId, {
+          cwd: input.cwd,
+          ...(apiKey ? { apiKey } : {}),
+        }),
+      catch: wrap,
     });
-  }, Effect.mapError(wrapError));
+  }, Effect.mapError(wrap));
 }

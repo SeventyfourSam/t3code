@@ -6026,10 +6026,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           ),
       ),
       deleteNativeHistory: (nativeId) =>
-        deleteOpenCodeV2NativeHistory({
+        deleteOpenCodeV2NativeHistory(
           driver,
-          runRemove: () => client.session.remove({ sessionID: Session.ID.make(nativeId) }),
-        }),
+          client.session.remove({ sessionID: Session.ID.make(nativeId) }),
+        ),
       readThreadSnapshot: Effect.fn("OpenCode2Adapter.readThreadSnapshot")(
         function* ({ providerThread }) {
           const sessionId = yield* sessionIdOf(providerThread);

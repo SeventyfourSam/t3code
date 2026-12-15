@@ -8,29 +8,21 @@ export function summarizePeekImage(
   done: boolean,
   resolve: M,
 ): string {
-  const count = selected.reduce((total, call) => {
-    const reported = call.output?.imageCount;
-    if (typeof reported === "number" && reported > 0) return total + reported;
-    const paths = call.input?.paths;
-    return total + (Array.isArray(paths) && paths.length > 0 ? paths.length : 1);
+  const count = selected.reduce((total, { input, output }) => {
+    const reported = output?.imageCount;
+    const paths = input?.paths;
+    return (
+      total +
+      (typeof reported === "number" && reported > 0
+        ? reported
+        : Array.isArray(paths) && paths.length > 0
+          ? paths.length
+          : 1)
+    );
   }, 0);
-  return done
-    ? resolve(
-        msg`${plural(
-          { count },
-          {
-            one: part`Inspected ${{ count }} image`,
-            other: part`Inspected ${{ count }} images`,
-          },
-        )}`,
-      )
-    : resolve(
-        msg`${plural(
-          { count },
-          {
-            one: part`Tried to inspect ${{ count }} image`,
-            other: part`Tried to inspect ${{ count }} images`,
-          },
-        )}`,
-      );
+  return resolve(
+    done
+      ? msg`${plural({ count }, { one: part`Inspected ${{ count }} image`, other: part`Inspected ${{ count }} images` })}`
+      : msg`${plural({ count }, { one: part`Tried to inspect ${{ count }} image`, other: part`Tried to inspect ${{ count }} images` })}`,
+  );
 }

@@ -4680,8 +4680,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               branch,
               branch && walkPiBranch(branch.entries, branch.leafId, null),
               activeMessages,
-              recordString,
-              recordNumber,
             );
             const matched = userEntries !== undefined;
             const nativeCursorByMessage = new Map<string, string>();

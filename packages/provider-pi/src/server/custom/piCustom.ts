@@ -6,11 +6,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-
 import type { PiSettings } from "../../settings.ts";
 import type { piUsageReader } from "../usage.ts";
 
-const decodePiSessionHeader = Schema.decodeEffect(
+const decodeHeader = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
       type: Schema.Literal("session"),
@@ -20,111 +19,93 @@ const decodePiSessionHeader = Schema.decodeEffect(
   ),
 );
 
-export function makePiDeleteNativeHistory(input: {
-  readonly driver: ProviderDriverKind;
-  readonly instanceId: ProviderInstanceId;
-  readonly usageReader: typeof piUsageReader;
-  readonly config: PiSettings;
-  readonly processEnv: Record<string, string | undefined>;
-  readonly fileSystem: FileSystem.FileSystem;
-  readonly pathService: Path.Path;
-}) {
-  const { driver, instanceId, usageReader, config, processEnv, fileSystem, pathService } = input;
+export function piDeleteHistory(
+  driver: ProviderDriverKind,
+  instanceId: ProviderInstanceId,
+  usageReader: typeof piUsageReader,
+  config: PiSettings,
+  environment: Record<string, string | undefined>,
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+) {
+  const err = (detail: string, cause?: unknown) =>
+    new ProviderDriverError({
+      driver,
+      instanceId,
+      detail,
+      ...(cause === undefined ? {} : { cause }),
+    });
+  const refuse = () => err("Unverified Pi session transcript.");
   return Effect.fn("PiDriver.deleteNativeHistory")(
     function* ({ cwd, nativeId }: { readonly cwd: string; readonly nativeId: string }) {
-      const refuse = () =>
-        new ProviderDriverError({
-          driver,
-          instanceId,
-          detail: "Unverified Pi session transcript.",
-        });
       if (
         usageReader.kind !== "transcripts" ||
-        !pathService.isAbsolute(nativeId) ||
+        !path.isAbsolute(nativeId) ||
         !nativeId.endsWith(".jsonl")
       ) {
         return yield* refuse();
       }
       const roots = yield* usageReader
-        .directories(
-          { config, environment: processEnv, instanceId, configured: true },
-          { awaitRefresh: false },
-        )
+        .directories({ config, environment, instanceId, configured: true }, { awaitRefresh: false })
         .pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, pathService),
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
         );
-      const target = pathService.resolve(nativeId);
-      const contained = roots.some(({ dir }) => {
-        const relative = pathService.relative(dir, target);
-        return relative && !relative.startsWith("..") && !pathService.isAbsolute(relative);
+      const target = path.resolve(nativeId);
+      const inside = roots.some(({ dir }) => {
+        const rel = path.relative(dir, target);
+        return rel && !rel.startsWith("..") && !path.isAbsolute(rel);
       });
-      if (!contained) return yield* refuse();
-      if (!(yield* fileSystem.exists(target))) return;
-      if ((yield* fileSystem.realPath(target)) !== target) return yield* refuse();
-      const header = yield* fileSystem
+      if (!inside) return yield* refuse();
+      if (!(yield* fs.exists(target))) return;
+      if ((yield* fs.realPath(target)) !== target) return yield* refuse();
+      const header = yield* fs
         .stream(target)
         .pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
       if (Option.isNone(header)) return yield* refuse();
-      const decoded = yield* decodePiSessionHeader(header.value);
-      if (pathService.relative(pathService.resolve(decoded.cwd), pathService.resolve(cwd)) !== "") {
+      const decoded = yield* decodeHeader(header.value);
+      if (path.relative(path.resolve(decoded.cwd), path.resolve(cwd)) !== "")
         return yield* refuse();
-      }
-      yield* fileSystem.remove(target);
+      yield* fs.remove(target);
     },
-    Effect.mapError(
-      (cause) =>
-        new ProviderDriverError({
-          driver,
-          instanceId,
-          detail: "Could not delete Pi session history.",
-          cause,
-        }),
-    ),
+    Effect.mapError((cause) => err("Could not delete Pi session history.", cause)),
   );
 }
 
 export const verifyPiReadHistoryOnly = Effect.fn("PiAdapter.verifyReadHistoryOnly")(function* <E>(
-  initialSessionPath: string | undefined,
-  fileSystem: FileSystem.FileSystem,
+  path: string | undefined,
+  fs: FileSystem.FileSystem,
   protocolError: (detail: string, cause?: unknown) => E,
 ) {
-  if (
-    !initialSessionPath ||
-    !(yield* fileSystem
-      .exists(initialSessionPath)
-      .pipe(
-        Effect.mapError((cause) => protocolError("Could not inspect the Pi transcript.", cause)),
-      ))
-  ) {
+  const ok = path
+    ? yield* fs
+        .exists(path)
+        .pipe(Effect.mapError((c) => protocolError("Could not inspect the Pi transcript.", c)))
+    : false;
+  if (!ok)
     return yield* Effect.fail(
       protocolError("The requested Pi transcript is unavailable in this workspace."),
     );
-  }
 });
 
 export function matchPiBranchUserEntries(
-  branch: {
-    readonly entries: ReadonlyMap<string, { readonly timestamp?: number | null }>;
-    readonly leafId: string | null;
-  } | null,
+  branch: { readonly entries: ReadonlyMap<string, { readonly timestamp?: number | null }> } | null,
   ancestry: { readonly reachedStop: boolean; readonly userEntryIds: ReadonlyArray<string> } | null,
   activeMessages: unknown,
-  recordString: (value: unknown, key: string) => string | undefined,
-  recordNumber: (value: unknown, key: string) => number | undefined,
 ): ReadonlyArray<string> | undefined {
-  if (!branch || !ancestry?.reachedStop) return undefined;
-  const userEntries = [...ancestry.userEntryIds].reverse();
-  const users = Array.isArray(activeMessages)
-    ? activeMessages.filter((m) => recordString(m, "role") === "user")
-    : [];
-  if (userEntries.length !== users.length) return undefined;
-  const matched = users.every((m, i) => {
-    const at = recordNumber(m, "timestamp");
-    return (
-      at !== undefined &&
-      Math.abs((branch.entries.get(userEntries[i]!)?.timestamp ?? -Infinity) - at) < 1000
-    );
-  });
-  return matched ? userEntries : undefined;
+  if (!branch || !ancestry?.reachedStop || !Array.isArray(activeMessages)) return undefined;
+  const ids = [...ancestry.userEntryIds].reverse();
+  const users = activeMessages.filter(
+    (m): m is { readonly timestamp?: unknown } =>
+      typeof m === "object" && m !== null && (m as { role?: unknown }).role === "user",
+  );
+  return ids.length === users.length &&
+    users.every(
+      (m, i) =>
+        typeof m.timestamp === "number" &&
+        Number.isFinite(m.timestamp) &&
+        Math.abs((branch.entries.get(ids[i]!)?.timestamp ?? -Infinity) - m.timestamp) < 1000,
+    )
+    ? ids
+    : undefined;
 }

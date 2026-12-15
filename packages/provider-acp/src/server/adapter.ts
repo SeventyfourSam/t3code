@@ -163,11 +163,7 @@ import {
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import {
-  acpSnapshotHistoryFields,
-  makeDeleteAcpStoredSession,
-  makeRefreshAcpLiveTokenUsage,
-} from "./custom/adapterCustom.ts";
+import * as Custom from "./custom/adapterCustom.ts";
 import {
   hasWavHeader,
   isProviderNativeImageAttachment,
@@ -2884,12 +2880,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
     driver,
     checksVersionAtHandshake: flavor.checksVersionAtHandshake === true,
     ...(flavor.historyFilesFor ? { historyFilesFor: flavor.historyFilesFor } : {}),
-    deleteStoredSession: makeDeleteAcpStoredSession({
+    deleteStoredSession: Custom.makeDeleteAcpStoredSession(
       flavor,
       driver,
       random,
       childProcessSpawner,
-    }),
+    ),
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),
@@ -11380,13 +11376,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
-        refreshLiveTokenUsage = makeRefreshAcpLiveTokenUsage({
-          driver,
-          readLiveTokenUsage: flavor.readLiveTokenUsage,
+        refreshLiveTokenUsage = Custom.makeRefreshAcpLiveTokenUsage(
+          flavor.readLiveTokenUsage,
           providerTurnPayload,
-          emitProviderTurnUpdated: (threadId, providerTurn) =>
+          (threadId, providerTurn) =>
             emitProviderEvent({ type: "provider_turn.updated", driver, threadId, providerTurn }),
-        });
+        );
 
         const finalizeTurn = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -14388,7 +14383,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     },
                     // Imports read only the transcript; turns reach orchestration as events.
                     messages,
-                    ...acpSnapshotHistoryFields(
+                    ...Custom.acpSnapshotHistoryFields(
                       input.readHistoryOnly,
                       flavor.historyFilesFor?.(sessionId)?.transcript,
                       messages,

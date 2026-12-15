@@ -11,7 +11,5 @@ const colors: Readonly<Record<string, string>> = {
   opencode: "#5b9bbd",
 };
 
-export function providerTextColor(driver?: string | null, accent?: string | null) {
-  if (accent && /^#[\da-f]{6}$/i.test(accent)) return accent;
-  return driver ? colors[driver] : undefined;
-}
+export const providerTextColor = (driver?: string | null, accent?: string | null) =>
+  accent && /^#[\da-f]{6}$/i.test(accent) ? accent : driver ? colors[driver] : undefined;

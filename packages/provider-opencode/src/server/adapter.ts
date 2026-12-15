@@ -5307,14 +5307,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               ),
           ),
           deleteNativeHistory: (nativeId) =>
-            deleteOpenCodeV1NativeHistory({
-              driver: OPENCODE_PROVIDER,
-              runDelete: () =>
-                sdkCall("session.delete", { sessionID: nativeId }, () =>
-                  client.session.delete({ sessionID: nativeId }),
-                ),
-              isNotFound: isOpenCodeNotFound,
-            }),
+            deleteOpenCodeV1NativeHistory(
+              OPENCODE_PROVIDER,
+              sdkCall("session.delete", { sessionID: nativeId }, () =>
+                client.session.delete({ sessionID: nativeId }),
+              ),
+              isOpenCodeNotFound,
+            ),
           readThreadSnapshot: (snapshotInput) =>
             readSnapshot(snapshotInput.providerThread).pipe(
               Effect.mapError(

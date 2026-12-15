@@ -1,31 +1,10 @@
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
-import { AuthOrchestrationOperateScope, EnvironmentAuthorizationError } from "../auth.ts";
-import {
-  ThreadTranslationControl,
-  ThreadTranslationError,
-  ThreadTranslationObserveInput,
-  ThreadTranslationState,
-} from "../threadTranslation.ts";
-import {
-  TrafficAcknowledgeAlertsInput,
-  TrafficAcknowledgeAlertsResult,
-  TrafficAlertRecord,
-  TrafficDiagnoseInput,
-  TrafficOperationError,
-  TrafficResetCircuitBreakerInput,
-  TrafficResetCircuitBreakerResult,
-  TrafficSnapshot,
-  TrafficSnapshotInput,
-} from "../traffic.ts";
-import {
-  CUSTOM_ORCHESTRATION_V2_WS_METHODS,
-  CustomOrchestrationV2RpcSchemas,
-  OrchestrationV2GetThreadContextDetailsError,
-  OrchestrationV2GetThreadSessionMetricsError,
-  OrchestrationV2SetThreadPendingRolloverError,
-} from "./orchestrationV2Custom.ts";
+import * as Auth from "../auth.ts";
+import * as Tr from "../threadTranslation.ts";
+import * as T from "../traffic.ts";
+import * as O from "./orchestrationV2Custom.ts";
 
 export const CUSTOM_WS_METHODS = {
   threadTranslationObserve: "threadTranslation.observe",
@@ -36,71 +15,70 @@ export const CUSTOM_WS_METHODS = {
   serverResetTrafficCircuitBreaker: "server.resetTrafficCircuitBreaker",
 } as const;
 
+const M = CUSTOM_WS_METHODS;
+const OM = O.CUSTOM_ORCHESTRATION_V2_WS_METHODS;
+const OS = O.CustomOrchestrationV2RpcSchemas;
+const Op = Auth.AuthOrchestrationOperateScope;
+const AuthErr = Auth.EnvironmentAuthorizationError;
+
 export const CUSTOM_CLIENT_GUARDED_RPC_SCOPES = {
-  [CUSTOM_WS_METHODS.threadTranslationControl]: AuthOrchestrationOperateScope,
-  [CUSTOM_ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover]: AuthOrchestrationOperateScope,
-  [CUSTOM_WS_METHODS.serverDiagnoseTraffic]: AuthOrchestrationOperateScope,
-  [CUSTOM_WS_METHODS.serverAcknowledgeTrafficAlerts]: AuthOrchestrationOperateScope,
-  [CUSTOM_WS_METHODS.serverResetTrafficCircuitBreaker]: AuthOrchestrationOperateScope,
+  [M.threadTranslationControl]: Op,
+  [OM.setThreadPendingRollover]: Op,
+  [M.serverDiagnoseTraffic]: Op,
+  [M.serverAcknowledgeTrafficAlerts]: Op,
+  [M.serverResetTrafficCircuitBreaker]: Op,
 } as const;
 
-const TrafficError = Schema.Union([EnvironmentAuthorizationError, TrafficOperationError]);
-const TranslationError = Schema.Union([ThreadTranslationError, EnvironmentAuthorizationError]);
+type S = Schema.Top;
+const TErr = Schema.Union([AuthErr, T.TrafficOperationError]);
+const TrErr = Schema.Union([Tr.ThreadTranslationError, AuthErr]);
+const mk = <const Tag extends string, P extends S, R extends S, E extends S>(
+  tag: Tag,
+  payload: P,
+  success: R,
+  error: E,
+) => Rpc.make(tag, { payload, success, error });
+const oRpc = <const Tag extends string, P extends S, R extends S, E extends S>(
+  tag: Tag,
+  io: { readonly input: P; readonly output: R },
+  err: E,
+) => mk(tag, io.input, io.output, Schema.Union([err, AuthErr]));
 
 export const CustomWsRpcGroup = RpcGroup.make(
-  Rpc.make(CUSTOM_WS_METHODS.serverGetTrafficSnapshot, {
-    payload: TrafficSnapshotInput,
-    success: TrafficSnapshot,
-    error: TrafficError,
-  }),
-  Rpc.make(CUSTOM_WS_METHODS.serverDiagnoseTraffic, {
-    payload: TrafficDiagnoseInput,
-    success: TrafficAlertRecord,
-    error: TrafficError,
-  }),
-  Rpc.make(CUSTOM_WS_METHODS.serverAcknowledgeTrafficAlerts, {
-    payload: TrafficAcknowledgeAlertsInput,
-    success: TrafficAcknowledgeAlertsResult,
-    error: TrafficError,
-  }),
-  Rpc.make(CUSTOM_WS_METHODS.serverResetTrafficCircuitBreaker, {
-    payload: TrafficResetCircuitBreakerInput,
-    success: TrafficResetCircuitBreakerResult,
-    error: TrafficError,
-  }),
-  Rpc.make(CUSTOM_ORCHESTRATION_V2_WS_METHODS.getThreadSessionMetrics, {
-    payload: CustomOrchestrationV2RpcSchemas.getThreadSessionMetrics.input,
-    success: CustomOrchestrationV2RpcSchemas.getThreadSessionMetrics.output,
-    error: Schema.Union([
-      OrchestrationV2GetThreadSessionMetricsError,
-      EnvironmentAuthorizationError,
-    ]),
-  }),
-  Rpc.make(CUSTOM_ORCHESTRATION_V2_WS_METHODS.setThreadPendingRollover, {
-    payload: CustomOrchestrationV2RpcSchemas.setThreadPendingRollover.input,
-    success: CustomOrchestrationV2RpcSchemas.setThreadPendingRollover.output,
-    error: Schema.Union([
-      OrchestrationV2SetThreadPendingRolloverError,
-      EnvironmentAuthorizationError,
-    ]),
-  }),
-  Rpc.make(CUSTOM_ORCHESTRATION_V2_WS_METHODS.getThreadContextDetails, {
-    payload: CustomOrchestrationV2RpcSchemas.getThreadContextDetails.input,
-    success: CustomOrchestrationV2RpcSchemas.getThreadContextDetails.output,
-    error: Schema.Union([
-      OrchestrationV2GetThreadContextDetailsError,
-      EnvironmentAuthorizationError,
-    ]),
-  }),
-  Rpc.make(CUSTOM_WS_METHODS.threadTranslationObserve, {
-    payload: ThreadTranslationObserveInput,
-    success: ThreadTranslationState,
-    error: TranslationError,
+  mk(M.serverGetTrafficSnapshot, T.TrafficSnapshotInput, T.TrafficSnapshot, TErr),
+  mk(M.serverDiagnoseTraffic, T.TrafficDiagnoseInput, T.TrafficAlertRecord, TErr),
+  mk(
+    M.serverAcknowledgeTrafficAlerts,
+    T.TrafficAcknowledgeAlertsInput,
+    T.TrafficAcknowledgeAlertsResult,
+    TErr,
+  ),
+  mk(
+    M.serverResetTrafficCircuitBreaker,
+    T.TrafficResetCircuitBreakerInput,
+    T.TrafficResetCircuitBreakerResult,
+    TErr,
+  ),
+  oRpc(
+    OM.getThreadSessionMetrics,
+    OS.getThreadSessionMetrics,
+    O.OrchestrationV2GetThreadSessionMetricsError,
+  ),
+  oRpc(
+    OM.setThreadPendingRollover,
+    OS.setThreadPendingRollover,
+    O.OrchestrationV2SetThreadPendingRolloverError,
+  ),
+  oRpc(
+    OM.getThreadContextDetails,
+    OS.getThreadContextDetails,
+    O.OrchestrationV2GetThreadContextDetailsError,
+  ),
+  Rpc.make(M.threadTranslationObserve, {
+    payload: Tr.ThreadTranslationObserveInput,
+    success: Tr.ThreadTranslationState,
+    error: TrErr,
     stream: true,
   }),
-  Rpc.make(CUSTOM_WS_METHODS.threadTranslationControl, {
-    payload: ThreadTranslationControl,
-    success: Schema.Void,
-    error: TranslationError,
-  }),
+  mk(M.threadTranslationControl, Tr.ThreadTranslationControl, Schema.Void, TrErr),
 );

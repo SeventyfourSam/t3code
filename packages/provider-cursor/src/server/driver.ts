@@ -242,7 +242,8 @@ export const CursorDriver: ProviderDriver<
                 snapshot.auth.status === "authenticated"
               ),
             (snapshot) =>
-              withOptionalCursorQuota(snapshot, () =>
+              withOptionalCursorQuota(
+                snapshot,
                 readCursorUsageLimits(effectiveConfig, {
                   ...processEnv,
                   CURSOR_API_KEY: apiKey,
@@ -354,11 +355,7 @@ export const CursorDriver: ProviderDriver<
               ),
             ]).pipe(Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills }))),
       orchestrationAdapter,
-      deleteNativeHistory: makeCursorDeleteNativeHistory({
-        driver: DRIVER_KIND,
-        instanceId,
-        readApiKey: auth.readApiKey,
-      }),
+      deleteNativeHistory: makeCursorDeleteNativeHistory(DRIVER_KIND, instanceId, auth.readApiKey),
       textGeneration,
     } satisfies ProviderInstance;
   }),

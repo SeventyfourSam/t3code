@@ -38,7 +38,7 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
-import { makePiDeleteNativeHistory } from "./custom/piCustom.ts";
+import { piDeleteHistory } from "./custom/piCustom.ts";
 
 const decodePiSettings = Schema.decodeSync(PiSettings);
 
@@ -221,15 +221,15 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
               })),
             ),
       orchestrationAdapter,
-      deleteNativeHistory: makePiDeleteNativeHistory({
-        driver: DRIVER_KIND,
+      deleteNativeHistory: piDeleteHistory(
+        DRIVER_KIND,
         instanceId,
-        usageReader: piUsageReader,
+        piUsageReader,
         config,
         processEnv,
         fileSystem,
         pathService,
-      }),
+      ),
       textGeneration,
     } satisfies ProviderInstance;
   }),

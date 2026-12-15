@@ -1,378 +1,236 @@
 import * as Schema from "effect/Schema";
-import {
-  NonNegativeInt,
-  PositiveInt,
-  ProviderThreadId,
-  RunId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "../baseSchemas.ts";
-import type { OrchestrationV2ProviderThread } from "../orchestrationV2.ts";
+import { ProviderThreadId, RunId, ThreadId } from "../baseSchemas.ts";
+import type { OrchestrationV2ProviderThread as PT } from "../orchestrationV2.ts";
 import { ProviderDriverKind } from "../providerInstance.ts";
+import * as D from "./schemaDsl.ts";
 
-const NonNegativeFinite = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0));
-const ScopeLiteral = Schema.Literals(["global", "project"]);
-
-export const ContextCompactionAdvice = Schema.Struct({
-  decision: Schema.Literals(["suggest_compact", "suggest_new_thread"]),
-  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
-  updatedAt: Schema.String,
+const Scope = D.lit("global project");
+const DefectFields = { threadId: ThreadId, cause: D.opt(Schema.Defect()) };
+export const ContextCompactionAdvice = D.S({
+  decision: D.lit("suggest_compact suggest_new_thread"),
+  reason: D.NonEmpty.check(Schema.isMaxLength(240)),
+  updatedAt: D.Str,
 });
 export type ContextCompactionAdvice = typeof ContextCompactionAdvice.Type;
-
-export const ContextMetricThresholds = Schema.Struct({
-  defaultLimitTokens: PositiveInt,
-  tokenWarn: NonNegativeInt,
-  tokenDanger: NonNegativeInt,
-  imageCountWarn: NonNegativeInt,
-  imageCountDanger: NonNegativeInt,
-  imageBytesWarn: NonNegativeInt,
-  imageBytesDanger: NonNegativeInt,
-  cacheWarn: NonNegativeFinite,
-  cacheDanger: NonNegativeFinite,
-  speedWarn: NonNegativeFinite,
-  speedDanger: NonNegativeFinite,
-  quotaWarn: NonNegativeFinite,
-  quotaDanger: NonNegativeFinite,
+export const ContextMetricThresholds = D.S({
+  defaultLimitTokens: D.Pos,
+  ...D.f(
+    D.NN,
+    "tokenWarn tokenDanger imageCountWarn imageCountDanger imageBytesWarn imageBytesDanger",
+  ),
+  ...D.f(D.NNF, "cacheWarn cacheDanger speedWarn speedDanger quotaWarn quotaDanger"),
 });
 export type ContextMetricThresholds = typeof ContextMetricThresholds.Type;
-
 export const CustomTokenUsageFields = {
-  activeImageCount: Schema.optional(NonNegativeInt),
-  activeImageBytes: Schema.optional(NonNegativeInt),
-  effectiveLimitTokens: Schema.optional(PositiveInt),
-  compactionAdvice: Schema.optional(Schema.NullOr(ContextCompactionAdvice)),
-  metricThresholds: Schema.optional(ContextMetricThresholds),
+  ...D.f(D.opt(D.NN), "activeImageCount activeImageBytes"),
+  effectiveLimitTokens: D.opt(D.Pos),
+  compactionAdvice: D.opt(D.nul(ContextCompactionAdvice)),
+  metricThresholds: D.opt(ContextMetricThresholds),
 };
-
 export const CustomProviderTurnTokenUsageFields = {
-  outputTokensPerSecond: Schema.optional(NonNegativeFinite),
+  outputTokensPerSecond: D.opt(D.NNF),
   ...CustomTokenUsageFields,
 };
-
-export const ObservedHistoryMetadata = Schema.Struct({
-  nativeId: TrimmedNonEmptyString,
-  profile: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
-  head: Schema.optional(TrimmedNonEmptyString),
+export const ObservedHistoryMetadata = D.S({
+  ...D.f(D.NonEmpty, "nativeId profile path"),
+  head: D.opt(D.NonEmpty),
 });
-
-export const OrchestrationV2RolloverKind = Schema.Literals(["summary_request", "anchor"]);
+export const OrchestrationV2RolloverKind = D.lit("summary_request anchor");
 export type OrchestrationV2RolloverKind = typeof OrchestrationV2RolloverKind.Type;
-
 export const CustomProviderThreadFields = {
-  pendingRollover: Schema.optional(Schema.Boolean),
-  nativeHistoryPrunedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
-  freedNativeBytes: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  pendingRollover: D.opt(D.Bool),
+  nativeHistoryPrunedAt: D.opt(D.NDt),
+  freedNativeBytes: D.opt(D.NNN),
 };
-
-export function shouldProviderThreadActivateAppThread(
-  providerThread: Pick<
-    OrchestrationV2ProviderThread,
-    | "appThreadId"
-    | "ownerNodeId"
-    | "status"
-    | "firstRunOrdinal"
-    | "nativeThreadRef"
-    | "providerSessionId"
-    | "nativeHistoryPrunedAt"
+export const shouldProviderThreadActivateAppThread = (
+  t: Pick<
+    PT,
+    D.Words<"appThreadId ownerNodeId status firstRunOrdinal nativeThreadRef providerSessionId nativeHistoryPrunedAt">
   >,
-): boolean {
-  const isQueuedPlaceholder =
-    providerThread.status === "not_loaded" &&
-    providerThread.firstRunOrdinal === null &&
-    providerThread.nativeThreadRef === null &&
-    providerThread.providerSessionId === null;
-  return (
-    providerThread.appThreadId !== null &&
-    providerThread.ownerNodeId === null &&
-    !isQueuedPlaceholder &&
-    providerThread.status !== "archived" &&
-    providerThread.status !== "closed" &&
-    providerThread.nativeHistoryPrunedAt == null
-  );
-}
-
-export function preserveProviderThreadRolloverState(
-  incoming: OrchestrationV2ProviderThread,
-  existing: OrchestrationV2ProviderThread | undefined,
-): OrchestrationV2ProviderThread {
-  if (existing === undefined) return incoming;
-  const pendingRollover = incoming.pendingRollover ?? existing.pendingRollover;
-  const nativeHistoryPrunedAt =
-    incoming.nativeHistoryPrunedAt !== undefined
-      ? incoming.nativeHistoryPrunedAt
-      : existing.nativeHistoryPrunedAt;
-  const freedNativeBytes =
-    incoming.freedNativeBytes !== undefined ? incoming.freedNativeBytes : existing.freedNativeBytes;
-  if (
-    pendingRollover === incoming.pendingRollover &&
-    nativeHistoryPrunedAt === incoming.nativeHistoryPrunedAt &&
-    freedNativeBytes === incoming.freedNativeBytes
-  ) {
-    return incoming;
+) =>
+  t.appThreadId !== null &&
+  t.ownerNodeId === null &&
+  t.nativeHistoryPrunedAt == null &&
+  t.status !== "archived" &&
+  t.status !== "closed" &&
+  !(t.status === "not_loaded" && !t.firstRunOrdinal && !t.nativeThreadRef && !t.providerSessionId);
+export function preserveProviderThreadRolloverState(incoming: PT, existing: PT | undefined): PT {
+  if (!existing) return incoming;
+  let patch: Record<string, unknown> | undefined;
+  for (const k of ["pendingRollover", "nativeHistoryPrunedAt", "freedNativeBytes"] as const) {
+    if (incoming[k] === undefined && existing[k] !== undefined) (patch ??= {})[k] = existing[k];
   }
-  return {
-    ...incoming,
-    ...(pendingRollover === undefined ? {} : { pendingRollover }),
-    ...(nativeHistoryPrunedAt === undefined ? {} : { nativeHistoryPrunedAt }),
-    ...(freedNativeBytes === undefined ? {} : { freedNativeBytes }),
-  };
+  return patch ? { ...incoming, ...patch } : incoming;
 }
-
-export function isCanonicalRootProviderCore(
-  providerThread: Pick<OrchestrationV2ProviderThread, "id" | "ownerNodeId" | "firstRunOrdinal">,
-  activeProviderThreadId: ProviderThreadId | null,
-): boolean {
-  return (
-    providerThread.ownerNodeId === null &&
-    (providerThread.firstRunOrdinal !== null || providerThread.id === activeProviderThreadId)
-  );
-}
-
+export const isCanonicalRootProviderCore = (
+  t: Pick<PT, "id" | "ownerNodeId" | "firstRunOrdinal">,
+  activeId: ProviderThreadId | null,
+) => t.ownerNodeId === null && (t.firstRunOrdinal !== null || t.id === activeId);
 export const CUSTOM_ORCHESTRATION_V2_WS_METHODS = {
   getThreadSessionMetrics: "orchestration.getThreadSessionMetrics",
   setThreadPendingRollover: "orchestration.setThreadPendingRollover",
   getThreadContextDetails: "orchestration.getThreadContextDetails",
 } as const;
-
-export const OrchestrationV2GetThreadSessionMetricsInput = Schema.Struct({ threadId: ThreadId });
-export type OrchestrationV2GetThreadSessionMetricsInput =
-  typeof OrchestrationV2GetThreadSessionMetricsInput.Type;
-
-export const OrchestrationV2ThreadSessionCoreMetrics = Schema.Struct({
+export const OrchestrationV2ThreadSessionCoreMetrics = D.S({
   providerThreadId: ProviderThreadId,
-  coreIndex: PositiveInt,
+  coreIndex: D.Pos,
   driver: ProviderDriverKind,
-  model: Schema.NullOr(Schema.String),
-  nativeSessionId: Schema.NullOr(Schema.String),
-  status: Schema.Literals(["active", "hot_retained", "retired", "pruned"]),
-  pendingRollover: Schema.Boolean,
-  firstRunOrdinal: Schema.NullOr(PositiveInt),
-  lastRunOrdinal: Schema.NullOr(PositiveInt),
-  compactionCount: NonNegativeInt,
-  createdAt: Schema.DateTimeUtc,
-  nativeHistoryPrunedAt: Schema.NullOr(Schema.DateTimeUtc),
-  nativeStorageBytes: Schema.NullOr(NonNegativeInt),
-  nativeFileCount: NonNegativeInt,
-  freedNativeBytes: Schema.NullOr(NonNegativeInt),
-  rollbackable: Schema.Boolean,
+  status: D.lit("active hot_retained retired pruned"),
+  createdAt: D.Dt,
+  nativeHistoryPrunedAt: D.NDt,
+  ...D.f(D.NStr, "model nativeSessionId"),
+  ...D.f(D.Bool, "pendingRollover rollbackable"),
+  ...D.f(D.NPos, "firstRunOrdinal lastRunOrdinal"),
+  ...D.f(D.NN, "compactionCount nativeFileCount"),
+  ...D.f(D.NNN, "nativeStorageBytes freedNativeBytes"),
 });
 export type OrchestrationV2ThreadSessionCoreMetrics =
   typeof OrchestrationV2ThreadSessionCoreMetrics.Type;
-
-export const OrchestrationV2HotZoneFormalTurn = Schema.Struct({
+export const OrchestrationV2HotZoneFormalTurn = D.S({
   runId: RunId,
-  ordinal: PositiveInt,
-  providerThreadId: Schema.NullOr(ProviderThreadId),
-  coreIndex: Schema.NullOr(PositiveInt),
-  userMessagePreview: Schema.String,
+  ordinal: D.Pos,
+  providerThreadId: D.nul(ProviderThreadId),
+  coreIndex: D.NPos,
+  userMessagePreview: D.Str,
 });
 export type OrchestrationV2HotZoneFormalTurn = typeof OrchestrationV2HotZoneFormalTurn.Type;
-
-export const OrchestrationV2ThreadSessionSqliteMetrics = Schema.Struct({
-  totalBytes: NonNegativeInt,
-  qaBytes: NonNegativeInt,
-  qaRunCount: NonNegativeInt,
-  workItemBytes: NonNegativeInt,
-  workItemCount: NonNegativeInt,
-  prunedRunCount: NonNegativeInt,
-});
+export const OrchestrationV2ThreadSessionSqliteMetrics = D.S(
+  D.f(D.NN, "totalBytes qaBytes qaRunCount workItemBytes workItemCount prunedRunCount"),
+);
 export type OrchestrationV2ThreadSessionSqliteMetrics =
   typeof OrchestrationV2ThreadSessionSqliteMetrics.Type;
-
-export const OrchestrationV2GetThreadSessionMetricsResult = Schema.Struct({
+const SessionMetricsIn = D.S({ threadId: ThreadId });
+const SessionMetricsOut = D.S({
   threadId: ThreadId,
-  measuredAt: Schema.DateTimeUtc,
-  pendingRollover: Schema.Boolean,
-  rolloverEnabled: Schema.Boolean,
-  hotRollbackFormalTurns: NonNegativeInt,
-  activeProviderSupportsRollback: Schema.Boolean,
-  cores: Schema.Array(OrchestrationV2ThreadSessionCoreMetrics),
-  hotZoneTurns: Schema.Array(OrchestrationV2HotZoneFormalTurn),
-  turnsUntilNextCoreRetire: Schema.NullOr(PositiveInt),
-  nextRetireCoreIndex: Schema.NullOr(PositiveInt),
-  nextRetireCoreBytes: Schema.NullOr(NonNegativeInt),
+  measuredAt: D.Dt,
+  hotRollbackFormalTurns: D.NN,
+  cores: D.arr(OrchestrationV2ThreadSessionCoreMetrics),
+  hotZoneTurns: D.arr(OrchestrationV2HotZoneFormalTurn),
+  nextRetireCoreBytes: D.NNN,
   sqlite: OrchestrationV2ThreadSessionSqliteMetrics,
-  totals: Schema.Struct({
-    nativeBytes: NonNegativeInt,
-    sqliteBytes: NonNegativeInt,
-    totalBytes: NonNegativeInt,
-    activeCoreCount: NonNegativeInt,
-    retainedCoreCount: NonNegativeInt,
-    prunedCoreCount: NonNegativeInt,
-    freedNativeBytes: NonNegativeInt,
-  }),
+  ...D.f(D.Bool, "pendingRollover rolloverEnabled activeProviderSupportsRollback"),
+  ...D.f(D.NPos, "turnsUntilNextCoreRetire nextRetireCoreIndex"),
+  totals: D.S(
+    D.f(
+      D.NN,
+      "nativeBytes sqliteBytes totalBytes activeCoreCount retainedCoreCount prunedCoreCount freedNativeBytes",
+    ),
+  ),
 });
-export type OrchestrationV2GetThreadSessionMetricsResult =
-  typeof OrchestrationV2GetThreadSessionMetricsResult.Type;
-
-export const OrchestrationV2SetThreadPendingRolloverInput = Schema.Struct({
-  threadId: ThreadId,
-  pendingRollover: Schema.Boolean,
-});
-export type OrchestrationV2SetThreadPendingRolloverInput =
-  typeof OrchestrationV2SetThreadPendingRolloverInput.Type;
-
-export const OrchestrationV2SetThreadPendingRolloverResult =
-  OrchestrationV2SetThreadPendingRolloverInput;
-export type OrchestrationV2SetThreadPendingRolloverResult =
-  typeof OrchestrationV2SetThreadPendingRolloverResult.Type;
-
+const RolloverIO = D.S({ threadId: ThreadId, pendingRollover: D.Bool });
 export class OrchestrationV2SetThreadPendingRolloverError extends Schema.TaggedError<OrchestrationV2SetThreadPendingRolloverError>()(
   "OrchestrationV2SetThreadPendingRolloverError",
-  { threadId: ThreadId, message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  { ...DefectFields, message: D.Str },
 ) {}
-
 export class OrchestrationV2GetThreadSessionMetricsError extends Schema.TaggedError<OrchestrationV2GetThreadSessionMetricsError>()(
   "OrchestrationV2GetThreadSessionMetricsError",
-  { threadId: ThreadId, cause: Schema.optional(Schema.Defect()) },
+  DefectFields,
 ) {
-  override get message(): string {
+  override get message() {
     return "Failed to read thread session metrics.";
   }
 }
-
-export const OrchestrationV2GetThreadContextDetailsInput = Schema.Struct({
-  threadId: ThreadId,
-  forceAudit: Schema.optional(Schema.Boolean),
-});
-export type OrchestrationV2GetThreadContextDetailsInput =
-  typeof OrchestrationV2GetThreadContextDetailsInput.Type;
-
-export const OrchestrationV2ContextSegmentKey = Schema.Literals([
-  "base_overhead",
-  "tool_outputs",
-  "tool_calls",
-  "reasoning",
-  "conversation",
-  "other",
-]);
+export const OrchestrationV2ContextSegmentKey = D.lit(
+  "base_overhead tool_outputs tool_calls reasoning conversation other",
+);
 export type OrchestrationV2ContextSegmentKey = typeof OrchestrationV2ContextSegmentKey.Type;
-
-export const OrchestrationV2ContextSegment = Schema.Struct({
+export const OrchestrationV2ContextSegment = D.S({
   key: OrchestrationV2ContextSegmentKey,
-  tokens: NonNegativeInt,
-  bytes: NonNegativeInt,
-  sharePct: NonNegativeInt,
+  ...D.f(D.NN, "tokens bytes sharePct"),
 });
 export type OrchestrationV2ContextSegment = typeof OrchestrationV2ContextSegment.Type;
-
-export const OrchestrationV2ContextToolStat = Schema.Struct({
-  toolName: Schema.String,
-  calls: NonNegativeInt,
-  tokens: NonNegativeInt,
-  bytes: NonNegativeInt,
+export const OrchestrationV2ContextToolStat = D.S({
+  toolName: D.Str,
+  ...D.f(D.NN, "calls tokens bytes"),
 });
 export type OrchestrationV2ContextToolStat = typeof OrchestrationV2ContextToolStat.Type;
-
-export const OrchestrationV2ContextStepGrowth = Schema.Struct({
-  stepIndex: NonNegativeInt,
-  inputTokens: NonNegativeInt,
-  deltaTokens: Schema.Int,
-  cacheReadTokens: Schema.NullOr(NonNegativeInt),
+export const OrchestrationV2ContextStepGrowth = D.S({
+  ...D.f(D.NN, "stepIndex inputTokens"),
+  deltaTokens: D.Int,
+  cacheReadTokens: D.NNN,
 });
 export type OrchestrationV2ContextStepGrowth = typeof OrchestrationV2ContextStepGrowth.Type;
-
-export const OrchestrationV2ThreadContextBreakdown = Schema.Struct({
-  source: Schema.Literals(["antigravity", "claudeAgent", "codex", "projection"]),
-  driver: Schema.NullOr(ProviderDriverKind),
-  model: Schema.NullOr(Schema.String),
-  usedTokens: NonNegativeInt,
-  maxTokens: Schema.NullOr(NonNegativeInt),
-  cacheHitPct: Schema.NullOr(NonNegativeInt),
-  avgDeltaPerStep: Schema.NullOr(Schema.Int),
-  stepCount: NonNegativeInt,
-  segments: Schema.Array(OrchestrationV2ContextSegment),
-  topTools: Schema.Array(OrchestrationV2ContextToolStat),
-  recentGrowth: Schema.Array(OrchestrationV2ContextStepGrowth),
+export const OrchestrationV2ThreadContextBreakdown = D.S({
+  source: D.lit("antigravity claudeAgent codex projection"),
+  driver: D.nul(ProviderDriverKind),
+  model: D.NStr,
+  avgDeltaPerStep: D.nul(D.Int),
+  ...D.f(D.NN, "usedTokens stepCount"),
+  ...D.f(D.NNN, "maxTokens cacheHitPct"),
+  segments: D.arr(OrchestrationV2ContextSegment),
+  topTools: D.arr(OrchestrationV2ContextToolStat),
+  recentGrowth: D.arr(OrchestrationV2ContextStepGrowth),
 });
 export type OrchestrationV2ThreadContextBreakdown =
   typeof OrchestrationV2ThreadContextBreakdown.Type;
-
-export const OrchestrationV2ContextFileEntry = Schema.Struct({
-  scope: ScopeLiteral,
-  kind: Schema.Literals(["memory_index", "memory_topic", "instructions", "rules"]),
-  displayName: Schema.String,
-  path: Schema.String,
-  bytes: NonNegativeInt,
-  lines: NonNegativeInt,
-  estimatedTokens: NonNegativeInt,
-  alwaysInjected: Schema.Boolean,
-  isUpstreamRepo: Schema.Boolean,
-  health: Schema.Literals(["ok", "warn", "bloat"]),
-  updatedAt: Schema.DateTimeUtc,
+export const OrchestrationV2ContextFileEntry = D.S({
+  scope: Scope,
+  kind: D.lit("memory_index memory_topic instructions rules"),
+  health: D.lit("ok warn bloat"),
+  updatedAt: D.Dt,
+  ...D.f(D.Str, "displayName path"),
+  ...D.f(D.NN, "bytes lines estimatedTokens"),
+  ...D.f(D.Bool, "alwaysInjected isUpstreamRepo"),
 });
 export type OrchestrationV2ContextFileEntry = typeof OrchestrationV2ContextFileEntry.Type;
-
-export const OrchestrationV2ContextFilesSection = Schema.Struct({
-  projectRoot: Schema.NullOr(Schema.String),
-  fingerprint: Schema.String,
-  globalFiles: Schema.Array(OrchestrationV2ContextFileEntry),
-  projectFiles: Schema.Array(OrchestrationV2ContextFileEntry),
-  globalTotalBytes: NonNegativeInt,
-  globalInjectedTokens: NonNegativeInt,
-  projectTotalBytes: NonNegativeInt,
-  projectInjectedTokens: NonNegativeInt,
-  memoryTopicCount: NonNegativeInt,
-  memoryTopicTotalBytes: NonNegativeInt,
+export const OrchestrationV2ContextFilesSection = D.S({
+  projectRoot: D.NStr,
+  fingerprint: D.Str,
+  ...D.f(D.arr(OrchestrationV2ContextFileEntry), "globalFiles projectFiles"),
+  ...D.f(
+    D.NN,
+    "globalTotalBytes globalInjectedTokens projectTotalBytes projectInjectedTokens memoryTopicCount memoryTopicTotalBytes",
+  ),
 });
 export type OrchestrationV2ContextFilesSection = typeof OrchestrationV2ContextFilesSection.Type;
-
-export const OrchestrationV2ContextAuditSuggestion = Schema.Struct({
-  scope: ScopeLiteral,
-  severity: Schema.Literals(["info", "warn", "high"]),
-  file: Schema.String,
-  action: Schema.String,
-  reason: Schema.String,
-  estimatedSavings: Schema.NullOr(Schema.String),
+export const OrchestrationV2ContextAuditSuggestion = D.S({
+  scope: Scope,
+  severity: D.lit("info warn high"),
+  estimatedSavings: D.NStr,
+  ...D.f(D.Str, "file action reason"),
 });
 export type OrchestrationV2ContextAuditSuggestion =
   typeof OrchestrationV2ContextAuditSuggestion.Type;
-
-export const OrchestrationV2ContextFilesAudit = Schema.Struct({
-  status: Schema.Literals(["idle", "running", "ready", "error"]),
-  fingerprint: Schema.String,
-  auditedFingerprint: Schema.NullOr(Schema.String),
-  auditedAt: Schema.NullOr(Schema.DateTimeUtc),
-  model: Schema.NullOr(Schema.String),
-  globalSummary: Schema.NullOr(Schema.String),
-  projectSummary: Schema.NullOr(Schema.String),
-  suggestions: Schema.Array(OrchestrationV2ContextAuditSuggestion),
-  error: Schema.NullOr(Schema.String),
+export const OrchestrationV2ContextFilesAudit = D.S({
+  status: D.lit("idle running ready error"),
+  fingerprint: D.Str,
+  auditedAt: D.NDt,
+  suggestions: D.arr(OrchestrationV2ContextAuditSuggestion),
+  ...D.f(D.NStr, "auditedFingerprint model globalSummary projectSummary error"),
 });
 export type OrchestrationV2ContextFilesAudit = typeof OrchestrationV2ContextFilesAudit.Type;
-
-export const OrchestrationV2GetThreadContextDetailsResult = Schema.Struct({
+const ContextDetailsIn = D.S({ threadId: ThreadId, forceAudit: D.opt(D.Bool) });
+const ContextDetailsOut = D.S({
   threadId: ThreadId,
-  measuredAt: Schema.DateTimeUtc,
+  measuredAt: D.Dt,
   context: OrchestrationV2ThreadContextBreakdown,
   files: OrchestrationV2ContextFilesSection,
   audit: OrchestrationV2ContextFilesAudit,
 });
-export type OrchestrationV2GetThreadContextDetailsResult =
-  typeof OrchestrationV2GetThreadContextDetailsResult.Type;
-
 export class OrchestrationV2GetThreadContextDetailsError extends Schema.TaggedError<OrchestrationV2GetThreadContextDetailsError>()(
   "OrchestrationV2GetThreadContextDetailsError",
-  { threadId: ThreadId, cause: Schema.optional(Schema.Defect()) },
+  DefectFields,
 ) {
-  override get message(): string {
+  override get message() {
     return "Failed to read thread context details.";
   }
 }
-
+export {
+  SessionMetricsIn as OrchestrationV2GetThreadSessionMetricsInput,
+  SessionMetricsOut as OrchestrationV2GetThreadSessionMetricsResult,
+  RolloverIO as OrchestrationV2SetThreadPendingRolloverInput,
+  RolloverIO as OrchestrationV2SetThreadPendingRolloverResult,
+  ContextDetailsIn as OrchestrationV2GetThreadContextDetailsInput,
+  ContextDetailsOut as OrchestrationV2GetThreadContextDetailsResult,
+};
+export type OrchestrationV2GetThreadSessionMetricsInput = typeof SessionMetricsIn.Type;
+export type OrchestrationV2GetThreadSessionMetricsResult = typeof SessionMetricsOut.Type;
+export type OrchestrationV2SetThreadPendingRolloverInput = typeof RolloverIO.Type;
+export type OrchestrationV2SetThreadPendingRolloverResult = typeof RolloverIO.Type;
+export type OrchestrationV2GetThreadContextDetailsInput = typeof ContextDetailsIn.Type;
+export type OrchestrationV2GetThreadContextDetailsResult = typeof ContextDetailsOut.Type;
 export const CustomOrchestrationV2RpcSchemas = {
-  getThreadSessionMetrics: {
-    input: OrchestrationV2GetThreadSessionMetricsInput,
-    output: OrchestrationV2GetThreadSessionMetricsResult,
-  },
-  setThreadPendingRollover: {
-    input: OrchestrationV2SetThreadPendingRolloverInput,
-    output: OrchestrationV2SetThreadPendingRolloverResult,
-  },
-  getThreadContextDetails: {
-    input: OrchestrationV2GetThreadContextDetailsInput,
-    output: OrchestrationV2GetThreadContextDetailsResult,
-  },
+  getThreadSessionMetrics: { input: SessionMetricsIn, output: SessionMetricsOut },
+  setThreadPendingRollover: { input: RolloverIO, output: RolloverIO },
+  getThreadContextDetails: { input: ContextDetailsIn, output: ContextDetailsOut },
 } as const;

@@ -47,11 +47,7 @@ import type {
   ProviderSelectionTransitionInput,
   ProviderSelectionTransitionPlan,
 } from "./selectionTransition.ts";
-import type {
-  CustomProviderAdapterFields,
-  CustomSessionRuntimeFields,
-  CustomThreadSnapshotFields,
-} from "./custom/providerCoreCustom.ts";
+import type * as Custom from "./custom/providerCoreCustom.ts";
 export type { ProviderHistoryTool } from "./custom/providerCoreCustom.ts";
 
 /** The folders of a multi-folder thread besides `cwd`. Single-folder threads omit it. */
@@ -680,7 +676,7 @@ export interface ProviderAdapterRuntimeRequestResponseInput {
   readonly answers?: ProviderUserInputAnswers;
 }
 
-export interface ProviderAdapterThreadSnapshot extends CustomThreadSnapshotFields {
+export interface ProviderAdapterThreadSnapshot extends Custom.CustomThreadSnapshotFields {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   /** Ids in `messages` that hold the agent's reasoning, not its reply. */
@@ -818,7 +814,7 @@ export type ProviderAdapterSubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
-export interface ProviderAdapterSessionRuntime extends CustomSessionRuntimeFields {
+export interface ProviderAdapterSessionRuntime extends Custom.CustomSessionRuntimeFields {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;
@@ -1027,7 +1023,7 @@ export interface ViewedIdlePolicy {
 
 export class ProviderAdapter extends Context.Service<
   ProviderAdapter,
-  CustomProviderAdapterFields & {
+  Custom.CustomProviderAdapterFields & {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
     /**

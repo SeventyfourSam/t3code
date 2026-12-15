@@ -826,13 +826,12 @@ export function idleCompactionOf(
 ): OrchestrationV2IdleCompaction | undefined {
   if (!isCompactionCommandMessage(message)) return undefined;
   if (message.idleCompaction !== undefined) return message.idleCompaction;
-  if (message.createdBy === "agent" && message.creationSource === "server") {
-    if (typeof message.id === "string" && message.id.startsWith("context-guardian:")) {
-      return "contextGuardian";
-    }
-    return "beforeCacheExpires";
-  }
-  return undefined;
+  // Servers before `idleCompaction` marked their own as agent-created.
+  return message.createdBy === "agent" && message.creationSource === "server"
+    ? typeof message.id === "string" && message.id.startsWith("context-guardian:")
+      ? "contextGuardian"
+      : "beforeCacheExpires"
+    : undefined;
 }
 
 export const OrchestrationV2RunStatus = Schema.Literals([
