@@ -10,6 +10,7 @@ import * as ProviderHost from "../ProviderHost.ts";
 import {
   ClaimStartupQuota,
   makeManagedServerProvider,
+  PeriodicProviderHealthRefresh,
   ReadSubscriptionQuota,
 } from "../managedProvider.ts";
 import { t3AcpPromptWithInstructions } from "../orchestrationInstructions.ts";
@@ -93,6 +94,32 @@ describe("makeManagedServerProvider (custom)", () => {
       }).pipe(
         Effect.scoped,
         Effect.provideService(ClaimStartupQuota, (id) => id === instanceId),
+        Effect.provide(Layer.mergeAll(hostLayer, TestClock.layer())),
+      ),
+  );
+  it.effect(
+    "skips periodic health checks when PeriodicProviderHealthRefresh is false while keeping startup and manual refresh",
+    () =>
+      Effect.gen(function* () {
+        let probeCount = 0;
+        const checked = yield* Deferred.make<void>();
+        const provider = yield* makeProvider(
+          Effect.gen(function* () {
+            probeCount += 1;
+            yield* Deferred.succeed(checked, undefined);
+            return refreshedSnapshot;
+          }),
+          { refreshInterval: "1 second" },
+        );
+        yield* Deferred.await(checked);
+        assert.equal(probeCount, 1);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(probeCount, 1);
+        yield* provider.refresh;
+        assert.equal(probeCount, 2);
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(PeriodicProviderHealthRefresh, false),
         Effect.provide(Layer.mergeAll(hostLayer, TestClock.layer())),
       ),
   );

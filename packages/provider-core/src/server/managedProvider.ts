@@ -28,7 +28,11 @@ import {
 } from "./usageLimits.ts";
 import type { ManagedServerProvider } from "./snapshot.ts";
 import * as Custom from "./custom/providerCoreCustom.ts";
-export { ClaimStartupQuota, ReadSubscriptionQuota } from "./custom/providerCoreCustom.ts";
+export {
+  ClaimStartupQuota,
+  PeriodicProviderHealthRefresh,
+  ReadSubscriptionQuota,
+} from "./custom/providerCoreCustom.ts";
 
 interface ProviderSnapshotState {
   readonly snapshot: ServerProvider;
@@ -647,6 +651,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   });
 
   const shouldRefreshOnInterval = Effect.gen(function* () {
+    if (!(yield* Custom.PeriodicProviderHealthRefresh)) return false;
     const state = yield* Ref.get(snapshotStateRef);
     // A disabled instance has nothing to probe; a periodic check would only
     // republish a snapshot that differs in checkedAt.

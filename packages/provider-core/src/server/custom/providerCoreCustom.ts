@@ -63,6 +63,10 @@ export const ReadSubscriptionQuota = Context.Reference<boolean>(
   "t3/provider/ReadSubscriptionQuota",
   { defaultValue: () => true },
 );
+export const PeriodicProviderHealthRefresh = Context.Reference<boolean>(
+  "t3/provider/PeriodicProviderHealthRefresh",
+  { defaultValue: () => true },
+);
 
 const differs = (a?: string, b?: string) => a !== undefined && b !== undefined && a !== b;
 
