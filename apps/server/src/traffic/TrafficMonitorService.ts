@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolves traffic.sqlite3 path inside server stateDir.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolves traffic.sqlite3 path inside server stateDir.
 import * as NodePath from "node:path";
 import {
   type OrchestrationV2DomainEvent,
@@ -26,7 +26,7 @@ import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { completeAuxText } from "../auxModel/AuxModelRouter.ts";
+import { completeAuxText, extractJsonObject } from "../auxModel/AuxModelRouter.ts";
 import { readContextPolicySync, type TrafficMonitorPolicy } from "../auxModel/ContextPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import { parseBarkTarget, sendBarkNotification } from "../notifications/BarkNotificationService.ts";
@@ -117,63 +117,40 @@ export function parseAuxDiagnosisJson(
     readonly severity: TrafficAlertSeverity;
   },
 ): AuxDiagnosisParsed {
-  const cleaned = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/iu, "")
-    .replace(/\s*```$/iu, "")
-    .trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  const jsonText = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
-  try {
-    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-    const severityRaw = parsed.severity;
-    const severity: TrafficAlertSeverity =
-      severityRaw === "critical" || severityRaw === "warn" || severityRaw === "info"
-        ? severityRaw
-        : fallback.severity;
-    const advice = Array.isArray(parsed.advice)
-      ? parsed.advice
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          .map((item) => item.trim())
-          .slice(0, 5)
-      : [];
-    const title =
-      typeof parsed.title === "string" && parsed.title.trim().length > 0
-        ? parsed.title.trim()
-        : fallback.title;
-    const summary =
-      typeof parsed.summary === "string" && parsed.summary.trim().length > 0
-        ? parsed.summary.trim()
-        : fallback.summary;
-    const rootCause =
-      typeof parsed.rootCause === "string" && parsed.rootCause.trim().length > 0
-        ? parsed.rootCause.trim()
-        : summary;
-    const barkSummary =
-      typeof parsed.barkSummary === "string" && parsed.barkSummary.trim().length > 0
-        ? parsed.barkSummary.trim()
-        : summary;
-    return {
-      shouldNotify: parsed.shouldNotify === true,
-      severity,
-      title,
-      summary,
-      rootCause,
-      advice,
-      barkSummary,
-    };
-  } catch {
+  const parsed = extractJsonObject(raw);
+  if (!parsed) {
     return {
       shouldNotify: false,
       severity: fallback.severity,
       title: fallback.title,
       summary: fallback.summary,
-      rootCause: cleaned.slice(0, 240) || fallback.summary,
+      rootCause: raw.trim().slice(0, 240) || fallback.summary,
       advice: [],
       barkSummary: fallback.summary,
     };
   }
+  const nonEmpty = (value: unknown, def: string) =>
+    typeof value === "string" && value.trim().length > 0 ? value.trim() : def;
+  const severity: TrafficAlertSeverity =
+    parsed.severity === "critical" || parsed.severity === "warn" || parsed.severity === "info"
+      ? parsed.severity
+      : fallback.severity;
+  const advice = Array.isArray(parsed.advice)
+    ? parsed.advice
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, 5)
+    : [];
+  const summary = nonEmpty(parsed.summary, fallback.summary);
+  return {
+    shouldNotify: parsed.shouldNotify === true,
+    severity,
+    title: nonEmpty(parsed.title, fallback.title),
+    summary,
+    rootCause: nonEmpty(parsed.rootCause, summary),
+    advice,
+    barkSummary: nonEmpty(parsed.barkSummary, summary),
+  };
 }
 
 export type TrafficAuxAnalyzer = (prompt: string) => Promise<{
@@ -626,7 +603,7 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
   const recordColdStart = (input: ReportTrafficColdStartInput): void => {
     const policy = readPolicy();
     if (!policy.enabled) return;
-    // @effect-diagnostics-next-line globalDate:off -- Synchronous hook callback invoked outside Effect context.
+    // oxlint-disable-next-line effecttsgo/global-date -- Synchronous hook callback invoked outside Effect context.
     const nowMs = Date.now();
     const idle = isT3Idle();
     const whitelisted = !idle || WHITELISTED_IDLE_REASONS.has(input.reason);
@@ -765,17 +742,17 @@ const make = Effect.fn("TrafficMonitorService.make")(function* (
     return { acknowledgedCount } satisfies TrafficAcknowledgeAlertsResult;
   });
 
-  const resetCircuitBreaker = Effect.fn("TrafficMonitorService.resetCircuitBreaker")(function* (
-    input: TrafficResetCircuitBreakerInput,
-  ) {
-    if (input.threadId) {
-      const existed = trippedThreads.delete(input.threadId);
-      return { resetCount: existed ? 1 : 0 } satisfies TrafficResetCircuitBreakerResult;
-    }
-    const count = trippedThreads.size;
-    trippedThreads.clear();
-    return { resetCount: count } satisfies TrafficResetCircuitBreakerResult;
-  });
+  const resetCircuitBreaker = Effect.fn("TrafficMonitorService.resetCircuitBreaker")(
+    (input: TrafficResetCircuitBreakerInput) =>
+      Effect.sync((): TrafficResetCircuitBreakerResult => {
+        if (input.threadId) {
+          return { resetCount: trippedThreads.delete(input.threadId) ? 1 : 0 };
+        }
+        const count = trippedThreads.size;
+        trippedThreads.clear();
+        return { resetCount: count };
+      }),
+  );
 
   return {
     getSnapshot,

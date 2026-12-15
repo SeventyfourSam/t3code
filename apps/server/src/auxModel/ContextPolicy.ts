@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Hot-reloading policy config uses sync stat/read with mtime caching.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Hot-reloading policy config uses sync stat/read with mtime caching.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Resolves policy path relative to server stateDir.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolves policy path relative to server stateDir.
 import * as NodePath from "node:path";
 
 export type AuxModelProfile = "decision" | "vision" | "translation";
@@ -130,6 +130,17 @@ export const DEFAULT_CLAUDE_CODE_HEADERS: Readonly<Record<string, string>> = {
   "x-stainless-timeout": "600",
 };
 
+const DEFAULT_DECISION_MODELS = [
+  "deepseek-v4.1-flash-1017",
+  "qwen3.8-max",
+  "qwen3.8-flash",
+  "gpt-6.2-sol",
+  "gpt-6.1-sol",
+  "gpt-6-sol",
+  "gpt-5.6-sol",
+  "gpt-6-luna",
+] as const;
+
 export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
   auxModel: {
     endpoint: "http://127.0.0.1:58597/v1/anthropic/v1/messages",
@@ -141,26 +152,8 @@ export const DEFAULT_CONTEXT_POLICY: ContextPolicyConfig = {
     streamFirstTextTimeoutMs: 25_000,
     streamTotalTimeoutMs: 120_000,
     profiles: {
-      decision: [
-        "deepseek-v4.1-flash-1017",
-        "qwen3.8-max",
-        "qwen3.8-flash",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-        "gpt-6-sol",
-        "gpt-5.6-sol",
-        "gpt-6-luna",
-      ],
-      vision: [
-        "deepseek-v4.1-flash-1017",
-        "qwen3.8-max",
-        "qwen3.8-flash",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-        "gpt-6-sol",
-        "gpt-5.6-sol",
-        "gpt-6-luna",
-      ],
+      decision: DEFAULT_DECISION_MODELS,
+      vision: DEFAULT_DECISION_MODELS,
       translation: [
         "deepseek-v4.1-flash-1017",
         "qwen3.8-flash",
@@ -260,8 +253,14 @@ function asOptionalString(value: unknown, fallback: string): string {
   return typeof value === "string" ? value.trim() : fallback;
 }
 
-function asNumber(value: unknown, fallback: number, min = 0): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= min ? value : fallback;
+function asNumber(value: unknown, fallback: number, min = 0, max = Infinity): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min
+    ? Math.min(max, value)
+    : fallback;
+}
+
+function asInt(value: unknown, fallback: number, min = 0, max = Infinity): number {
+  return Math.max(min, Math.min(max, Math.floor(asNumber(value, fallback, min))));
 }
 
 function asBoolean(value: unknown, fallback: boolean): boolean {
@@ -298,206 +297,120 @@ function normalizeContextPolicy(raw: unknown): ContextPolicyConfig {
   const ctx = asRecord(root.context);
   const ev = asRecord(ctx.evaluation);
   const ro = asRecord(root.rollover);
-  const notifications = asRecord(root.notifications);
-  const bark = asRecord(notifications.bark);
-  const barkEvents = asRecord(bark.events);
-  const traffic = asRecord(root.traffic);
-  const def = DEFAULT_CONTEXT_POLICY;
+  const bark = asRecord(asRecord(root.notifications).bark);
+  const barkEv = asRecord(bark.events);
+  const tr = asRecord(root.traffic);
+  const { auxModel: dAux, context: dCtx, rollover: dRo, traffic: dTr } = DEFAULT_CONTEXT_POLICY;
+  const dEv = dCtx.evaluation;
+  const dBark = DEFAULT_CONTEXT_POLICY.notifications.bark;
+  const dBarkEv = dBark.events;
 
   return {
     auxModel: {
-      endpoint: asString(aux.endpoint, def.auxModel.endpoint),
-      apiKey: asString(aux.apiKey, def.auxModel.apiKey),
-      retryDelayMs: asNumber(aux.retryDelayMs, def.auxModel.retryDelayMs, 200),
-      perRequestTimeoutMs: asNumber(
-        aux.perRequestTimeoutMs,
-        def.auxModel.perRequestTimeoutMs,
-        2000,
-      ),
-      totalTimeoutMs: asNumber(aux.totalTimeoutMs, def.auxModel.totalTimeoutMs, 5000),
-      streamIdleTimeoutMs: asNumber(
-        aux.streamIdleTimeoutMs,
-        def.auxModel.streamIdleTimeoutMs,
-        1000,
-      ),
+      endpoint: asString(aux.endpoint, dAux.endpoint),
+      apiKey: asString(aux.apiKey, dAux.apiKey),
+      retryDelayMs: asNumber(aux.retryDelayMs, dAux.retryDelayMs, 200),
+      perRequestTimeoutMs: asNumber(aux.perRequestTimeoutMs, dAux.perRequestTimeoutMs, 2_000),
+      totalTimeoutMs: asNumber(aux.totalTimeoutMs, dAux.totalTimeoutMs, 5_000),
+      streamIdleTimeoutMs: asNumber(aux.streamIdleTimeoutMs, dAux.streamIdleTimeoutMs, 1_000),
       streamFirstTextTimeoutMs: asNumber(
         aux.streamFirstTextTimeoutMs,
-        def.auxModel.streamFirstTextTimeoutMs,
-        1000,
+        dAux.streamFirstTextTimeoutMs,
+        1_000,
       ),
-      streamTotalTimeoutMs: asNumber(
-        aux.streamTotalTimeoutMs,
-        def.auxModel.streamTotalTimeoutMs,
-        5000,
-      ),
+      streamTotalTimeoutMs: asNumber(aux.streamTotalTimeoutMs, dAux.streamTotalTimeoutMs, 5_000),
       profiles: {
-        decision: asStringArray(profiles.decision, def.auxModel.profiles.decision),
-        vision: asStringArray(profiles.vision, def.auxModel.profiles.vision),
-        translation: asStringArray(profiles.translation, def.auxModel.profiles.translation),
+        decision: asStringArray(profiles.decision, dAux.profiles.decision),
+        vision: asStringArray(profiles.vision, dAux.profiles.vision),
+        translation: asStringArray(profiles.translation, dAux.profiles.translation),
       },
-      thinkingModels: asStringArray(aux.thinkingModels, def.auxModel.thinkingModels),
-      headers: asHeadersMap(aux.headers, def.auxModel.headers),
+      thinkingModels: asStringArray(aux.thinkingModels, dAux.thinkingModels),
+      headers: asHeadersMap(aux.headers, dAux.headers),
     },
     context: {
-      defaultLimitTokens: asNumber(ctx.defaultLimitTokens, def.context.defaultLimitTokens, 10_000),
+      defaultLimitTokens: asNumber(ctx.defaultLimitTokens, dCtx.defaultLimitTokens, 10_000),
       hardAutoCompactTokens: asNumber(
         ctx.hardAutoCompactTokens,
-        def.context.hardAutoCompactTokens,
+        dCtx.hardAutoCompactTokens,
         10_000,
       ),
-      tokenWarn: asNumber(ctx.tokenWarn, def.context.tokenWarn, 1_000),
-      tokenDanger: asNumber(ctx.tokenDanger, def.context.tokenDanger, 1_000),
-      imageCountWarn: asNumber(ctx.imageCountWarn, def.context.imageCountWarn, 1),
-      imageCountDanger: asNumber(ctx.imageCountDanger, def.context.imageCountDanger, 1),
-      imageBytesWarn: asNumber(ctx.imageBytesWarn, def.context.imageBytesWarn, 1024),
-      imageBytesDanger: asNumber(ctx.imageBytesDanger, def.context.imageBytesDanger, 1024),
-      cacheWarn: asNumber(ctx.cacheWarn, def.context.cacheWarn, 0),
-      cacheDanger: asNumber(ctx.cacheDanger, def.context.cacheDanger, 0),
-      speedWarn: asNumber(ctx.speedWarn, def.context.speedWarn, 0),
-      speedDanger: asNumber(ctx.speedDanger, def.context.speedDanger, 0),
-      quotaWarn: asNumber(ctx.quotaWarn, def.context.quotaWarn, 0),
-      quotaDanger: asNumber(ctx.quotaDanger, def.context.quotaDanger, 0),
+      tokenWarn: asNumber(ctx.tokenWarn, dCtx.tokenWarn, 1_000),
+      tokenDanger: asNumber(ctx.tokenDanger, dCtx.tokenDanger, 1_000),
+      imageCountWarn: asNumber(ctx.imageCountWarn, dCtx.imageCountWarn, 1),
+      imageCountDanger: asNumber(ctx.imageCountDanger, dCtx.imageCountDanger, 1),
+      imageBytesWarn: asNumber(ctx.imageBytesWarn, dCtx.imageBytesWarn, 1024),
+      imageBytesDanger: asNumber(ctx.imageBytesDanger, dCtx.imageBytesDanger, 1024),
+      cacheWarn: asNumber(ctx.cacheWarn, dCtx.cacheWarn, 0),
+      cacheDanger: asNumber(ctx.cacheDanger, dCtx.cacheDanger, 0),
+      speedWarn: asNumber(ctx.speedWarn, dCtx.speedWarn, 0),
+      speedDanger: asNumber(ctx.speedDanger, dCtx.speedDanger, 0),
+      quotaWarn: asNumber(ctx.quotaWarn, dCtx.quotaWarn, 0),
+      quotaDanger: asNumber(ctx.quotaDanger, dCtx.quotaDanger, 0),
       evaluation: {
-        enabled: asBoolean(ev.enabled, def.context.evaluation.enabled),
-        minConfidenceAutoCompact: Math.min(
-          1,
-          asNumber(ev.minConfidenceAutoCompact, def.context.evaluation.minConfidenceAutoCompact, 0),
-        ),
-        cooldownMinutes: asNumber(ev.cooldownMinutes, def.context.evaluation.cooldownMinutes, 0),
-        shortIdleMinutes: asNumber(ev.shortIdleMinutes, def.context.evaluation.shortIdleMinutes, 0),
-        longIdleMinutes: asNumber(ev.longIdleMinutes, def.context.evaluation.longIdleMinutes, 1),
-        shortIdleMinTokens: asNumber(
-          ev.shortIdleMinTokens,
-          def.context.evaluation.shortIdleMinTokens,
+        enabled: asBoolean(ev.enabled, dEv.enabled),
+        minConfidenceAutoCompact: asNumber(
+          ev.minConfidenceAutoCompact,
+          dEv.minConfidenceAutoCompact,
           0,
-        ),
-        shortIdleMinImages: asNumber(
-          ev.shortIdleMinImages,
-          def.context.evaluation.shortIdleMinImages,
           1,
         ),
-        shortIdleMinImageBytes: asNumber(
-          ev.shortIdleMinImageBytes,
-          def.context.evaluation.shortIdleMinImageBytes,
-          0,
-        ),
-        immediateMinImages: asNumber(
-          ev.immediateMinImages,
-          def.context.evaluation.immediateMinImages,
-          1,
-        ),
-        immediateMinImageBytes: asNumber(
-          ev.immediateMinImageBytes,
-          def.context.evaluation.immediateMinImageBytes,
-          0,
-        ),
-        longIdleMinTokens: asNumber(
-          ev.longIdleMinTokens,
-          def.context.evaluation.longIdleMinTokens,
-          0,
-        ),
-        longIdleMinImages: asNumber(
-          ev.longIdleMinImages,
-          def.context.evaluation.longIdleMinImages,
-          1,
-        ),
+        cooldownMinutes: asNumber(ev.cooldownMinutes, dEv.cooldownMinutes, 0),
+        shortIdleMinutes: asNumber(ev.shortIdleMinutes, dEv.shortIdleMinutes, 0),
+        longIdleMinutes: asNumber(ev.longIdleMinutes, dEv.longIdleMinutes, 1),
+        shortIdleMinTokens: asNumber(ev.shortIdleMinTokens, dEv.shortIdleMinTokens, 0),
+        shortIdleMinImages: asNumber(ev.shortIdleMinImages, dEv.shortIdleMinImages, 1),
+        shortIdleMinImageBytes: asNumber(ev.shortIdleMinImageBytes, dEv.shortIdleMinImageBytes, 0),
+        immediateMinImages: asNumber(ev.immediateMinImages, dEv.immediateMinImages, 1),
+        immediateMinImageBytes: asNumber(ev.immediateMinImageBytes, dEv.immediateMinImageBytes, 0),
+        longIdleMinTokens: asNumber(ev.longIdleMinTokens, dEv.longIdleMinTokens, 0),
+        longIdleMinImages: asNumber(ev.longIdleMinImages, dEv.longIdleMinImages, 1),
       },
     },
     rollover: {
-      enabled: asBoolean(ro.enabled, def.rollover.enabled),
-      afterCompactions: Math.max(
-        1,
-        Math.floor(asNumber(ro.afterCompactions, def.rollover.afterCompactions, 1)),
-      ),
-      hotRollbackFormalTurns: Math.max(
-        1,
-        Math.floor(asNumber(ro.hotRollbackFormalTurns, def.rollover.hotRollbackFormalTurns, 1)),
-      ),
-      maxRetainedRetiredCores: Math.max(
-        0,
-        Math.floor(asNumber(ro.maxRetainedRetiredCores, def.rollover.maxRetainedRetiredCores, 0)),
-      ),
+      enabled: asBoolean(ro.enabled, dRo.enabled),
+      afterCompactions: asInt(ro.afterCompactions, dRo.afterCompactions, 1),
+      hotRollbackFormalTurns: asInt(ro.hotRollbackFormalTurns, dRo.hotRollbackFormalTurns, 1),
+      maxRetainedRetiredCores: asInt(ro.maxRetainedRetiredCores, dRo.maxRetainedRetiredCores, 0),
       pruneWorkItemsOutsideHotZone: asBoolean(
         ro.pruneWorkItemsOutsideHotZone,
-        def.rollover.pruneWorkItemsOutsideHotZone,
+        dRo.pruneWorkItemsOutsideHotZone,
       ),
-      keepPlanItems: asBoolean(ro.keepPlanItems, def.rollover.keepPlanItems),
+      keepPlanItems: asBoolean(ro.keepPlanItems, dRo.keepPlanItems),
     },
     notifications: {
       bark: {
-        enabled: asBoolean(bark.enabled, def.notifications.bark.enabled),
-        url: asOptionalString(bark.url, def.notifications.bark.url),
-        group: asString(bark.group, def.notifications.bark.group),
-        useAuxSummary: asBoolean(bark.useAuxSummary, def.notifications.bark.useAuxSummary),
-        summaryMaxChars: Math.max(
-          8,
-          Math.min(
-            60,
-            Math.floor(asNumber(bark.summaryMaxChars, def.notifications.bark.summaryMaxChars, 8)),
-          ),
-        ),
-        summaryTimeoutMs: asNumber(
-          bark.summaryTimeoutMs,
-          def.notifications.bark.summaryTimeoutMs,
-          1_000,
-        ),
+        enabled: asBoolean(bark.enabled, dBark.enabled),
+        url: asOptionalString(bark.url, dBark.url),
+        group: asString(bark.group, dBark.group),
+        useAuxSummary: asBoolean(bark.useAuxSummary, dBark.useAuxSummary),
+        summaryMaxChars: asInt(bark.summaryMaxChars, dBark.summaryMaxChars, 8, 60),
+        summaryTimeoutMs: asNumber(bark.summaryTimeoutMs, dBark.summaryTimeoutMs, 1_000),
         events: {
-          completed: asBoolean(barkEvents.completed, def.notifications.bark.events.completed),
-          approval: asBoolean(barkEvents.approval, def.notifications.bark.events.approval),
-          userInput: asBoolean(barkEvents.userInput, def.notifications.bark.events.userInput),
-          failed: asBoolean(barkEvents.failed, def.notifications.bark.events.failed),
+          completed: asBoolean(barkEv.completed, dBarkEv.completed),
+          approval: asBoolean(barkEv.approval, dBarkEv.approval),
+          userInput: asBoolean(barkEv.userInput, dBarkEv.userInput),
+          failed: asBoolean(barkEv.failed, dBarkEv.failed),
         },
       },
     },
     traffic: {
-      enabled: asBoolean(traffic.enabled, def.traffic.enabled),
-      mihomoSocketPath: asOptionalString(traffic.mihomoSocketPath, def.traffic.mihomoSocketPath),
-      mihomoUrl: asOptionalString(traffic.mihomoUrl, def.traffic.mihomoUrl),
-      mihomoSecret: asOptionalString(traffic.mihomoSecret, def.traffic.mihomoSecret),
-      pollIntervalMs: Math.max(
-        1_000,
-        Math.floor(asNumber(traffic.pollIntervalMs, def.traffic.pollIntervalMs, 1_000)),
-      ),
-      meteredProxies: asStringArray(traffic.meteredProxies, def.traffic.meteredProxies),
-      hourlyBudgetBytes: asNumber(
-        traffic.hourlyBudgetBytes,
-        def.traffic.hourlyBudgetBytes,
-        1024 * 1024,
-      ),
-      dailyBudgetBytes: asNumber(
-        traffic.dailyBudgetBytes,
-        def.traffic.dailyBudgetBytes,
-        1024 * 1024,
-      ),
-      domainSpikeBytes: asNumber(
-        traffic.domainSpikeBytes,
-        def.traffic.domainSpikeBytes,
-        1024 * 1024,
-      ),
-      idleCircuitBreakerCount: Math.max(
-        1,
-        Math.floor(
-          asNumber(traffic.idleCircuitBreakerCount, def.traffic.idleCircuitBreakerCount, 1),
-        ),
-      ),
-      idleCircuitBreakerWindowMs: Math.max(
+      enabled: asBoolean(tr.enabled, dTr.enabled),
+      mihomoSocketPath: asOptionalString(tr.mihomoSocketPath, dTr.mihomoSocketPath),
+      mihomoUrl: asOptionalString(tr.mihomoUrl, dTr.mihomoUrl),
+      mihomoSecret: asOptionalString(tr.mihomoSecret, dTr.mihomoSecret),
+      pollIntervalMs: asInt(tr.pollIntervalMs, dTr.pollIntervalMs, 1_000),
+      meteredProxies: asStringArray(tr.meteredProxies, dTr.meteredProxies),
+      hourlyBudgetBytes: asNumber(tr.hourlyBudgetBytes, dTr.hourlyBudgetBytes, 1024 * 1024),
+      dailyBudgetBytes: asNumber(tr.dailyBudgetBytes, dTr.dailyBudgetBytes, 1024 * 1024),
+      domainSpikeBytes: asNumber(tr.domainSpikeBytes, dTr.domainSpikeBytes, 1024 * 1024),
+      idleCircuitBreakerCount: asInt(tr.idleCircuitBreakerCount, dTr.idleCircuitBreakerCount, 1),
+      idleCircuitBreakerWindowMs: asInt(
+        tr.idleCircuitBreakerWindowMs,
+        dTr.idleCircuitBreakerWindowMs,
         10_000,
-        Math.floor(
-          asNumber(
-            traffic.idleCircuitBreakerWindowMs,
-            def.traffic.idleCircuitBreakerWindowMs,
-            10_000,
-          ),
-        ),
       ),
-      alertCooldownMs: Math.max(
-        60_000,
-        Math.floor(asNumber(traffic.alertCooldownMs, def.traffic.alertCooldownMs, 60_000)),
-      ),
-      retentionDays: Math.max(
-        1,
-        Math.floor(asNumber(traffic.retentionDays, def.traffic.retentionDays, 1)),
-      ),
+      alertCooldownMs: asInt(tr.alertCooldownMs, dTr.alertCooldownMs, 60_000),
+      retentionDays: asInt(tr.retentionDays, dTr.retentionDays, 1),
     },
   };
 }

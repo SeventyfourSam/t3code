@@ -1,4 +1,3 @@
-// @effect-diagnostics globalFetch:off -- Direct Bark HTTP push uses AbortSignal timeout and redirect: "error".
 import {
   IDLE_COMPACTION_TEXT,
   isListedThreadLineage,
@@ -333,23 +332,6 @@ async function defaultSummarizeWithAux(
   return buildBarkFallbackSummary(input);
 }
 
-function isEventEnabled(policy: BarkNotificationPolicy, kind: BarkEventKind): boolean {
-  switch (kind) {
-    case "completed":
-      return policy.events.completed;
-    case "approval":
-      return policy.events.approval;
-    case "userInput":
-      return policy.events.userInput;
-    case "failed":
-      return policy.events.failed;
-  }
-}
-
-/**
- * Sends local Bark push notifications with concise 58597 Chinese summaries across all providers
- * when a run completes/fails or requests user approval/input.
- */
 export const make = Effect.fn("BarkNotificationService.make")(function* (options?: {
   readonly readPolicy?: (stateDir: string | undefined) => ContextPolicyConfig;
   readonly summarize?: BarkSummarizeFn;
@@ -375,13 +357,6 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
     }
   };
 
-  const loadRecords = (threadId: ThreadId) =>
-    projections.getThreadRecords(
-      threadId,
-      ["runs", "messages", "runtimeRequests", "turnItems"],
-      {},
-    );
-
   const deliver = Effect.fn("BarkNotificationService.deliver")(
     function* (input: {
       readonly key: string;
@@ -397,11 +372,15 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       if (notifiedKeys.has(input.key)) return;
 
       const barkPolicy = readPolicy(config.stateDir).notifications.bark;
-      if (!barkPolicy.enabled || !isEventEnabled(barkPolicy, input.kind)) return;
+      if (!barkPolicy.enabled || !barkPolicy.events[input.kind]) return;
       const target = parseBarkTarget(barkPolicy.url);
       if (!target) return;
 
-      const records = yield* loadRecords(input.threadId);
+      const records = yield* projections.getThreadRecords(
+        input.threadId,
+        ["runs", "messages", "runtimeRequests", "turnItems"],
+        {},
+      );
       const { thread } = records;
       if (thread.deletedAt !== null || thread.archivedAt !== null) return;
 
@@ -410,32 +389,48 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
         return;
       }
 
-      let userText: string | undefined;
-      let assistantText: string | undefined;
-      let errorText: string | undefined;
-      let requestText: string | undefined;
-      let changedFileCount = 0;
-
-      if (input.kind === "completed" || input.kind === "failed") {
-        const run = records.runs.find((candidate) => candidate.id === input.runId);
-        if (!run || run.status !== input.kind) return;
-        if (isInternalHousekeepingRun(run, records.messages)) return;
-        const extracted = extractRunContext(run, records);
-        userText = extracted.userText;
-        assistantText = extracted.assistantText;
-        errorText = extracted.errorText;
-        changedFileCount = extracted.changedFileCount;
-      } else {
+      const contextFields: {
+        readonly userText?: string;
+        readonly assistantText?: string;
+        readonly errorText?: string;
+        readonly requestText?: string;
+        readonly changedFileCount?: number;
+      } | null = (() => {
+        if (input.kind === "completed" || input.kind === "failed") {
+          const run = records.runs.find((candidate) => candidate.id === input.runId);
+          if (
+            !run ||
+            run.status !== input.kind ||
+            isInternalHousekeepingRun(run, records.messages)
+          ) {
+            return null;
+          }
+          const extracted = extractRunContext(run, records);
+          return {
+            ...(extracted.userText !== undefined ? { userText: extracted.userText } : {}),
+            ...(extracted.assistantText !== undefined
+              ? { assistantText: extracted.assistantText }
+              : {}),
+            ...(extracted.errorText !== undefined ? { errorText: extracted.errorText } : {}),
+            ...(extracted.changedFileCount > 0
+              ? { changedFileCount: extracted.changedFileCount }
+              : {}),
+          };
+        }
         const request = records.runtimeRequests.find(
           (candidate) => candidate.id === input.requestId,
         );
-        if (!request || request.status !== "pending") return;
-        requestText = extractRequestText(request, records.turnItems);
+        if (!request || request.status !== "pending") return null;
         const latestRun = records.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
-        if (latestRun) {
-          userText = records.messages.find((m) => m.id === latestRun.userMessageId)?.text;
-        }
-      }
+        const userText = latestRun
+          ? records.messages.find((m) => m.id === latestRun.userMessageId)?.text
+          : undefined;
+        return {
+          requestText: extractRequestText(request, records.turnItems),
+          ...(userText !== undefined ? { userText } : {}),
+        };
+      })();
+      if (contextFields === null) return;
 
       const project = yield* projects
         .getById(thread.projectId)
@@ -448,11 +443,7 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
         projectTitle,
         threadTitle,
         isSubagent,
-        ...(userText === undefined ? {} : { userText }),
-        ...(assistantText === undefined ? {} : { assistantText }),
-        ...(errorText === undefined ? {} : { errorText }),
-        ...(requestText === undefined ? {} : { requestText }),
-        ...(changedFileCount > 0 ? { changedFileCount } : {}),
+        ...contextFields,
         maxChars: barkPolicy.summaryMaxChars,
       };
 
@@ -504,62 +495,38 @@ export const make = Effect.fn("BarkNotificationService.make")(function* (options
       ),
   );
 
+  const scheduleDelivery = (
+    pending: FiberMap.FiberMap<string>,
+    input: Parameters<typeof deliver>[0],
+  ): Effect.Effect<void> =>
+    notifiedKeys.has(input.key) ? Effect.void : FiberMap.run(pending, input.key, deliver(input));
+
   const handleDomainEvent = (
     pending: FiberMap.FiberMap<string>,
     event: OrchestrationV2DomainEvent,
   ): Effect.Effect<void> => {
     if (event.type === "run.updated") {
-      if (event.payload.status === "completed") {
-        const key = `run:completed:${event.payload.id}`;
-        if (notifiedKeys.has(key)) return Effect.void;
-        return FiberMap.run(
-          pending,
-          key,
-          deliver({
-            key,
-            kind: "completed",
-            threadId: event.threadId,
-            runId: event.payload.id,
-          }),
-        );
+      if (event.payload.status !== "completed" && event.payload.status !== "failed") {
+        return Effect.void;
       }
-      if (event.payload.status === "failed") {
-        const key = `run:failed:${event.payload.id}`;
-        if (notifiedKeys.has(key)) return Effect.void;
-        return FiberMap.run(
-          pending,
-          key,
-          deliver({
-            key,
-            kind: "failed",
-            threadId: event.threadId,
-            runId: event.payload.id,
-          }),
-        );
-      }
-      return Effect.void;
+      return scheduleDelivery(pending, {
+        key: `run:${event.payload.status}:${event.payload.id}`,
+        kind: event.payload.status,
+        threadId: event.threadId,
+        runId: event.payload.id,
+      });
     }
-
     if (event.type === "runtime-request.updated") {
       if (event.payload.kind === "dynamic_tool_call") return Effect.void;
       const key = `request:${event.payload.id}`;
-      if (event.payload.status !== "pending") {
-        return FiberMap.remove(pending, key);
-      }
-      if (notifiedKeys.has(key)) return Effect.void;
-      const kind: BarkEventKind = event.payload.kind === "user_input" ? "userInput" : "approval";
-      return FiberMap.run(
-        pending,
+      if (event.payload.status !== "pending") return FiberMap.remove(pending, key);
+      return scheduleDelivery(pending, {
         key,
-        deliver({
-          key,
-          kind,
-          threadId: event.threadId,
-          requestId: event.payload.id,
-        }),
-      );
+        kind: event.payload.kind === "user_input" ? "userInput" : "approval",
+        threadId: event.threadId,
+        requestId: event.payload.id,
+      });
     }
-
     return Effect.void;
   };
 

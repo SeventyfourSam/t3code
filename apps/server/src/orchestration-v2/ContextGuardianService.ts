@@ -36,23 +36,11 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const COMPACT_CAPABLE_DRIVERS = new Set(["claudeAgent", "antigravity", "codex", "opencode", "pi"]);
+const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "starting", "preparing"]);
 
 function toMetricThresholds(ctx: ContextThresholdsPolicy): ContextMetricThresholds {
-  return {
-    defaultLimitTokens: ctx.defaultLimitTokens,
-    tokenWarn: ctx.tokenWarn,
-    tokenDanger: ctx.tokenDanger,
-    imageCountWarn: ctx.imageCountWarn,
-    imageCountDanger: ctx.imageCountDanger,
-    imageBytesWarn: ctx.imageBytesWarn,
-    imageBytesDanger: ctx.imageBytesDanger,
-    cacheWarn: ctx.cacheWarn,
-    cacheDanger: ctx.cacheDanger,
-    speedWarn: ctx.speedWarn,
-    speedDanger: ctx.speedDanger,
-    quotaWarn: ctx.quotaWarn,
-    quotaDanger: ctx.quotaDanger,
-  };
+  const { hardAutoCompactTokens: _hard, evaluation: _eval, ...thresholds } = ctx;
+  return thresholds;
 }
 
 type GuardianRecords = Pick<
@@ -105,15 +93,7 @@ function isThreadIdleAndCompactable(
   const latestRun = resolveLatestCompletedRun(runs);
   if (!latestRun || latestRun.rolloverKind !== undefined) return null;
 
-  if (
-    runs.some(
-      (run) =>
-        run.status === "queued" ||
-        run.status === "running" ||
-        run.status === "starting" ||
-        run.status === "preparing",
-    )
-  ) {
+  if (runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status))) {
     return null;
   }
 
@@ -287,6 +267,24 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
               images.bytes >= policy.context.evaluation.shortIdleMinImageBytes)) ||
           (mode === "long_idle" && evaluated.stageCompleted));
 
+      const publishTelemetry = (
+        providerThreadId: typeof fresh.providerThread.id,
+        telemetryImages: typeof images,
+        telemetryPolicy: typeof policy,
+        compactionAdvice?: ContextCompactionAdvice | null,
+      ) =>
+        orchestrator
+          .updateProviderThreadContextTelemetry({
+            threadId,
+            providerThreadId,
+            activeImageCount: telemetryImages.count,
+            activeImageBytes: telemetryImages.bytes,
+            effectiveLimitTokens: telemetryPolicy.context.defaultLimitTokens,
+            metricThresholds: toMetricThresholds(telemetryPolicy.context),
+            ...(compactionAdvice !== undefined ? { compactionAdvice } : {}),
+          })
+          .pipe(Effect.ignore);
+
       if (shouldAutoCompact) {
         yield* orchestrator
           .updateProviderThreadContextTelemetry({
@@ -299,33 +297,18 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
         return true;
       }
 
-      const advice: ContextCompactionAdvice | null =
+      const adviceDecision =
         evaluated.decision === "suggest_new_thread"
-          ? {
-              decision: "suggest_new_thread",
-              reason: evaluated.reason,
-              updatedAt: freshNowIso,
-            }
+          ? ("suggest_new_thread" as const)
           : evaluated.decision === "suggest_compact" || evaluated.decision === "auto_compact"
-            ? {
-                decision: "suggest_compact",
-                reason: evaluated.reason,
-                updatedAt: freshNowIso,
-              }
+            ? ("suggest_compact" as const)
             : null;
+      const advice: ContextCompactionAdvice | null =
+        adviceDecision === null
+          ? null
+          : { decision: adviceDecision, reason: evaluated.reason, updatedAt: freshNowIso };
 
-      yield* orchestrator
-        .updateProviderThreadContextTelemetry({
-          threadId,
-          providerThreadId: fresh.providerThread.id,
-          activeImageCount: images.count,
-          activeImageBytes: images.bytes,
-          effectiveLimitTokens: policy.context.defaultLimitTokens,
-          metricThresholds: toMetricThresholds(policy.context),
-          compactionAdvice: advice,
-        })
-        .pipe(Effect.ignore);
-
+      yield* publishTelemetry(fresh.providerThread.id, images, policy, advice);
       return false;
     },
   );
@@ -356,7 +339,6 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
         runs: records.runs,
       });
 
-      // Always publish fresh active image telemetry & hot thresholds (clear advice after a /compact run).
       yield* orchestrator
         .updateProviderThreadContextTelemetry({
           threadId,
@@ -403,75 +385,73 @@ export const make = Effect.fn("ContextGuardianService.make")(function* (options?
         if (compacted) return;
       }
 
-      // Level 2B: Short idle (default 5 min) evaluation when under token/image pressure.
-      const shortIdleMs = policy.context.evaluation.shortIdleMinutes * 60_000;
-      if (shortIdleMs > 0) {
-        yield* Effect.sleep(Duration.millis(shortIdleMs));
-        const afterShort = yield* loadRecords(threadId);
-        const shortNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const shortState = isThreadIdleAndCompactable(afterShort, shortNowMs);
-        if (!shortState || shortState.run.id !== completedRunId || shortState.isCompactRun) return;
-        const freshPolicy = readPolicy(config.stateDir);
-        const shortImages = inspectActiveThreadImages({
-          providerThread: shortState.providerThread,
-          messages: afterShort.messages,
-          turnItems: afterShort.turnItems,
-          runs: afterShort.runs,
-        });
-        const underShortPressure =
-          shortState.usedTokens >= freshPolicy.context.evaluation.shortIdleMinTokens ||
-          shortImages.count >= freshPolicy.context.evaluation.shortIdleMinImages ||
-          shortImages.bytes >= freshPolicy.context.evaluation.shortIdleMinImageBytes;
-        if (underShortPressure) {
+      const evaluateAfterIdleWait = Effect.fn("ContextGuardianService.evaluateAfterIdleWait")(
+        function* (input: {
+          readonly waitMs: number;
+          readonly mode: "short_idle" | "long_idle";
+          readonly shouldEvaluate: (
+            usedTokens: number,
+            activeImages: ReturnType<typeof inspectActiveThreadImages>,
+            currentPolicy: ReturnType<typeof readPolicy>,
+          ) => boolean;
+          readonly idleMinutesOf: (currentPolicy: ReturnType<typeof readPolicy>) => number;
+        }) {
+          if (input.waitMs <= 0) return "continue" as const;
+          yield* Effect.sleep(Duration.millis(input.waitMs));
+          const after = yield* loadRecords(threadId);
+          const afterNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const afterState = isThreadIdleAndCompactable(after, afterNowMs);
+          if (!afterState || afterState.run.id !== completedRunId || afterState.isCompactRun) {
+            return "stop" as const;
+          }
+          const freshPolicy = readPolicy(config.stateDir);
+          const afterImages = inspectActiveThreadImages({
+            providerThread: afterState.providerThread,
+            messages: after.messages,
+            turnItems: after.turnItems,
+            runs: after.runs,
+          });
+          if (!input.shouldEvaluate(afterState.usedTokens, afterImages, freshPolicy)) {
+            return "continue" as const;
+          }
           const compacted = yield* runSemanticEvaluation({
             threadId,
             runId: completedRunId,
-            mode: "short_idle",
+            mode: input.mode,
             policy: freshPolicy,
-            records: afterShort,
-            usedTokens: shortState.usedTokens,
-            images: shortImages,
-            idleMinutes: freshPolicy.context.evaluation.shortIdleMinutes,
-            nowMs: shortNowMs,
+            records: after,
+            usedTokens: afterState.usedTokens,
+            images: afterImages,
+            idleMinutes: input.idleMinutesOf(freshPolicy),
+            nowMs: afterNowMs,
           });
-          if (compacted) return;
-        }
-      }
+          return compacted ? ("stop" as const) : ("continue" as const);
+        },
+      );
 
-      // Level 2C: Long idle (default 30 min) stage-completion evaluation.
+      const shortIdleMs = policy.context.evaluation.shortIdleMinutes * 60_000;
+      const shortOutcome = yield* evaluateAfterIdleWait({
+        waitMs: shortIdleMs,
+        mode: "short_idle",
+        shouldEvaluate: (usedTokens, activeImages, p) =>
+          usedTokens >= p.context.evaluation.shortIdleMinTokens ||
+          activeImages.count >= p.context.evaluation.shortIdleMinImages ||
+          activeImages.bytes >= p.context.evaluation.shortIdleMinImageBytes,
+        idleMinutesOf: (p) => p.context.evaluation.shortIdleMinutes,
+      });
+      if (shortOutcome === "stop") return;
+
       const latestPolicy = readPolicy(config.stateDir);
-      const longIdleMs = latestPolicy.context.evaluation.longIdleMinutes * 60_000;
-      const remainingLongMs = longIdleMs - shortIdleMs;
-      if (remainingLongMs > 0) {
-        yield* Effect.sleep(Duration.millis(remainingLongMs));
-        const afterLong = yield* loadRecords(threadId);
-        const longNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const longState = isThreadIdleAndCompactable(afterLong, longNowMs);
-        if (!longState || longState.run.id !== completedRunId || longState.isCompactRun) return;
-        const longPolicy = readPolicy(config.stateDir);
-        const longImages = inspectActiveThreadImages({
-          providerThread: longState.providerThread,
-          messages: afterLong.messages,
-          turnItems: afterLong.turnItems,
-          runs: afterLong.runs,
-        });
-        const underLongPressure =
-          longState.usedTokens >= longPolicy.context.evaluation.longIdleMinTokens ||
-          longImages.count >= longPolicy.context.evaluation.longIdleMinImages;
-        if (underLongPressure) {
-          yield* runSemanticEvaluation({
-            threadId,
-            runId: completedRunId,
-            mode: "long_idle",
-            policy: longPolicy,
-            records: afterLong,
-            usedTokens: longState.usedTokens,
-            images: longImages,
-            idleMinutes: longPolicy.context.evaluation.longIdleMinutes,
-            nowMs: longNowMs,
-          });
-        }
-      }
+      const remainingLongMs =
+        latestPolicy.context.evaluation.longIdleMinutes * 60_000 - shortIdleMs;
+      yield* evaluateAfterIdleWait({
+        waitMs: remainingLongMs,
+        mode: "long_idle",
+        shouldEvaluate: (usedTokens, activeImages, p) =>
+          usedTokens >= p.context.evaluation.longIdleMinTokens ||
+          activeImages.count >= p.context.evaluation.longIdleMinImages,
+        idleMinutesOf: (p) => p.context.evaluation.longIdleMinutes,
+      });
     },
     (effect, threadId) =>
       effect.pipe(

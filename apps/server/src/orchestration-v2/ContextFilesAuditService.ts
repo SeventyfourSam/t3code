@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off nodeBuiltinImport:off -- Uses sync FS/crypto/os for fast local file statting and mtime-fingerprinted disk cache.
+// oxlint-disable effecttsgo/global-date, effecttsgo/node-builtin-import -- Uses sync FS/crypto/os for fast local file statting and mtime-fingerprinted disk cache.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -11,7 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { completeAuxText } from "../auxModel/AuxModelRouter.ts";
+import { completeAuxText, extractJsonObject } from "../auxModel/AuxModelRouter.ts";
 import { estimateTextTokens } from "./ThreadContextBreakdown.ts";
 
 const AUDIT_CACHE_FILENAME = "context-files-audit-cache.json";
@@ -257,109 +257,70 @@ export function scanContextFiles(input: {
   const codexHome = input.codexHome ?? (process.env.CODEX_HOME || NodePath.join(home, ".codex"));
   const geminiHome = input.geminiHome ?? NodePath.join(home, ".gemini");
 
-  const globalScanned: Array<ScannedFileInternal> = [];
-  const globalCandidates: ReadonlyArray<{
-    readonly displayName: string;
-    readonly fullPath: string;
-    readonly kind: OrchestrationV2ContextFileEntry["kind"];
-  }> = [
-    {
-      displayName: "~/.claude/CLAUDE.md",
-      fullPath: NodePath.join(claudeHome, "CLAUDE.md"),
-      kind: "instructions",
-    },
-    {
-      displayName: "~/.codex/AGENTS.md",
-      fullPath: NodePath.join(codexHome, "AGENTS.md"),
-      kind: "instructions",
-    },
-    {
-      displayName: "~/.gemini/GEMINI.md",
-      fullPath: NodePath.join(geminiHome, "GEMINI.md"),
-      kind: "instructions",
-    },
-    {
-      displayName: "~/.claude/MEMORY.md",
-      fullPath: NodePath.join(claudeHome, "MEMORY.md"),
-      kind: "memory_index",
-    },
-  ];
-  for (const candidate of globalCandidates) {
-    const item = inspectOneFile({
-      scope: "global",
-      kind: candidate.kind,
-      displayName: candidate.displayName,
-      fullPath: candidate.fullPath,
-      alwaysInjected: true,
-      projectRoot: null,
-    });
-    if (item) globalScanned.push(item);
-  }
+  const listMarkdownFiles = (dir: string, limit?: number): ReadonlyArray<string> => {
+    try {
+      if (!NodeFS.existsSync(dir)) return [];
+      const sorted = NodeFS.readdirSync(dir)
+        .filter((name) => name.toLowerCase().endsWith(".md"))
+        .toSorted();
+      return limit === undefined ? sorted : sorted.slice(0, limit);
+    } catch {
+      return [];
+    }
+  };
+
+  const inspectCandidates = (
+    scope: "global" | "project",
+    projectRoot: string | null,
+    candidates: ReadonlyArray<readonly [string, string, OrchestrationV2ContextFileEntry["kind"]]>,
+  ): Array<ScannedFileInternal> => {
+    const out: Array<ScannedFileInternal> = [];
+    for (const [displayName, fullPath, kind] of candidates) {
+      const item = inspectOneFile({
+        scope,
+        kind,
+        displayName,
+        fullPath,
+        alwaysInjected: true,
+        projectRoot,
+      });
+      if (item) out.push(item);
+    }
+    return out;
+  };
+
+  const globalScanned = inspectCandidates("global", null, [
+    ["~/.claude/CLAUDE.md", NodePath.join(claudeHome, "CLAUDE.md"), "instructions"],
+    ["~/.codex/AGENTS.md", NodePath.join(codexHome, "AGENTS.md"), "instructions"],
+    ["~/.gemini/GEMINI.md", NodePath.join(geminiHome, "GEMINI.md"), "instructions"],
+    ["~/.claude/MEMORY.md", NodePath.join(claudeHome, "MEMORY.md"), "memory_index"],
+  ]);
 
   const projectPrimary: Array<ScannedFileInternal> = [];
   const projectTopics: Array<ScannedFileInternal> = [];
 
   if (input.projectRoot) {
     const root = input.projectRoot;
-    const projectCandidates: ReadonlyArray<{
-      readonly displayName: string;
-      readonly fullPath: string;
-      readonly kind: OrchestrationV2ContextFileEntry["kind"];
-    }> = [
-      {
-        displayName: "AGENTS.md",
-        fullPath: NodePath.join(root, "AGENTS.md"),
-        kind: "instructions",
-      },
-      {
-        displayName: "CLAUDE.md",
-        fullPath: NodePath.join(root, "CLAUDE.md"),
-        kind: "instructions",
-      },
-      {
-        displayName: "CLAUDE.local.md",
-        fullPath: NodePath.join(root, "CLAUDE.local.md"),
-        kind: "instructions",
-      },
-      {
-        displayName: ".claude/CLAUDE.md",
-        fullPath: NodePath.join(root, ".claude", "CLAUDE.md"),
-        kind: "instructions",
-      },
-    ];
-    for (const candidate of projectCandidates) {
+    projectPrimary.push(
+      ...inspectCandidates("project", root, [
+        ["AGENTS.md", NodePath.join(root, "AGENTS.md"), "instructions"],
+        ["CLAUDE.md", NodePath.join(root, "CLAUDE.md"), "instructions"],
+        ["CLAUDE.local.md", NodePath.join(root, "CLAUDE.local.md"), "instructions"],
+        [".claude/CLAUDE.md", NodePath.join(root, ".claude", "CLAUDE.md"), "instructions"],
+      ]),
+    );
+
+    const rulesDir = NodePath.join(root, ".claude", "rules");
+    for (const name of listMarkdownFiles(rulesDir, MAX_RULES_FILES)) {
       const item = inspectOneFile({
         scope: "project",
-        kind: candidate.kind,
-        displayName: candidate.displayName,
-        fullPath: candidate.fullPath,
+        kind: "rules",
+        displayName: `.claude/rules/${name}`,
+        fullPath: NodePath.join(rulesDir, name),
         alwaysInjected: true,
         projectRoot: root,
       });
       if (item) projectPrimary.push(item);
-    }
-
-    const rulesDir = NodePath.join(root, ".claude", "rules");
-    try {
-      if (NodeFS.existsSync(rulesDir)) {
-        const ruleNames = NodeFS.readdirSync(rulesDir)
-          .filter((name) => name.toLowerCase().endsWith(".md"))
-          .toSorted()
-          .slice(0, MAX_RULES_FILES);
-        for (const name of ruleNames) {
-          const item = inspectOneFile({
-            scope: "project",
-            kind: "rules",
-            displayName: `.claude/rules/${name}`,
-            fullPath: NodePath.join(rulesDir, name),
-            alwaysInjected: true,
-            projectRoot: root,
-          });
-          if (item) projectPrimary.push(item);
-        }
-      }
-    } catch {
-      // Ignore unreadable rules directory.
     }
 
     const memoryDir =
@@ -368,26 +329,18 @@ export function scanContextFiles(input: {
         ? resolveClaudeProjectMemoryDir(claudeHome, input.fallbackProjectRoot)
         : null);
     if (memoryDir) {
-      try {
-        const names = NodeFS.readdirSync(memoryDir)
-          .filter((name) => name.toLowerCase().endsWith(".md"))
-          .toSorted();
-        for (const name of names) {
-          const isIndex = name.toUpperCase() === "MEMORY.MD";
-          const item = inspectOneFile({
-            scope: "project",
-            kind: isIndex ? "memory_index" : "memory_topic",
-            displayName: `memory/${name}`,
-            fullPath: NodePath.join(memoryDir, name),
-            alwaysInjected: isIndex,
-            projectRoot: root,
-          });
-          if (!item) continue;
-          if (isIndex) projectPrimary.push(item);
-          else projectTopics.push(item);
-        }
-      } catch {
-        // Ignore unreadable memory directory.
+      for (const name of listMarkdownFiles(memoryDir)) {
+        const isIndex = name.toUpperCase() === "MEMORY.MD";
+        const item = inspectOneFile({
+          scope: "project",
+          kind: isIndex ? "memory_index" : "memory_topic",
+          displayName: `memory/${name}`,
+          fullPath: NodePath.join(memoryDir, name),
+          alwaysInjected: isIndex,
+          projectRoot: root,
+        });
+        if (!item) continue;
+        (isIndex ? projectPrimary : projectTopics).push(item);
       }
     }
   }
@@ -415,16 +368,17 @@ export function scanContextFiles(input: {
     ...visibleTopics.map((s) => s.entry),
   ];
 
-  const globalTotalBytes = globalFiles.reduce((sum, f) => sum + f.bytes, 0);
-  const globalInjectedTokens = globalFiles
-    .filter((f) => f.alwaysInjected)
-    .reduce((sum, f) => sum + f.estimatedTokens, 0);
-  const projectPrimaryBytes = projectPrimary.reduce((sum, s) => sum + s.entry.bytes, 0);
-  const memoryTopicTotalBytes = sortedTopics.reduce((sum, s) => sum + s.entry.bytes, 0);
-  const projectTotalBytes = projectPrimaryBytes + memoryTopicTotalBytes;
-  const projectInjectedTokens = projectPrimary
-    .filter((s) => s.entry.alwaysInjected)
-    .reduce((sum, s) => sum + s.entry.estimatedTokens, 0);
+  const sumBy = <T>(items: ReadonlyArray<T>, fn: (item: T) => number) =>
+    items.reduce((sum, item) => sum + fn(item), 0);
+  const globalTotalBytes = sumBy(globalFiles, (f) => f.bytes);
+  const globalInjectedTokens = sumBy(globalFiles, (f) =>
+    f.alwaysInjected ? f.estimatedTokens : 0,
+  );
+  const memoryTopicTotalBytes = sumBy(sortedTopics, (s) => s.entry.bytes);
+  const projectTotalBytes = sumBy(projectPrimary, (s) => s.entry.bytes) + memoryTopicTotalBytes;
+  const projectInjectedTokens = sumBy(projectPrimary, (s) =>
+    s.entry.alwaysInjected ? s.entry.estimatedTokens : 0,
+  );
 
   return {
     section: {
@@ -524,29 +478,14 @@ function parseAuditJson(rawText: string): {
   readonly projectSummary: string;
   readonly suggestions: ReadonlyArray<OrchestrationV2ContextAuditSuggestion>;
 } | null {
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/iu, "")
-    .replace(/\s*```$/u, "")
-    .trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
+  const parsed = extractJsonObject(rawText);
+  if (!parsed) return null;
+  const trimmedStr = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
   const globalSummary =
-    typeof parsed.globalSummary === "string" && parsed.globalSummary.trim().length > 0
-      ? parsed.globalSummary.trim().slice(0, 140)
-      : "未检测到需要处理的全局规则文件。";
+    trimmedStr(parsed.globalSummary).slice(0, 140) || "未检测到需要处理的全局规则文件。";
   const projectSummary =
-    typeof parsed.projectSummary === "string" && parsed.projectSummary.trim().length > 0
-      ? parsed.projectSummary.trim().slice(0, 160)
-      : "项目规则与记忆文件状态正常。";
+    trimmedStr(parsed.projectSummary).slice(0, 160) || "项目规则与记忆文件状态正常。";
 
   const suggestions: Array<OrchestrationV2ContextAuditSuggestion> = [];
   if (Array.isArray(parsed.suggestions)) {
@@ -554,28 +493,24 @@ function parseAuditJson(rawText: string): {
       if (suggestions.length >= MAX_SUGGESTIONS) break;
       if (!rawItem || typeof rawItem !== "object") continue;
       const item = rawItem as Record<string, unknown>;
-      const file = typeof item.file === "string" ? item.file.trim() : "";
-      const action = typeof item.action === "string" ? item.action.trim() : "";
-      const reason = typeof item.reason === "string" ? item.reason.trim() : "";
+      const file = trimmedStr(item.file);
+      const action = trimmedStr(item.action);
+      const reason = trimmedStr(item.reason);
       if (!file || !action || !reason) continue;
-      const scope = item.scope === "global" ? "global" : "project";
-      const severity =
-        item.severity === "high" || item.severity === "warn" || item.severity === "info"
-          ? item.severity
-          : "info";
-      const estimatedSavings =
-        typeof item.estimatedSavings === "string" &&
-        item.estimatedSavings.trim().length > 0 &&
-        item.estimatedSavings.trim().toLowerCase() !== "null"
-          ? item.estimatedSavings.trim().slice(0, 40)
-          : null;
+      const savingsRaw = trimmedStr(item.estimatedSavings);
       suggestions.push({
-        scope,
-        severity,
+        scope: item.scope === "global" ? "global" : "project",
+        severity:
+          item.severity === "high" || item.severity === "warn" || item.severity === "info"
+            ? item.severity
+            : "info",
         file: file.slice(0, 120),
         action: action.slice(0, 60),
         reason: reason.slice(0, 140),
-        estimatedSavings,
+        estimatedSavings:
+          savingsRaw.length > 0 && savingsRaw.toLowerCase() !== "null"
+            ? savingsRaw.slice(0, 40)
+            : null,
       });
     }
   }

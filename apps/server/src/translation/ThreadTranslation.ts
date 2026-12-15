@@ -549,70 +549,53 @@ const make = Effect.gen(function* () {
     ) {
       if (request.kind === "message") {
         const value = request.value;
+        let nextCommand: OrchestrationV2Command;
         if (value.type === "runtime-request.respond") {
           const payload = parseThreadTranslationPayload(rawPayload);
           if (value.answers !== undefined) {
             if (payload?.kind !== "user_input_answers" || payload.translated === undefined) {
               return yield* fail("Missing translated answers for runtime request.");
             }
-            const result = yield* Intake.dispatchCommand(
-              {
-                ...value,
-                answers: payload.translated,
-                ...(payload.feedbackTranslated === undefined
-                  ? {}
-                  : { feedback: payload.feedbackTranslated }),
-              },
-              { managesProviders: request.managesProviders },
-            ).pipe(Effect.provide(intakeContext));
-            return { kind: "message", result } as const;
-          }
-          const result = yield* Intake.dispatchCommand(
-            {
+            nextCommand = {
+              ...value,
+              answers: payload.translated,
+              ...(payload.feedbackTranslated === undefined
+                ? {}
+                : { feedback: payload.feedbackTranslated }),
+            };
+          } else {
+            nextCommand = {
               ...value,
               ...(value.feedback === undefined ? {} : { feedback: text }),
-            },
-            { managesProviders: request.managesProviders },
-          ).pipe(Effect.provide(intakeContext));
-          return { kind: "message", result } as const;
-        }
-        if (value.type === "thread.create") {
-          const result = yield* Intake.dispatchCommand(
-            {
-              ...value,
-              ...(value.initialMessage === undefined
-                ? {}
-                : { initialMessage: { ...value.initialMessage, text } }),
-            },
-            { managesProviders: request.managesProviders },
-          ).pipe(Effect.provide(intakeContext));
-          return { kind: "message", result } as const;
-        }
-        if (value.type === "thread.metadata.update") {
-          const result = yield* Intake.dispatchCommand(
-            {
-              ...value,
-              ...(value.continuation === undefined
-                ? {}
-                : { continuation: { ...value.continuation, text } }),
-            },
-            { managesProviders: request.managesProviders },
-          ).pipe(Effect.provide(intakeContext));
-          return { kind: "message", result } as const;
-        }
-        const { manualComposer: _manual, ...message } = value;
-        const result = yield* Intake.dispatchCommand(
-          {
+            };
+          }
+        } else if (value.type === "thread.create") {
+          nextCommand = {
+            ...value,
+            ...(value.initialMessage === undefined
+              ? {}
+              : { initialMessage: { ...value.initialMessage, text } }),
+          };
+        } else if (value.type === "thread.metadata.update") {
+          nextCommand = {
+            ...value,
+            ...(value.continuation === undefined
+              ? {}
+              : { continuation: { ...value.continuation, text } }),
+          };
+        } else {
+          const { manualComposer: _manual, ...message } = value;
+          nextCommand = {
             ...message,
             text,
             ...(message.type === "message.dispatch" && message.guestMessageId !== undefined
               ? verifiedGuestSource(original)
               : {}),
-          },
-          {
-            managesProviders: request.managesProviders,
-          },
-        ).pipe(Effect.provide(intakeContext));
+          };
+        }
+        const result = yield* Intake.dispatchCommand(nextCommand, {
+          managesProviders: request.managesProviders,
+        }).pipe(Effect.provide(intakeContext));
         return { kind: "message", result } as const;
       }
       const { manualComposer: _manual, ...value } = request.value;
@@ -854,7 +837,11 @@ const make = Effect.gen(function* () {
             ),
           };
         const history = db.context(job, 8);
-        const structured = parseThreadTranslationPayload(job.payload);
+        const structured = structuredJob;
+        const translateReadIfNeeded = (source: string) =>
+          needsReadTranslation(source)
+            ? translate(endpoint, { source, role: "assistant", history, memory }, abort)
+            : Promise.resolve(source);
         if (job.role === "user" && structured?.kind === "user_input_answers") {
           const answerHistory =
             answerContext?.questionSummary &&
@@ -864,49 +851,29 @@ const make = Effect.gen(function* () {
                   { role: "assistant" as const, original: answerContext.questionSummary },
                 ]
               : history;
+          const translateUserEntry = (source: string, opaque?: ReadonlySet<string>) =>
+            !source.trim() || opaque?.has(source)
+              ? Promise.resolve(source)
+              : translate(
+                  endpoint,
+                  { source, role: "user", history: answerHistory, memory },
+                  abort,
+                );
           const translatedAnswers: Record<string, TranslatedUserInputAnswerValue> = {};
           for (const [questionId, value] of Object.entries(structured.original)) {
             const opaque = answerContext?.opaqueByQuestion.get(questionId);
             if (typeof value === "string") {
-              translatedAnswers[questionId] =
-                !value.trim() || opaque?.has(value)
-                  ? value
-                  : await translate(
-                      endpoint,
-                      { source: value, role: "user", history: answerHistory, memory },
-                      abort,
-                    );
+              translatedAnswers[questionId] = await translateUserEntry(value, opaque);
             } else {
               const items: string[] = [];
-              for (const entry of value) {
-                items.push(
-                  !entry.trim() || opaque?.has(entry)
-                    ? entry
-                    : await translate(
-                        endpoint,
-                        { source: entry, role: "user", history: answerHistory, memory },
-                        abort,
-                      ),
-                );
-              }
+              for (const entry of value) items.push(await translateUserEntry(entry, opaque));
               translatedAnswers[questionId] = items;
             }
           }
           const feedbackTranslated =
             structured.feedbackOriginal === undefined
               ? undefined
-              : structured.feedbackOriginal.trim()
-                ? await translate(
-                    endpoint,
-                    {
-                      source: structured.feedbackOriginal,
-                      role: "user",
-                      history: answerHistory,
-                      memory,
-                    },
-                    abort,
-                  )
-                : structured.feedbackOriginal;
+              : await translateUserEntry(structured.feedbackOriginal);
           return {
             text: formatUserInputAnswersSummary(translatedAnswers, feedbackTranslated),
             payload: encodeJson({
@@ -922,39 +889,15 @@ const make = Effect.gen(function* () {
         if (job.role === "assistant" && structured?.kind === "user_input_questions") {
           const translatedQuestions: Record<string, TranslatedUserInputQuestion> = {};
           for (const [questionId, question] of Object.entries(structured.original)) {
-            const header = needsReadTranslation(question.header)
-              ? await translate(
-                  endpoint,
-                  { source: question.header, role: "assistant", history, memory },
-                  abort,
-                )
-              : question.header;
-            const promptText = needsReadTranslation(question.question)
-              ? await translate(
-                  endpoint,
-                  { source: question.question, role: "assistant", history, memory },
-                  abort,
-                )
-              : question.question;
+            const header = await translateReadIfNeeded(question.header);
+            const promptText = await translateReadIfNeeded(question.question);
             const options: Array<{ readonly label: string; readonly description: string }> = [];
             for (const option of question.options) {
-              const label = needsReadTranslation(option.label)
-                ? await translate(
-                    endpoint,
-                    { source: option.label, role: "assistant", history, memory },
-                    abort,
-                  )
-                : option.label;
+              const label = await translateReadIfNeeded(option.label);
               const description =
                 option.description === option.label
                   ? label
-                  : needsReadTranslation(option.description)
-                    ? await translate(
-                        endpoint,
-                        { source: option.description, role: "assistant", history, memory },
-                        abort,
-                      )
-                    : option.description;
+                  : await translateReadIfNeeded(option.description);
               options.push({ label, description });
             }
             translatedQuestions[questionId] = { header, question: promptText, options };
@@ -975,13 +918,7 @@ const make = Effect.gen(function* () {
             });
           }
           const translatedHtml = await translateHtml(endpoint, htmlRenderSource, abort);
-          const translatedTitle = needsReadTranslation(structured.originalTitle)
-            ? await translate(
-                endpoint,
-                { source: structured.originalTitle, role: "assistant", history, memory },
-                abort,
-              )
-            : structured.originalTitle;
+          const translatedTitle = await translateReadIfNeeded(structured.originalTitle);
           return {
             text: translatedTitle,
             ...(translatedHtml !== htmlRenderSource ? { translatedHtml } : {}),
@@ -1194,81 +1131,53 @@ const make = Effect.gen(function* () {
           value: { ...request.value, attachmentsByQuestionId },
         };
       }
-      if (request.kind === "message" && request.value.type === "thread.create") {
-        const message = request.value.initialMessage;
-        if (message?.attachments === undefined) return request;
+      const claimParts = Effect.fn("ThreadTranslation.claimParts")(function* (
+        attachments: Parameters<typeof AttachmentClaims.claimPendingAttachments>[0]["attachments"],
+        rawContext: Parameters<typeof remapComposerContextAttachments>[0],
+      ) {
         const claimed = yield* AttachmentClaims.claimPendingAttachments({
           threadId,
-          attachments: message.attachments,
+          attachments,
         }).pipe(Effect.provide(intakeContext));
         const context = remapComposerContextAttachments(
-          message.context,
-          message.attachments,
+          rawContext,
+          attachments,
           claimed.attachments,
         );
-        const claims =
-          claimed.claimedPaths.length === 0 ? {} : { claimedPaths: claimed.claimedPaths };
+        return {
+          claims: claimed.claimedPaths.length === 0 ? {} : { claimedPaths: claimed.claimedPaths },
+          patch: {
+            attachments: claimed.attachments,
+            ...(context === undefined ? {} : { context }),
+          },
+        };
+      });
+      if (request.kind === "message" && request.value.type === "thread.create") {
+        const initial = request.value.initialMessage;
+        if (initial?.attachments === undefined) return request;
+        const { claims, patch } = yield* claimParts(initial.attachments, initial.context);
         return {
           ...request,
           ...claims,
-          value: {
-            ...request.value,
-            initialMessage: {
-              ...message,
-              attachments: claimed.attachments,
-              ...(context === undefined ? {} : { context }),
-            },
-          },
+          value: { ...request.value, initialMessage: { ...initial, ...patch } },
         };
       }
       if (request.kind === "launch") {
-        const message = request.value.initialMessage;
-        if (message?.attachments === undefined) return request;
-        const claimed = yield* AttachmentClaims.claimPendingAttachments({
-          threadId,
-          attachments: message.attachments,
-        }).pipe(Effect.provide(intakeContext));
-        const context = remapComposerContextAttachments(
-          message.context,
-          message.attachments,
-          claimed.attachments,
-        );
-        const claims =
-          claimed.claimedPaths.length === 0 ? {} : { claimedPaths: claimed.claimedPaths };
+        const initial = request.value.initialMessage;
+        if (initial?.attachments === undefined) return request;
+        const { claims, patch } = yield* claimParts(initial.attachments, initial.context);
         return {
           ...request,
           ...claims,
-          value: {
-            ...request.value,
-            initialMessage: {
-              ...message,
-              attachments: claimed.attachments,
-              ...(context === undefined ? {} : { context }),
-            },
-          },
+          value: { ...request.value, initialMessage: { ...initial, ...patch } },
         };
       }
       if (request.value.type !== "message.dispatch" && request.value.type !== "queued-run.edit") {
         return request;
       }
-      const message = request.value;
-      if (message.attachments === undefined) return request;
-      const claimed = yield* AttachmentClaims.claimPendingAttachments({
-        threadId,
-        attachments: message.attachments,
-      }).pipe(Effect.provide(intakeContext));
-      const context = remapComposerContextAttachments(
-        message.context,
-        message.attachments,
-        claimed.attachments,
-      );
-      const updated = {
-        attachments: claimed.attachments,
-        ...(context === undefined ? {} : { context }),
-      };
-      const claims =
-        claimed.claimedPaths.length === 0 ? {} : { claimedPaths: claimed.claimedPaths };
-      return { ...request, ...claims, value: { ...message, ...updated } };
+      if (request.value.attachments === undefined) return request;
+      const { claims, patch } = yield* claimParts(request.value.attachments, request.value.context);
+      return { ...request, ...claims, value: { ...request.value, ...patch } };
     },
     Effect.mapError((error) => fail(error.message)),
   );

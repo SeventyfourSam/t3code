@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The SQLite store hashes text within synchronous transactions.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The SQLite store hashes text within synchronous transactions.
 import * as NodeCrypto from "node:crypto";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 
@@ -296,130 +296,30 @@ function localTagName(rawName: string): string {
   return (colon === -1 ? rawName : rawName.slice(colon + 1)).toLowerCase();
 }
 
-export function extractSvgTextSpans(svg: string): ReadonlyArray<SvgTextSpan> {
-  const spans: SvgTextSpan[] = [];
-  const stack: string[] = [];
-  let cursor = 0;
+const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: "\u00A0",
+  mdash: String.fromCodePoint(0x2014),
+  ndash: String.fromCodePoint(0x2013),
+  rarr: "→",
+  larr: "←",
+  times: "×",
+  plusmn: "±",
+};
 
-  while (cursor < svg.length) {
-    const lt = svg.indexOf("<", cursor);
-    const textEnd = lt === -1 ? svg.length : lt;
-
-    if (textEnd > cursor) {
-      const inSkip = stack.some((tag) => SVG_SKIP_CONTAINERS.has(tag));
-      const inText = !inSkip && stack.some((tag) => SVG_TEXT_CONTAINERS.has(tag));
-      if (inText) {
-        const raw = svg.slice(cursor, textEnd);
-        const lead = raw.match(/^\s*/u)?.[0].length ?? 0;
-        const trail = raw.match(/\s*$/u)?.[0].length ?? 0;
-        const coreStart = cursor + lead;
-        const coreEnd = textEnd - trail;
-        if (coreEnd > coreStart) {
-          const decoded = decodeXmlEntities(svg.slice(coreStart, coreEnd));
-          if (/[A-Za-z]{2,}/u.test(decoded)) {
-            spans.push({ start: coreStart, end: coreEnd, text: decoded });
-          }
-        }
-      }
-    }
-
-    if (lt === -1) break;
-
-    if (svg.startsWith("<!--", lt)) {
-      const end = svg.indexOf("-->", lt + 4);
-      cursor = end === -1 ? svg.length : end + 3;
-      continue;
-    }
-    if (svg.startsWith("<![CDATA[", lt)) {
-      const end = svg.indexOf("]]>", lt + 9);
-      cursor = end === -1 ? svg.length : end + 3;
-      continue;
-    }
-    if (svg.startsWith("<?", lt)) {
-      const end = svg.indexOf("?>", lt + 2);
-      cursor = end === -1 ? svg.length : end + 2;
-      continue;
-    }
-    if (svg.startsWith("<!", lt)) {
-      const end = findTagEnd(svg, lt + 2);
-      cursor = end === -1 ? svg.length : end + 1;
-      continue;
-    }
-
-    const gt = findTagEnd(svg, lt + 1);
-    if (gt === -1) break;
-    const inside = svg.slice(lt + 1, gt).trim();
-    cursor = gt + 1;
-
-    if (inside.startsWith("/")) {
-      const nameMatch = /^\/\s*([^\s/>]+)/u.exec(inside);
-      if (nameMatch) {
-        const closing = localTagName(nameMatch[1]!);
-        for (let i = stack.length - 1; i >= 0; i -= 1) {
-          if (stack[i] === closing) {
-            stack.length = i;
-            break;
-          }
-        }
-      }
-      continue;
-    }
-
-    const selfClosing = inside.endsWith("/");
-    const nameMatch = /^([^\s/>]+)/u.exec(inside);
-    if (nameMatch && !selfClosing) {
-      stack.push(localTagName(nameMatch[1]!));
-    }
-  }
-
-  return spans;
-}
-
-export function replaceSvgTextSpans(
-  svg: string,
-  spans: ReadonlyArray<SvgTextSpan>,
-  translations: ReadonlyMap<string, string>,
-): string {
-  if (spans.length === 0) return svg;
-  let out = "";
-  let cursor = 0;
-  for (const span of spans) {
-    out += svg.slice(cursor, span.start);
-    const translated = translations.get(span.text);
-    out += translated !== undefined ? encodeXmlText(translated) : svg.slice(span.start, span.end);
-    cursor = span.end;
-  }
-  return out + svg.slice(cursor);
-}
-
-export async function translateSvg(
-  endpoint: TranslationEndpoint,
-  svg: string,
-  signal: AbortSignal,
-): Promise<string> {
-  const spans = extractSvgTextSpans(svg);
-  if (spans.length === 0) return svg;
-  const uniqueStrings = Array.from(new Set(spans.map((span) => span.text)));
-  const result = await request(
-    endpoint,
-    TRANSLATE_SVG,
-    { targetLanguage: "Simplified Chinese", strings: uniqueStrings },
-    signal,
+function decodeHtmlEntities(value: string): string {
+  return decodeXmlEntities(
+    value.replace(
+      /&(nbsp|mdash|ndash|rarr|larr|times|plusmn);/giu,
+      (_, name: string) => HTML_NAMED_ENTITIES[name.toLowerCase()] ?? _,
+    ),
   );
-  if (
-    !Array.isArray(result.strings) ||
-    result.strings.length !== uniqueStrings.length ||
-    !result.strings.every((item): item is string => typeof item === "string")
-  ) {
-    throw new TranslationRequestError({
-      message: "The translation API returned invalid SVG translations.",
-    });
-  }
-  const translations = new Map<string, string>();
-  for (let i = 0; i < uniqueStrings.length; i += 1) {
-    translations.set(uniqueStrings[i]!, result.strings[i]!);
-  }
-  return replaceSvgTextSpans(svg, spans, translations);
+}
+
+function needsHtmlTextTranslation(decoded: string): boolean {
+  const english = decoded.match(/[A-Za-z]{2,}/gu)?.length ?? 0;
+  if (english === 0) return false;
+  const chinese = decoded.match(/\p{Script=Han}/gu)?.length ?? 0;
+  return chinese === 0 || english > chinese;
 }
 
 const HTML_VOID_ELEMENTS = new Set([
@@ -449,104 +349,76 @@ const HTML_SKIP_CONTAINERS = new Set([
   "code",
 ]);
 
-function decodeHtmlEntities(value: string): string {
-  return decodeXmlEntities(
-    value
-      .replace(/&nbsp;/giu, "\u00A0")
-      .replace(/&mdash;/giu, String.fromCodePoint(0x2014))
-      .replace(/&ndash;/giu, String.fromCodePoint(0x2013))
-      .replace(/&rarr;/giu, "→")
-      .replace(/&larr;/giu, "←")
-      .replace(/&times;/giu, "×")
-      .replace(/&plusmn;/giu, "±"),
-  );
-}
-
-function needsHtmlTextTranslation(decoded: string): boolean {
-  const english = decoded.match(/[A-Za-z]{2,}/gu)?.length ?? 0;
-  if (english === 0) return false;
-  const chinese = decoded.match(/\p{Script=Han}/gu)?.length ?? 0;
-  return chinese === 0 || english > chinese;
-}
-
-export function extractHtmlTextSpans(html: string): ReadonlyArray<SvgTextSpan> {
+function extractMarkupTextSpans(markup: string, mode: "svg" | "html"): ReadonlyArray<SvgTextSpan> {
   const spans: SvgTextSpan[] = [];
   const stack: string[] = [];
   let cursor = 0;
 
   const isCollectable = () => {
-    if (stack.some((tag) => HTML_SKIP_CONTAINERS.has(tag))) return false;
-    const inSvg = stack.includes("svg");
-    if (inSvg) {
-      return stack.some((tag) => SVG_TEXT_CONTAINERS.has(tag));
+    if (mode === "svg") {
+      return (
+        !stack.some((tag) => SVG_SKIP_CONTAINERS.has(tag)) &&
+        stack.some((tag) => SVG_TEXT_CONTAINERS.has(tag))
+      );
     }
-    return true;
+    if (stack.some((tag) => HTML_SKIP_CONTAINERS.has(tag))) return false;
+    return stack.includes("svg") ? stack.some((tag) => SVG_TEXT_CONTAINERS.has(tag)) : true;
   };
 
-  while (cursor < html.length) {
-    const nextLt = html.indexOf("<", cursor);
-    if (nextLt === -1) {
-      if (isCollectable()) {
-        const raw = html.slice(cursor);
-        const leading = /^\s*/u.exec(raw)?.[0].length ?? 0;
-        const trailing = /\s*$/u.exec(raw)?.[0].length ?? 0;
-        if (leading + trailing < raw.length) {
-          const start = cursor + leading;
-          const end = html.length - trailing;
-          const decoded = decodeHtmlEntities(html.slice(start, end));
-          if (needsHtmlTextTranslation(decoded)) {
-            spans.push({ start, end, text: decoded });
-          }
-        }
-      }
-      break;
-    }
+  while (cursor < markup.length) {
+    const lt = markup.indexOf("<", cursor);
+    const textEnd = lt === -1 ? markup.length : lt;
 
-    if (nextLt > cursor && isCollectable()) {
-      const raw = html.slice(cursor, nextLt);
-      const leading = /^\s*/u.exec(raw)?.[0].length ?? 0;
-      const trailing = /\s*$/u.exec(raw)?.[0].length ?? 0;
-      if (leading + trailing < raw.length) {
-        const start = cursor + leading;
-        const end = nextLt - trailing;
-        const decoded = decodeHtmlEntities(html.slice(start, end));
-        if (needsHtmlTextTranslation(decoded)) {
-          spans.push({ start, end, text: decoded });
-        }
+    if (textEnd > cursor && isCollectable()) {
+      const raw = markup.slice(cursor, textEnd);
+      const lead = /^\s*/u.exec(raw)?.[0].length ?? 0;
+      const trail = /\s*$/u.exec(raw)?.[0].length ?? 0;
+      const start = cursor + lead;
+      const end = textEnd - trail;
+      if (end > start) {
+        const slice = markup.slice(start, end);
+        const decoded = mode === "svg" ? decodeXmlEntities(slice) : decodeHtmlEntities(slice);
+        const keep =
+          mode === "svg" ? /[A-Za-z]{2,}/u.test(decoded) : needsHtmlTextTranslation(decoded);
+        if (keep) spans.push({ start, end, text: decoded });
       }
     }
 
-    if (html.startsWith("<!--", nextLt)) {
-      const endComment = html.indexOf("-->", nextLt + 4);
-      cursor = endComment === -1 ? html.length : endComment + 3;
+    if (lt === -1) break;
+
+    if (markup.startsWith("<!--", lt)) {
+      const end = markup.indexOf("-->", lt + 4);
+      cursor = end === -1 ? markup.length : end + 3;
+      continue;
+    }
+    if (markup.startsWith("<![CDATA[", lt)) {
+      const end = markup.indexOf("]]>", lt + 9);
+      cursor = end === -1 ? markup.length : end + 3;
+      continue;
+    }
+    if (mode === "svg" && markup.startsWith("<?", lt)) {
+      const end = markup.indexOf("?>", lt + 2);
+      cursor = end === -1 ? markup.length : end + 2;
+      continue;
+    }
+    if (markup.startsWith("<!", lt) || (mode === "html" && markup.startsWith("<?", lt))) {
+      const end = findTagEnd(markup, lt + 2);
+      cursor = end === -1 ? markup.length : end + 1;
       continue;
     }
 
-    if (html.startsWith("<![CDATA[", nextLt)) {
-      const endCdata = html.indexOf("]]>", nextLt + 9);
-      cursor = endCdata === -1 ? html.length : endCdata + 3;
-      continue;
-    }
-
-    if (html.startsWith("<?", nextLt) || html.startsWith("<!", nextLt)) {
-      const endDecl = findTagEnd(html, nextLt + 2);
-      cursor = endDecl === -1 ? html.length : endDecl + 1;
-      continue;
-    }
-
-    const tagEnd = findTagEnd(html, nextLt + 1);
-    if (tagEnd === -1) break;
-    const inside = html.slice(nextLt + 1, tagEnd).trim();
-    cursor = tagEnd + 1;
-
+    const gt = findTagEnd(markup, lt + 1);
+    if (gt === -1) break;
+    const inside = markup.slice(lt + 1, gt).trim();
+    cursor = gt + 1;
     if (!inside) continue;
 
     if (inside.startsWith("/")) {
-      const closing = inside.slice(1).trim().split(/\s/u, 1)[0]?.toLowerCase() ?? "";
-      if (closing) {
-        const normalized = localTagName(closing);
+      const nameMatch = /^\/\s*([^\s/>]+)/u.exec(inside);
+      if (nameMatch) {
+        const closing = localTagName(nameMatch[1]!);
         for (let i = stack.length - 1; i >= 0; i -= 1) {
-          if (stack[i] === normalized) {
+          if (stack[i] === closing) {
             stack.length = i;
             break;
           }
@@ -560,14 +432,12 @@ export function extractHtmlTextSpans(html: string): ReadonlyArray<SvgTextSpan> {
     if (!nameMatch) continue;
     const tagName = localTagName(nameMatch[1]!);
 
-    if (HTML_RAW_TEXT_ELEMENTS.has(tagName) && !selfClosing) {
-      const closePattern = new RegExp(`<\\/${tagName}\\b[^>]*>`, "iu");
-      const closeMatch = closePattern.exec(html.slice(cursor));
-      cursor = closeMatch ? cursor + closeMatch.index + closeMatch[0].length : html.length;
+    if (mode === "html" && HTML_RAW_TEXT_ELEMENTS.has(tagName) && !selfClosing) {
+      const closeMatch = new RegExp(`<\\/${tagName}\\b[^>]*>`, "iu").exec(markup.slice(cursor));
+      cursor = closeMatch ? cursor + closeMatch.index + closeMatch[0].length : markup.length;
       continue;
     }
-
-    if (!selfClosing && !HTML_VOID_ELEMENTS.has(tagName)) {
+    if (!selfClosing && (mode === "svg" || !HTML_VOID_ELEMENTS.has(tagName))) {
       stack.push(tagName);
     }
   }
@@ -575,32 +445,60 @@ export function extractHtmlTextSpans(html: string): ReadonlyArray<SvgTextSpan> {
   return spans;
 }
 
+export const extractSvgTextSpans = (svg: string): ReadonlyArray<SvgTextSpan> =>
+  extractMarkupTextSpans(svg, "svg");
+
+export const extractHtmlTextSpans = (html: string): ReadonlyArray<SvgTextSpan> =>
+  extractMarkupTextSpans(html, "html");
+
+export function replaceSvgTextSpans(
+  svg: string,
+  spans: ReadonlyArray<SvgTextSpan>,
+  translations: ReadonlyMap<string, string>,
+): string {
+  if (spans.length === 0) return svg;
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    out += svg.slice(cursor, span.start);
+    const translated = translations.get(span.text);
+    out += translated !== undefined ? encodeXmlText(translated) : svg.slice(span.start, span.end);
+    cursor = span.end;
+  }
+  return out + svg.slice(cursor);
+}
+
 const HTML_TRANSLATION_BATCH_MAX_STRINGS = 60;
 const HTML_TRANSLATION_BATCH_MAX_CHARS = 12_000;
 
-export async function translateHtml(
+async function translateMarkupSpans(
   endpoint: TranslationEndpoint,
-  html: string,
+  markup: string,
   signal: AbortSignal,
+  mode: "svg" | "html",
 ): Promise<string> {
-  const spans = extractHtmlTextSpans(html);
-  if (spans.length === 0) return html;
+  const spans = extractMarkupTextSpans(markup, mode);
+  if (spans.length === 0) return markup;
   const uniqueStrings = Array.from(new Set(spans.map((span) => span.text)));
   const translations = new Map<string, string>();
+  const system = mode === "svg" ? TRANSLATE_SVG : TRANSLATE_HTML;
+  const maxStrings = mode === "svg" ? uniqueStrings.length : HTML_TRANSLATION_BATCH_MAX_STRINGS;
+  const maxChars = mode === "svg" ? Infinity : HTML_TRANSLATION_BATCH_MAX_CHARS;
+
   let index = 0;
   while (index < uniqueStrings.length) {
     const batch: string[] = [];
     let chars = 0;
-    while (index < uniqueStrings.length && batch.length < HTML_TRANSLATION_BATCH_MAX_STRINGS) {
+    while (index < uniqueStrings.length && batch.length < maxStrings) {
       const next = uniqueStrings[index]!;
-      if (batch.length > 0 && chars + next.length > HTML_TRANSLATION_BATCH_MAX_CHARS) break;
+      if (batch.length > 0 && chars + next.length > maxChars) break;
       batch.push(next);
       chars += next.length;
       index += 1;
     }
     const result = await request(
       endpoint,
-      TRANSLATE_HTML,
+      system,
       { targetLanguage: "Simplified Chinese", strings: batch },
       signal,
     );
@@ -610,15 +508,27 @@ export async function translateHtml(
       !result.strings.every((item): item is string => typeof item === "string")
     ) {
       throw new TranslationRequestError({
-        message: "The translation API returned invalid HTML translations.",
+        message: `The translation API returned invalid ${mode.toUpperCase()} translations.`,
       });
     }
     for (let i = 0; i < batch.length; i += 1) {
       translations.set(batch[i]!, result.strings[i]!);
     }
   }
-  return replaceSvgTextSpans(html, spans, translations);
+  return replaceSvgTextSpans(markup, spans, translations);
 }
+
+export const translateSvg = (
+  endpoint: TranslationEndpoint,
+  svg: string,
+  signal: AbortSignal,
+): Promise<string> => translateMarkupSpans(endpoint, svg, signal, "svg");
+
+export const translateHtml = (
+  endpoint: TranslationEndpoint,
+  html: string,
+  signal: AbortSignal,
+): Promise<string> => translateMarkupSpans(endpoint, html, signal, "html");
 
 export async function summarize(
   endpoint: TranslationEndpoint,
@@ -752,20 +662,19 @@ async function request(
     firstTextTimeoutMs: config.streamFirstTextTimeoutMs ?? defaultAux.streamFirstTextTimeoutMs,
     totalTimeoutMs: config.streamTotalTimeoutMs ?? defaultAux.streamTotalTimeoutMs,
   };
-  // @effect-diagnostics-next-line abortControllerInEffect:off -- Per-request controller aborts stalled connect/SSE calls.
   const attemptController = new AbortController();
   const onOuterAbort = () => attemptController.abort(signal.reason);
   if (signal.aborted) {
     throw new TranslationRequestError({ message: "The translation request was aborted." });
   }
   signal.addEventListener("abort", onOuterAbort, { once: true });
-  // @effect-diagnostics-next-line globalTimers:off -- Plain async connect timeout outside Effect.
+  // oxlint-disable-next-line effecttsgo/global-timers -- Plain async connect timeout outside Effect.
   const connectTimer = setTimeout(() => {
     attemptController.abort(new DOMException("The translation request timed out.", "TimeoutError"));
   }, connectTimeoutMs);
 
   try {
-    // @effect-diagnostics-next-line globalFetch:off -- The translator consumes the native response body and cancellation signal.
+    // oxlint-disable-next-line effecttsgo/global-fetch -- The translator consumes the native response body and cancellation signal.
     const response = await fetch(endpoint, {
       method: "POST",
       redirect: "error",
